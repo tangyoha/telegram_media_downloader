@@ -898,6 +898,15 @@ async def download_from_link(client: pyrogram.Client, message: pyrogram.types.Me
                 _bot.client.get_messages, args=(chat_id, message_id)
             )
             if download_message:
+                from module.pyrogram_extension import get_media_group_with_retry
+                if download_message.media_group_id:
+                    media_group = await get_media_group_with_retry(
+                        _bot.client, chat_id, message_id
+                    )
+                    if media_group:
+                        for msg in media_group:
+                            await direct_download(_bot, entity.id, message, msg)
+                        return
                 await direct_download(_bot, entity.id, message, download_message)
             else:
                 client.send_message(
