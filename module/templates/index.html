@@ -71,6 +71,7 @@
       var layer = layui.layer;
       var $ = layui.$;
       var already_download_list_data = new Array()
+      var already_download_list_page = 1
       var download_list_table_data = new Array()
 
       $.ajax({
@@ -131,16 +132,20 @@
       table.render({
         elem: '#already_download_list'
         , data: already_download_list_data
+        , id: 'already_download_list'
         , title: 'already_download_list'
         , height: 'full-160'
-        , limit: 10000
+        , page: true
+        , limit: 10
+        , limits: [10, 20, 50, 100]
         , cols: [[
 
           { field: 'id', title: 'id', width: 100 }
           , { field: 'filename', title: 'file name', align: 'center' }
           , { field: 'total_size', title: 'total size', align: 'center' }
           , { field: 'save_path', title: 'save path', align: 'center' }
-        ]], done: function (res, currentCount) {
+        ]], done: function (res, curr) {
+          already_download_list_page = curr
           element.render()
         }
       });
@@ -245,16 +250,17 @@
           , async: false
           , dataType: "json"
           , success: function (result) {
+            var already_download_list_changed = false
             // if not exist then add
             for (var i = 0, len = result.length; i < len; i++) {
               if (result[i].download_progress != 100) {
                 continue
               }
 
-              find_iter = false
+              var find_iter = false
 
               for (var j = 0, len2 = already_download_list_data.length; j < len2; j++) {
-                if (result[i].chat == download_list_table_data[i].chat && result[i].id == already_download_list_data[j].id) {
+                if (result[i].chat == already_download_list_data[j].chat && result[i].id == already_download_list_data[j].id) {
                   find_iter = true
                   break
                 }
@@ -263,25 +269,16 @@
               if (find_iter) {
                 continue;
               }
-              // not found
-              obj = $('div[lay-id="already_download_list"]  .layui-table-body .layui-table tbody')
-              var tr = ' <tr data-index="' + result[i].chat + '-' + result[i].id + '">' +
-                '<td data-field="id" data-key="2-0-0" class=""><div class="layui-table-cell laytable-cell-2-0-0">' + result[i].id + '</div></td>' +
-                '<td data-field="filename" data-key="2-0-1" class=""><div class="layui-table-cell laytable-cell-2-0-1" align="center">' + result[i].filename + '</div></td>' +
-                '<td data-field="total_size" data-key="2-0-2" class=""><div class="layui-table-cell laytable-cell-2-0-2" align="center">' + result[i].total_size + '</div></td>' +
-                '<td data-field="save_path" data-key="2-0-3" class=""><div class="layui-table-cell laytable-cell-2-0-3" align="center">' + result[i].save_path + '</div></td>' +
-                "  </tr>";
-              obj.append(tr)
-
               already_download_list_data.push(result[i])
-
-              if (already_download_list_data.length == 1) {
-                $(".layui-none").remove()
-              }
-              element.render()
+              already_download_list_changed = true
             }
 
-            element.render()
+            if (already_download_list_changed) {
+              table.reload('already_download_list', {
+                data: already_download_list_data
+                , page: { curr: already_download_list_page }
+              })
+            }
           }
         });
 
