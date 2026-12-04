@@ -22,6 +22,22 @@
   <a href="https://t.me/TeegramMediaDownload">电报讨论群</a>
 </h3>
 
+<br />
+
+<table>
+  <tr>
+    <td align="center" valign="middle" width="220">
+      <a href="https://www.swiftproxy.net/?ref=tangyoha" target="_blank">
+        <img src="./screenshot/swiftproxy_logo.png" alt="Swiftproxy" width="185" />
+      </a>
+    </td>
+    <td valign="middle">
+      <sub>赞助商</sub><br />
+      <a href="https://www.swiftproxy.net/?ref=tangyoha" target="_blank"><strong>Swiftproxy</strong></a> 提供覆盖全球 220 多个地区的 9000 万+ 优质住宅 IP，支持动态和静态住宅代理，帮助用户实现跨地区 Telegram 访问和媒体下载。住宅代理流量永不过期，用完为止。提供免费测试，使用优惠码 <code>PROXY90</code> 可享 9 折优惠。
+    </td>
+  </tr>
+</table>
+
 ## 概述
 
 > 支持两种默认运行

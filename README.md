@@ -22,6 +22,22 @@
   <a href="https://t.me/TeegramMediaDownload">Telegram Community</a>
 </h3>
 
+<br />
+
+<table>
+  <tr>
+    <td align="center" valign="middle" width="220">
+      <a href="https://www.swiftproxy.net/?ref=tangyoha" target="_blank">
+        <img src="./screenshot/swiftproxy_logo.png" alt="Swiftproxy" width="185" />
+      </a>
+    </td>
+    <td valign="middle">
+      <sub>Sponsored by</sub><br />
+      <a href="https://www.swiftproxy.net/?ref=tangyoha" target="_blank"><strong>Swiftproxy</strong></a> offers 90M+ clean residential IPs across 220+ locations, with rotating and static proxies for cross-region Telegram access and media downloads. Non-expiring residential proxy traffic. Free testing available, with 10% off using code <code>PROXY90</code>.
+    </td>
+  </tr>
+</table>
+
 ## Overview
 > Support two default running
 
