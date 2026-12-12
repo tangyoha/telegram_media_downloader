@@ -536,6 +536,7 @@ async def worker(client: pyrogram.client.Client):
                 await download_task(client, message, node)
         except Exception as e:
             logger.exception(f"{e}")
+            app.chat_download_config[node.chat_id].finish_task += 1
 
 
 async def download_chat_task(
