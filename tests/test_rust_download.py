@@ -183,7 +183,12 @@ class ReleaseBoundary(unittest.IsolatedAsyncioTestCase):
             ):
                 self.assertFalse(md._check_config())
                 self.assertIn(hint, log.error.call_args.args[1])
-                self.assertIn("docs/ipc-v2.zh-CN.md", log.error.call_args.args[1])
+                message = log.error.call_args.args[1]
+                if "telegram_schedule" in settings:
+                    self.assertIn("telegram_schedule: priority or single", message)
+                else:
+                    self.assertIn("telegram_backend: rust_ipc", message)
+                    self.assertIn("Back up", message)
                 self.assertNotIn("sensitive", str(log.error.call_args))
 
     def test_single_chat_migrates_filter_range_and_retries_once(self):

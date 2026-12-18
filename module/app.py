@@ -470,13 +470,13 @@ class Application:
         ):
             raise ConfigError(
                 "Remove download_engine and set telegram_backend: rust_ipc. "
-                "Back up the old user session before migrating. See docs/ipc-v2.zh-CN.md."
+                "Back up the old user session, then sign in once in a terminal."
             )
         schedule = _config.get("telegram_schedule", "priority")
         if schedule not in ("priority", "single"):
             raise ConfigError(
                 "Use telegram_schedule: priority or single. "
-                "The legacy scheduler was removed. See docs/ipc-v2.zh-CN.md."
+                "Remove the legacy scheduler setting before restarting."
             )
         self.telegram_schedule = schedule
         if _config.get("save_path") is not None:

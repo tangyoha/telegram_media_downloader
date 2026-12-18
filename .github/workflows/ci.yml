@@ -46,7 +46,7 @@ jobs:
       RUSTUP_TOOLCHAIN: 1.96.0
       RUST_TEST_THREADS: '2'
       PYTHONUTF8: '1'
-      ENGINE_COMMIT: 03a87638a540bd7736f1f265e531f99cdd53eaa8
+      ENGINE_COMMIT: f3d7602ce1546503ce974bce007391bcebdb60b3
       GRAMMERS_COMMIT: 3854d9891edc7ccc5a3770063d28fed93c0f232d
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1

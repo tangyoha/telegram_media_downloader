@@ -37,14 +37,12 @@
 
 ## 3.0.0 release candidate
 
-Run a batch from `config.yaml` or send private commands and links to an optional Bot. Both entry points share one Rust user session over local IPC v2. Python manages filters, naming, progress, cloud uploads and the Web UI. Pyrogram handles the Bot. The engine is pinned to `tmd-grammers==0.6.0`.
-
-[IPC and migration guide in Chinese](docs/ipc-v2.zh-CN.md) · [Build and release checks in Chinese](docs/release-3.zh-CN.md)
+Run a batch from `config.yaml` or send private commands and links to an optional Bot. Both entry points share one Rust user session over local IPC v2. Python manages filters, naming, progress, cloud uploads and the Web UI. Pyrogram handles the Bot. The [Rust engine](https://github.com/tangyoha/tmd-grammers) is pinned to `tmd-grammers==0.6.0`.
 
 ## Installation
 
 - On Windows x64, extract the entire `tdl` directory and run `.\tdl.exe --check-runtime` there. Use `.\tdl.exe` in place of `python media_downloader.py` below.
-- Use CPython 3.11 through 3.15. Wheel targets are Windows x64, Linux x86_64 and arm64 with glibc 2.28 or later, and macOS Intel and Apple Silicon with macOS 11 or newer subject to interpreter requirements. Verify SHA256SUMS and put the matching candidate wheel in `wheelhouse/`.
+- Use CPython 3.11 through 3.15. Wheel targets are Windows x64, Linux x86_64 and arm64 with glibc 2.28 or later, and macOS Intel and Apple Silicon with macOS 11 or newer subject to interpreter requirements. Verify `SHA256SUMS` and put the [matching engine wheel](https://github.com/tangyoha/tmd-grammers#installation) in `wheelhouse/`.
 - Run `python -m venv .venv`. Activate with `.\.venv\Scripts\Activate.ps1` in PowerShell or `. .venv/bin/activate` on Linux and macOS.
 
 ```console

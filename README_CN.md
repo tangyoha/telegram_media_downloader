@@ -37,14 +37,12 @@
 
 ## 3.0.0 发布候选
 
-批量模式从 `config.yaml` 读取聊天和消息范围，完成后退出。Bot 模式接收授权用户的私聊命令和链接。两种入口通过本机 IPC v2 共用一个 Rust 用户会话。Python 管理过滤、命名、进度、网盘和 Web 界面，Pyrogram 仅处理 Bot。引擎固定为 `tmd-grammers==0.6.0`。
-
-[IPC 与迁移细节](docs/ipc-v2.zh-CN.md) · [构建和发布条件](docs/release-3.zh-CN.md) · [历史功能清单](docs/telegram-features.zh-CN.md)
+批量模式从 `config.yaml` 读取聊天和消息范围，完成后退出。Bot 模式接收授权用户的私聊命令和链接。两种入口通过本机 IPC v2 共用一个 Rust 用户会话。Python 管理过滤、命名、进度、网盘和 Web 界面，Pyrogram 仅处理 Bot。[Rust 引擎](https://github.com/tangyoha/tmd-grammers/blob/dev/README_CN.md)固定为 `tmd-grammers==0.6.0`。
 
 ## 安装
 
 - Windows x64 免安装包解压后保留整个 `tdl` 目录。在其中执行 `.\tdl.exe --check-runtime`。下文的 `python media_downloader.py` 可换为 `.\tdl.exe`。
-- 源码运行支持 CPython 3.11 至 3.15。引擎构建目标为 Windows x64、Linux x86_64 和 arm64（glibc 2.28 以上）、macOS Intel 和 Apple Silicon（至少 11，另需满足解释器要求）。核对 SHA256SUMS 后，将匹配架构的候选 wheel 放入 `wheelhouse/`。
+- 源码运行支持 CPython 3.11 至 3.15。引擎构建目标为 Windows x64、Linux x86_64 和 arm64（glibc 2.28 以上）、macOS Intel 和 Apple Silicon（至少 11，另需满足解释器要求）。核对 `SHA256SUMS` 后，将[对应平台的引擎 wheel](https://github.com/tangyoha/tmd-grammers/blob/dev/README_CN.md#安装) 放入 `wheelhouse/`。
 - 执行 `python -m venv .venv`。PowerShell 用 `.\.venv\Scripts\Activate.ps1` 激活，Linux 和 macOS 用 `. .venv/bin/activate`。
 
 ```console
@@ -83,7 +81,7 @@ file_formats:
 - `chat_id` 可为公开用户名、带符号的数字 ID 或收藏夹 `me`。`limit` 限制每次读取的历史数量，`download_filter` 支持[过滤表达式](https://github.com/tangyoha/telegram_media_downloader/wiki/How-to-use-Filter)。下载器会更新起点和 `data.yaml`，不要手动清空重试列表。
 - 要启用 Bot，填写 `bot_token`、`api_id` 和 `api_hash`。只使用 Bot 时设 `chat: []`。默认只允许所有者。Bot 使用独立授权，Python 3.15 上使用纯 Python 加密。
 - Web 默认关闭。启用时配置 `enable_web: true` 和 `web_login_secret`，在 `http://127.0.0.1:5000` 以 `root` 登录。建议只允许本地访问。
-- 升级时去掉 `download_engine`。旧 Pyrogram 用户后端和 `legacy` 调度已退役。`priority` 是默认调度，`single` 一次下载一个文件。先停机备份，移开旧用户会话，保留 Bot 会话、原账本和进度。详见[迁移和回退](docs/ipc-v2.zh-CN.md#安装与迁移)。
+- 升级时去掉 `download_engine`。旧 Pyrogram 用户后端和 `legacy` 调度已退役。`priority` 是默认调度，`single` 一次下载一个文件。先停机备份，移开旧用户会话 `media_downloader.session` 及其 SQLite 辅助文件，保留 Bot 会话、原账本、下载进度和文件。
 
 ## Docker
 
