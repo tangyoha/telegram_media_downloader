@@ -1,0 +1,361 @@
+"""Verify one locally loaded image using disposable, labelled volumes only."""
+
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import secrets
+import subprocess
+import shutil
+import tempfile
+import zipfile
+
+ROOT = Path(__file__).resolve().parents[1]
+INSPECT = """
+import os
+from pathlib import Path
+assert not any(Path(p).exists() for p in ("config.yaml","data.yaml","bot.yaml",".env",".git",".venv","wheelhouse"))
+assert all(not list(Path("/app").rglob(pattern)) for pattern in ("*.session*", "*.dpapi", "*.vault", "*.db", "*.key"))
+assert os.environ.get("TMD_KEY_FILE") == "/keys/profile.key"
+assert os.environ["TMD_PROFILE_DIR"] == "/state/profile"
+assert os.access("rclone/rclone",os.X_OK)
+assert not Path("/keys/profile.key").exists()
+import hashlib
+from importlib.metadata import distribution
+worker = distribution("tmd-grammers").locate_file("tmd_grammers/_bin/tdl-rust")
+print(hashlib.sha256(worker.read_bytes()).hexdigest())
+"""
+CHECK = """
+import os
+from pathlib import Path
+key = Path("/keys/tmd-runtime-check/probe.key")
+data = Path("/state/tmd-runtime-check/probe.vault")
+assert len(key.read_bytes()) == 32
+assert not (b"TMD storage self-test v1" in data.read_bytes())
+assert data.read_bytes().startswith(b"TMD-V1")
+for path in (key, data, key.parent, data.parent, Path("/keys"), Path("/state"), Path("/app/sessions")):
+    assert path.stat().st_mode & 0o077 == 0
+assert Path("/app/sessions/tmd-runtime-check/probe.db").is_file()
+assert Path("/app/downloads/tmd-runtime-check/Unicode 测试").is_dir()
+"""
+
+
+RCLONE = """
+import asyncio, os, tempfile
+from pathlib import Path
+from module.cloud_drive import CloudDrive, CloudDriveConfig
+
+async def smoke():
+    os.environ["RCLONE_CONFIG"] = os.devnull
+    with tempfile.TemporaryDirectory() as folder:
+        base=Path(folder)
+        source=base/"local"
+        remote=base/"remote"
+        source.mkdir()
+        cfg=CloudDriveConfig(enable_upload_file=True,remote_dir=str(remote))
+        original=source/"title & 测试.bin"
+        copy=remote/original.name
+        async def upload():
+            return await CloudDrive.upload_file(cfg, str(source), str(original))
+        original.write_bytes(b"first")
+        assert await upload()
+        assert copy.read_bytes()==original.read_bytes()==b"first"
+        assert await upload()
+        cfg.after_upload_file_delete=True
+        original.write_bytes(b"other")
+        assert not await upload()
+        assert copy.read_bytes()==b"first" and original.read_bytes()==b"other"
+        original=source/"next.bin"
+        original.write_bytes(b"next")
+        assert await upload() and not original.exists()
+        assert (remote/original.name).read_bytes()==b"next"
+        assert cfg.total_upload_success_file_count==3
+asyncio.run(smoke())
+"""
+
+
+def docker(*args, ok=True):
+    p = subprocess.run(
+        ["docker", *args], text=True, capture_output=True, timeout=240, cwd=ROOT
+    )
+    if (p.returncode == 0) != ok:
+        # This process runs only offline diagnostic commands on test volumes.
+        raise RuntimeError(
+            f"Docker {args[0]} failed validation: {p.stdout[-900:]} {p.stderr[-900:]}"
+        )
+    return p.stdout.strip()
+
+
+def compose_check(image, platform):
+    # Never read real configuration or interpolate a developer's .env here.
+    project = "tmd-compose-" + secrets.token_hex(10)
+    service = "telegram_media_downloader"
+    with tempfile.TemporaryDirectory(prefix="tmd-compose-") as tmp:
+        root = Path(tmp)
+        base = root / "docker-compose.yaml"
+        env = root / "empty.env"
+        env.touch()
+        shutil.copyfile(ROOT / "docker-compose.yaml", base)
+        for name in ("config", "data"):
+            shutil.copyfile(
+                ROOT / "examples" / (name + ".example.yaml"), root / (name + ".yaml")
+            )
+        for name in ("downloads", "log", "temp"):
+            (root / name).mkdir()
+        # The container runs with umask 077. Own both bind-mounted output
+        # directories on the host so a non-root runner can remove them.
+        # The separate volume test still exercises creation from scratch.
+        probe = root / "downloads" / "tmd-runtime-check"
+        probe.mkdir(mode=0o700)
+        (probe / "Unicode 测试").mkdir(mode=0o700)
+        override = root / "isolated.json"
+        override.write_text(
+            json.dumps(
+                {
+                    "services": {
+                        service: {
+                            "image": image,
+                            "platform": platform,
+                            "network_mode": "none",
+                        }
+                    }
+                }
+            ),
+            encoding="utf8",
+        )
+        base_cmd = [
+            "compose",
+            "--project-name",
+            project,
+            "--project-directory",
+            tmp,
+            "--env-file",
+            str(env),
+            "-f",
+            str(base),
+        ]
+        model = json.loads(docker(*base_cmd, "config", "--format", "json"))
+        if model["services"][service]["network_mode"] != "host":
+            raise RuntimeError("Production proxy namespace has changed")
+        cmd = base_cmd + ["-f", str(override)]
+        isolated = json.loads(docker(*cmd, "config", "--format", "json"))
+        test = isolated["services"][service]
+        if (
+            isolated["name"] != project
+            or test["network_mode"] != "none"
+            or test["image"] != image
+            or any(
+                v.get("external") or not v["name"].startswith(project + "_")
+                for v in isolated["volumes"].values()
+            )
+            or any(
+                not Path(v["source"]).resolve().is_relative_to(root.resolve())
+                for v in test["volumes"]
+                if v["type"] == "bind"
+            )
+        ):
+            raise RuntimeError("Unsafe compose test definition")
+        try:
+            run = [
+                *cmd,
+                "run",
+                "--rm",
+                "--no-deps",
+                "--pull",
+                "never",
+                "-T",
+                service,
+                "python",
+            ]
+            for expected in ("created", "reused"):
+                result = json.loads(
+                    docker(*run, "media_downloader.py", "--check-runtime", "--volumes")
+                )
+                if (
+                    not result["ok"]
+                    or result["ipc"] != 2
+                    or result["network"] is not False
+                    or not result["reopen"]
+                    or result["storage"] != expected
+                ):
+                    raise RuntimeError("Compose round trip failed")
+            docker(
+                *run,
+                "-c",
+                CHECK
+                + """
+from module.app import Application
+app = Application("config.yaml","data.yaml","compose-test")
+app.load_config()
+assert not app.bot_token and not app.enable_web
+assert app.telegram_backend == "rust_ipc"
+rule = next(iter(app.chat_download_config.values()))
+rule.last_read_message_id=17
+rule.finish_task=True
+rule.ids_to_retry=[9]
+app.update_config()
+app.load_config()
+rule = next(iter(app.chat_download_config.values()))
+assert rule.last_read_message_id==18 and rule.ids_to_retry==[9]
+""",
+            )
+            print(
+                platform,
+                "isolated Compose configuration, storage and restart passed",
+                flush=True,
+            )
+        finally:
+            docker(*cmd, "down", "--volumes", "--timeout", "5")
+
+
+def check_candidate(wheels, arch, actual):
+    cpu = {"amd64": "x86_64", "arm64": "aarch64"}[arch]
+    (wheel,) = wheels.glob(f"tmd_grammers-*-py3-none-manylinux_2_28_{cpu}.whl")
+    with zipfile.ZipFile(wheel) as archive:
+        expected = hashlib.sha256(
+            archive.read("tmd_grammers/_bin/tdl-rust")
+        ).hexdigest()
+    if actual != expected:
+        raise RuntimeError("Docker worker differs from the candidate wheel")
+
+
+def check(image, arch, wheels=None):
+    platform = f"linux/{arch}"
+    actual = docker("image", "inspect", "--format", "{{.Os}}/{{.Architecture}}", image)
+    if actual != platform:
+        raise RuntimeError("Wrong image platform " + actual)
+    prefix = "tmd-smoke-" + secrets.token_hex(10)
+    label = "tmd.check=" + prefix
+    mounts = []
+    owned = []
+
+    def launch(*args, ok=True):
+        return docker(
+            "run",
+            "--rm",
+            "--pull",
+            "never",
+            "--network",
+            "none",
+            "--platform",
+            platform,
+            *mounts,
+            image,
+            *args,
+            ok=ok,
+        )
+
+    def probe(expect):
+        result = json.loads(
+            launch("python", "media_downloader.py", "--check-runtime", "--volumes")
+        )
+        if (
+            result.get("ipc") != 2
+            or result.get("storage") != expect
+            or not result.get("ok")
+            or not result.get("reopen")
+            or result.get("network") is not False
+        ):
+            raise RuntimeError("Invalid volume persistence or worker reply")
+        print(platform, result, flush=True)
+
+    digest = launch("python", "-c", INSPECT)
+    if wheels is not None:
+        check_candidate(wheels, arch, digest)
+    print(platform, "worker SHA-256", digest, flush=True)
+    launch("python", "-c", RCLONE)
+    print(
+        platform,
+        "offline rclone copy, retry, collision and deletion policy passed",
+        flush=True,
+    )
+    print(launch("rclone", "version").splitlines()[0], flush=True)
+    rules = (ROOT / ".dockerignore").read_text("utf-8").splitlines()
+    allowed = {rule[1:] for rule in rules if rule.startswith("!")}
+    if "**" not in rules or any(
+        rule.endswith("/") or any(x in rule for x in ("?", "*", "[", ".."))
+        for rule in allowed
+    ):
+        raise RuntimeError("Docker build requires an explicit file allowlist")
+    expected = {p for p in allowed if not p.startswith("wheelhouse/")} - {
+        "Dockerfile",
+        "docker-entrypoint.sh",
+    }
+    inventory = launch(
+        "python",
+        "-c",
+        """
+import json
+from pathlib import Path
+print(json.dumps(sorted(str(p) for p in Path(".").rglob("*") if p.is_file() and str(p)!="rclone/rclone")))
+""",
+    )
+    if set(json.loads(inventory)) != expected:
+        raise RuntimeError("Image contents differ from the Docker allowlist")
+    compose_check(image, platform)
+    try:
+        for i, path in enumerate(
+            ("/state", "/keys", "/app/sessions", "/app/downloads")
+        ):
+            name = f"{prefix}-{i}"
+            docker("volume", "create", "--label", label, name)
+            value = docker(
+                "volume", "inspect", "--format", '{{index .Labels "tmd.check"}}', name
+            )
+            if value != prefix:
+                raise RuntimeError("Unexpected test volume")
+            owned.append(name)
+            mounts.extend(["--mount", "type=volume,src=" + name + ",dst=" + path])
+        probe("created")
+        probe("reused")
+        launch("python", "-c", CHECK)
+        path = "/keys/tmd-runtime-check/probe.key"
+        for operation, reason in (
+            ("key.chmod(0o644)", "invalid_key_file"),
+            ("key.chmod(0o600); key.write_bytes(os.urandom(32))", "invalid_vault"),
+            ("key.unlink()", "invalid_key_file"),
+        ):
+            launch(
+                "python",
+                "-c",
+                f"import os; from pathlib import Path; key=Path({path!r}); {operation}",
+            )
+            hello = json.dumps(
+                dict(
+                    v=2,
+                    epoch="a" * 32,
+                    root="/app/downloads/tmd-runtime-check",
+                    max_bytes=1 << 20,
+                    require=["status"],
+                )
+            )
+            code = f"""
+import os,json,subprocess
+from tmd_grammers.client import _EXECUTABLE
+env=dict(os.environ, TMD_PROFILE_DIR="/state/tmd-runtime-check", TMD_KEY_FILE={path!r})
+p=subprocess.run([_EXECUTABLE,"--check-runtime"],env=env,input={hello!r}+"\\n",text=True,capture_output=True,timeout=60)
+assert p.returncode and json.loads(p.stdout)["error"] == {reason!r}, p.stdout
+"""
+            launch("python", "-c", code)
+        launch(
+            "python",
+            "-c",
+            f"from pathlib import Path; assert not Path({path!r}).exists()",
+        )
+        print(
+            platform,
+            "private mode, wrong-key and missing-key checks passed",
+            flush=True,
+        )
+    finally:
+        for name in owned:
+            docker("volume", "rm", name)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--image", required=True)
+    parser.add_argument("--arch", required=True, choices=("amd64", "arm64"))
+    parser.add_argument("--wheelhouse", type=Path)
+    args = parser.parse_args()
+    check(args.image, args.arch, args.wheelhouse)

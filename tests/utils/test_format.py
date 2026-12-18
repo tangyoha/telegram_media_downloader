@@ -1,8 +1,8 @@
 """Unittest module for media downloader."""
-import os
-import sys
+import tempfile
 import unittest
 from dataclasses import asdict
+from pathlib import Path
 from unittest.mock import patch
 
 from utils.format import (
@@ -15,8 +15,6 @@ from utils.format import (
     truncate_filename,
     validate_title,
 )
-
-sys.path.append("..")  # Adds higher directory to python modules path.
 
 
 class FormatTestCase(unittest.TestCase):
@@ -128,7 +126,19 @@ class FormatTestCase(unittest.TestCase):
             ("https://t.me/", Link(group_id=None)),
             ("https://t.me/username/1234", Link(group_id="username", post_id=1234)),
             ("https://t.me/username", Link(group_id="username")),
-            ("https://t.me/c/213213/91011", Link(group_id=-100213213, post_id=91011)),
+            (
+                "https://t.me/c/213213/91011",
+                Link(group_id=-1000000213213, post_id=91011),
+            ),
+            (
+                "https://t.me/c/1002147483649/3",
+                Link(group_id=-2002147483649, post_id=3),
+            ),
+            ("https://t.me/c/997852516353/4", Link()),
+            ("https://t.me/c/3000000000001/8", Link()),
+            ("https://t.me/telegram/193?comment=", Link()),
+            ("//unrelated.invalid/telegram/193", Link()),
+            ("https://user@t.me/telegram/193", Link()),
             (
                 "https://t.me/test123/1/1234",
                 Link(group_id="test123", topic_id=1, post_id=1234),
@@ -182,37 +192,14 @@ class TestTruncateFilename(unittest.TestCase):
         for path, limit, expected in test_cases:
             self.assertEqual(truncate_filename(path, limit), expected)
 
-    @unittest.skipIf(sys.platform.startswith("win"), "requires Unix-based system")
-    def test_linux_filename_too_long(self):
-        long_filename = "a" * 265 + ".txt"
-        with self.assertRaises(OSError):
-            with open(long_filename, "w") as f:
-                f.write("test")
-
-        long_filename = "a" * 265 + ".txt"
-        long_filename = truncate_filename(long_filename) + ".temp"
-        try:
-            with open(long_filename, "w") as f:
-                f.write("test")
-            os.remove(long_filename)
-        except Exception:
-            self.assertEqual(False, True)
-
-    @unittest.skipIf(not sys.platform.startswith("win"), "requires Windows system")
-    def test_windows_filename_too_long(self):
-        long_filename = "a" * 265 + ".txt"
-        with self.assertRaises(OSError):
-            with open(long_filename, "w") as f:
-                f.write("test")
-
-        long_filename = "a" * 265 + ".txt"
-        long_filename = truncate_filename(long_filename) + ".temp"
-        try:
-            with open(long_filename, "w") as f:
-                f.write("test")
-            os.remove(long_filename)
-        except Exception:
-            self.assertEqual(False, True)
+    def test_truncated_filename_can_be_created(self):
+        with tempfile.TemporaryDirectory() as folder:
+            original = "a" * 265 + ".txt"
+            with self.assertRaises(OSError):
+                (Path(folder) / original).write_text("test", encoding="utf-8")
+            short = Path(folder) / (truncate_filename(original) + ".temp")
+            short.write_text("test", encoding="utf-8")
+            self.assertEqual(short.read_text(encoding="utf-8"), "test")
 
     @patch("builtins.open", unittest.mock.mock_open())
     def test_file_creation(self):

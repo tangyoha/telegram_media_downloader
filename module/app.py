@@ -16,10 +16,15 @@ from ruamel import yaml
 from module.cloud_drive import CloudDrive, CloudDriveConfig
 from module.filter import Filter
 from module.language import Language, set_language
+from module.state_files import atomic_yaml
 from utils.format import replace_date_time, validate_title
 from utils.meta_data import MetaData
 
-_yaml = yaml.YAML()
+from module.config_yaml import (
+    ConfigError, chat_rules, checked_media, checked_rows, config_yaml, local_proxy, retry_ids,
+)
+
+_yaml = config_yaml()
 # pylint: disable = R0902
 
 
@@ -158,13 +163,13 @@ class TaskNode:
         self.last_edit_msg: str = ""
         self.total_download_byte = 0
         self.forward_msg_detail_str: str = ""
-        self.upload_user = None
         self.total_forward_task: int = 0
         self.success_forward_task: int = 0
         self.failed_forward_task: int = 0
         self.skip_forward_task: int = 0
         self.is_running: bool = False
         self.client = None
+        self.upload_user = None
         self.upload_success_count: int = 0
         self.is_stop_transmission = False
         self.media_group_ids: dict = {}
@@ -173,7 +178,15 @@ class TaskNode:
         self.upload_status: dict = {}
         self.upload_stat_dict: dict = {}
         self.topic_id = topic_id
+        # The destination topic (above) is independent of the read scope.
+        self.source_topic_id = None
         self.reply_to_message = None
+        self.source_id = None
+        self.listener_cursor = None
+        self.listener_mode = None
+        self.listener_needs_check = False
+        self.listener_blocked = False
+        self.listener_pause_notified = False
         self.cloud_drive_upload_stat_dict: dict = {}
 
     def skip_msg_id(self, msg_id: int):
@@ -303,6 +316,8 @@ class ChatDownloadConfig:
         self.download_filter: str = None
         self.ids_to_retry: list = []
         self.last_read_message_id = 0
+        self.end_message_id = 0
+        self.limit = 0
         self.total_task: int = 0
         self.finish_task: int = 0
         self.need_check: bool = False
@@ -372,13 +387,13 @@ class Application:
         self.total_download_task = 0
 
         self.chat_download_config: dict = {}
+        self._since_checkpoint = 0
 
         self.save_path = os.path.join(os.path.abspath("."), "downloads")
         self.temp_save_path = os.path.join(os.path.abspath("."), "temp")
         self.api_id: str = ""
         self.api_hash: str = ""
         self.bot_token: str = ""
-        self._chat_id: str = ""
         self.media_types: List[str] = []
         self.file_formats: dict = {}
         self.proxy: dict = {}
@@ -395,9 +410,15 @@ class Application:
         self.caption_name_dict: dict = {}
         self.caption_entities_dict: dict = {}
         self.max_concurrent_transmissions: int = 1
-        self.web_host: str = "0.0.0.0"
+        self.enable_web = False
+        self.web_host: str = "127.0.0.1"
         self.web_port: int = 5000
         self.max_download_task: int = 5
+        self.telegram_backend = "rust_ipc"
+        self.telegram_schedule = "priority"
+        self.telegram_user_id = None
+        self.telegram_forward_mode = "copy"
+        self.download_failed = False
         self.language = Language.EN
         self.after_upload_telegram_delete: bool = True
         self.web_login_secret: str = ""
@@ -441,21 +462,66 @@ class Application:
         """
         # pylint: disable = R0912
         # TODO: judge the storage if enough,and provide more path
+        if not isinstance(_config, dict):
+            raise ConfigError("Expected a YAML mapping in config.yaml")
+        if (
+            "download_engine" in _config
+            or _config.get("telegram_backend", "rust_ipc") != "rust_ipc"
+        ):
+            raise ConfigError(
+                "Remove download_engine and set telegram_backend: rust_ipc. "
+                "Back up the old user session, then sign in once in a terminal."
+            )
+        schedule = _config.get("telegram_schedule", "priority")
+        if schedule not in ("priority", "single"):
+            raise ConfigError(
+                "Use telegram_schedule: priority or single. "
+                "Remove the legacy scheduler setting before restarting."
+            )
+        self.telegram_schedule = schedule
         if _config.get("save_path") is not None:
             self.save_path = _config["save_path"]
-
-        self.api_id = _config["api_id"]
-        self.api_hash = _config["api_hash"]
+        self.telegram_user_id = _config.get("telegram_user_id")
+        if self.telegram_user_id is not None and (
+            type(self.telegram_user_id) is not int
+            or not 0 < self.telegram_user_id < 2**63
+        ):
+            raise ConfigError(
+                "telegram_user_id requires rust_ipc and a positive integer"
+            )
+        self.telegram_forward_mode = _config.get("telegram_forward_mode", "copy")
+        if self.telegram_forward_mode not in ("forward", "copy"):
+            raise ConfigError("telegram_forward_mode must be copy or forward")
+        self.api_id = _config.get("api_id")
+        self.api_hash = _config.get("api_hash")
         self.bot_token = _config.get("bot_token", "")
+        if self.api_id is not None and (
+            isinstance(self.api_id, bool)
+            or not str(self.api_id).isascii()
+            or not str(self.api_id).isdecimal()
+            or not 0 < int(self.api_id) < 2**31
+        ):
+            raise ConfigError("Invalid api_id")
+        for key in (
+            "max_download_task",
+            "max_concurrent_transmissions",
+            "start_timeout",
+            "forward_limit",
+        ):
+            if key in _config and (
+                type(_config[key]) is not int or _config[key] < 1
+            ):
+                raise ConfigError(f"{key} must be a positive integer")
+        if self.bot_token:
+            if not self.api_id or not self.api_hash:
+                raise ConfigError("Pyrogram requires api_id and api_hash")
 
-        self.media_types = _config["media_types"]
-        self.file_formats = _config["file_formats"]
+        self.media_types, self.file_formats = checked_media(_config)
 
         self.hide_file_name = _config.get("hide_file_name", False)
 
         # option
-        if _config.get("proxy"):
-            self.proxy = _config["proxy"]
+        self.proxy = local_proxy(_config.get("proxy"))
         if _config.get("restart_program"):
             self.restart_program = _config["restart_program"]
         if _config.get("file_path_prefix"):
@@ -463,33 +529,25 @@ class Application:
         if _config.get("file_name_prefix"):
             self.file_name_prefix = _config["file_name_prefix"]
 
-        if _config.get("upload_drive"):
-            upload_drive_config = _config["upload_drive"]
-            if upload_drive_config.get("enable_upload_file"):
-                self.cloud_drive_config.enable_upload_file = upload_drive_config[
-                    "enable_upload_file"
-                ]
-
-            if upload_drive_config.get("rclone_path"):
-                self.cloud_drive_config.rclone_path = upload_drive_config["rclone_path"]
-
-            if upload_drive_config.get("remote_dir"):
-                self.cloud_drive_config.remote_dir = upload_drive_config["remote_dir"]
-
-            if upload_drive_config.get("before_upload_file_zip"):
-                self.cloud_drive_config.before_upload_file_zip = upload_drive_config[
-                    "before_upload_file_zip"
-                ]
-
-            if upload_drive_config.get("after_upload_file_delete"):
-                self.cloud_drive_config.after_upload_file_delete = upload_drive_config[
-                    "after_upload_file_delete"
-                ]
-
-            if upload_drive_config.get("upload_adapter"):
-                self.cloud_drive_config.upload_adapter = upload_drive_config[
-                    "upload_adapter"
-                ]
+        drive = _config.get("upload_drive") or {}
+        if not isinstance(drive, dict):
+            raise ConfigError("upload_drive must be a mapping")
+        self.cloud_drive_config = CloudDriveConfig()
+        for name in ("enable_upload_file", "before_upload_file_zip", "after_upload_file_delete"):
+            if name in drive:
+                if type(drive[name]) is not bool:
+                    raise ConfigError(f"{name} must be true or false")
+                setattr(self.cloud_drive_config, name, drive[name])
+        for name in ("rclone_path", "remote_dir", "upload_adapter"):
+            if drive.get(name):
+                if not isinstance(drive[name], str):
+                    raise ConfigError(f"Invalid {name}")
+                setattr(self.cloud_drive_config, name, drive[name])
+        if self.cloud_drive_config.enable_upload_file and (
+            not self.cloud_drive_config.remote_dir
+            or self.cloud_drive_config.upload_adapter not in ("rclone", "aligo")
+        ):
+            raise ConfigError("Set upload_drive.remote_dir and select rclone or aligo")
 
         self.file_name_prefix_split = _config.get(
             "file_name_prefix_split", self.file_name_prefix_split
@@ -503,11 +561,8 @@ class Application:
             "max_download_task", self.max_download_task
         )
 
-        self.max_concurrent_transmissions = self.max_download_task * 5
-
-        self.max_concurrent_transmissions = _config.get(
-            "max_concurrent_transmissions", self.max_concurrent_transmissions
-        )
+        # Concurrent files and MTProto connections are independent limits.
+        self.max_concurrent_transmissions = min(8, _config.get("max_concurrent_transmissions",8))
 
         language = _config.get("language", "EN")
 
@@ -516,14 +571,24 @@ class Application:
         except KeyError:
             pass
 
-        self.after_upload_telegram_delete = _config.get(
-            "after_upload_telegram_delete", self.after_upload_telegram_delete
-        )
+        if "after_upload_telegram_delete" in _config:
+            delete = _config["after_upload_telegram_delete"]
+            if type(delete) is not bool:
+                raise ConfigError(
+                    "after_upload_telegram_delete must be true or false without quotes"
+                )
+            self.after_upload_telegram_delete = delete
 
-        self.web_login_secret = str(
-            _config.get("web_login_secret", self.web_login_secret)
-        )
-        self.debug_web = _config.get("debug_web", self.debug_web)
+        self.enable_web = _config.get("enable_web", False)
+        self.web_login_secret = _config.get("web_login_secret", "")
+        self.debug_web = _config.get("debug_web", False)
+        if type(self.enable_web) is not bool or type(self.debug_web) is not bool:
+            raise ConfigError("Invalid Web options")
+        if self.enable_web:
+            if not isinstance(self.web_login_secret, str) or not self.web_login_secret.strip():
+                raise ConfigError("Set web_login_secret before enabling the Web UI")
+            if self.debug_web and self.web_host not in ("localhost", "127.0.0.1", "::1"):
+                raise ConfigError("debug_web is restricted to loopback")
         self.log_level = _config.get("log_level", self.log_level)
 
         self.start_timeout = get_config(
@@ -583,105 +648,53 @@ class Application:
             except ValueError:
                 pass
 
-        if _config.get("chat"):
-            chat = _config["chat"]
-            for item in chat:
-                if "chat_id" in item:
-                    self.chat_download_config[item["chat_id"]] = ChatDownloadConfig()
-                    self.chat_download_config[
-                        item["chat_id"]
-                    ].last_read_message_id = item.get("last_read_message_id", 0)
-                    self.chat_download_config[
-                        item["chat_id"]
-                    ].download_filter = item.get("download_filter", "")
-                    self.chat_download_config[
-                        item["chat_id"]
-                    ].upload_telegram_chat_id = item.get(
-                        "upload_telegram_chat_id", None
-                    )
-        elif _config.get("chat_id"):
-            # Compatible with lower versions
-            self._chat_id = _config["chat_id"]
+        rows = chat_rules(_config)
+        self.chat_download_config.clear()
+        for item in rows:
+            value = ChatDownloadConfig()
+            value.last_read_message_id = item.get("last_read_message_id", 0)
+            value.end_message_id = item.get("end_message_id", 0)
+            value.limit = item.get("limit", 0)
+            value.upload_telegram_chat_id = item.get("upload_telegram_chat_id")
+            value.download_filter = item.get("download_filter", "")
+            self.chat_download_config[item["chat_id"]] = value
+            if any(
+                type(i) is not int or not 0 <= i < 2**31
+                for i in (value.last_read_message_id, value.end_message_id, value.limit)
+            ):
+                raise ConfigError("Invalid history range or limit")
+            if value.download_filter is not None:
+                if not isinstance(value.download_filter, str):
+                    raise ConfigError("Invalid download_filter")
+            value.download_filter = replace_date_time(value.download_filter)
+            if value.download_filter:
+                if not self.download_filter.validate_rule(value.download_filter)[0]:
+                    raise ConfigError("Invalid download_filter")
 
-            self.chat_download_config[self._chat_id] = ChatDownloadConfig()
-
-            if _config.get("ids_to_retry"):
-                self.chat_download_config[self._chat_id].ids_to_retry = _config[
-                    "ids_to_retry"
-                ]
-                for it in self.chat_download_config[self._chat_id].ids_to_retry:
-                    self.chat_download_config[self._chat_id].ids_to_retry_dict[
-                        it
-                    ] = True
-
-            self.chat_download_config[self._chat_id].last_read_message_id = _config[
-                "last_read_message_id"
-            ]
-            download_filter_dict = _config.get("download_filter", None)
-
-            self.config["chat"] = [
-                {
-                    "chat_id": self._chat_id,
-                    "last_read_message_id": self.chat_download_config[
-                        self._chat_id
-                    ].last_read_message_id,
-                }
-            ]
-
-            if download_filter_dict and self._chat_id in download_filter_dict:
-                self.chat_download_config[
-                    self._chat_id
-                ].download_filter = download_filter_dict[self._chat_id]
-                self.config["chat"][0]["download_filter"] = download_filter_dict[
-                    self._chat_id
-                ]
-
-        # pylint: disable = R1733
-        for key, value in self.chat_download_config.items():
-            self.chat_download_config[key].download_filter = replace_date_time(
-                value.download_filter
-            )
-
+        # Keep progress from either legacy location until data.yaml has been
+        # successfully written. Do not mutate the caller's raw YAML on failure.
+        self._merge_retries(_config, rows)
+        self.config = _config
+        if "chat_id" in self.config:
+            self.config["chat"] = rows
         return True
 
+    def _merge_retries(self, document, rows):
+        old = retry_ids(document.get("ids_to_retry", []))
+        if old and len(self.chat_download_config) != 1:
+            raise ConfigError("Move top-level ids_to_retry into the matching data.yaml chat entry")
+        pending = {str(row["chat_id"]): retry_ids(row.get("ids_to_retry", [])) for row in rows}
+        for peer, rule in self.chat_download_config.items():
+            ids = set(rule.ids_to_retry) | pending.get(str(peer), set()) | old
+            rule.ids_to_retry = sorted(ids)
+            rule.ids_to_retry_dict = dict.fromkeys(ids, True)
+
     def assign_app_data(self, app_data: dict) -> bool:
-        """Assign config from str.
-
-        Parameters
-        ----------
-        app_data: dict
-            application data dict
-
-        Returns
-        -------
-        bool
-        """
-        if app_data.get("ids_to_retry"):
-            if self._chat_id:
-                self.chat_download_config[self._chat_id].ids_to_retry = app_data[
-                    "ids_to_retry"
-                ]
-                for it in self.chat_download_config[self._chat_id].ids_to_retry:
-                    self.chat_download_config[self._chat_id].ids_to_retry_dict[
-                        it
-                    ] = True
-                self.app_data.pop("ids_to_retry")
-        else:
-            if app_data.get("chat"):
-                chats = app_data["chat"]
-                for chat in chats:
-                    if (
-                        "chat_id" in chat
-                        and chat["chat_id"] in self.chat_download_config
-                    ):
-                        chat_id = chat["chat_id"]
-                        self.chat_download_config[chat_id].ids_to_retry = chat.get(
-                            "ids_to_retry", []
-                        )
-                        for it in self.chat_download_config[chat_id].ids_to_retry:
-                            self.chat_download_config[chat_id].ids_to_retry_dict[
-                                it
-                            ] = True
+        if not isinstance(app_data, dict):
+            raise ConfigError("Expected a YAML mapping in data.yaml")
+        rows = checked_rows(app_data.get("chat", []))
+        self._merge_retries(app_data, rows)
+        self.app_data = app_data
         return True
 
     async def upload_file(
@@ -690,29 +703,10 @@ class Application:
         progress_callback: Callable = None,
         progress_args: tuple = (),
     ) -> bool:
-        """Upload file"""
-
-        if not self.cloud_drive_config.enable_upload_file:
-            return False
-
-        ret: bool = False
-        if self.cloud_drive_config.upload_adapter == "rclone":
-            ret = await CloudDrive.rclone_upload_file(
-                self.cloud_drive_config,
-                self.save_path,
-                local_file_path,
-                progress_callback,
-                progress_args,
-            )
-        elif self.cloud_drive_config.upload_adapter == "aligo":
-            ret = await self.loop.run_in_executor(
-                self.executor,
-                CloudDrive.aligo_upload_file(
-                    self.cloud_drive_config, self.save_path, local_file_path
-                ),
-            )
-
-        return ret
+        return await CloudDrive.upload_file(
+            self.cloud_drive_config, self.save_path, local_file_path,
+            progress_callback, progress_args,
+        )
 
     def get_file_save_path(
         self, media_type: str, chat_title: str, media_datetime: str
@@ -804,7 +798,9 @@ class Application:
         bool
         """
         if message_id in download_config.ids_to_retry_dict:
-            return True
+            # Retry IDs at or beyond this run's initial cursor are consumed
+            # only by the ordered scan, never by a look-ahead retry.
+            return message_id < download_config.node.start_offset_id
 
         return False
 
@@ -834,14 +830,17 @@ class Application:
         immediate: bool
             If update config immediate,default True
         """
-        # TODO: fix this not exist chat
-        if not self.app_data.get("chat") and self.config.get("chat"):
-            self.app_data["chat"] = [
-                {"chat_id": i} for i in range(0, len(self.config["chat"]))
-            ]
-        idx = 0
+        # Match by chat, not by the previous position in config.yaml. Retain
+        # retry state for temporarily disabled chats without restoring stale
+        # entries over a newly updated cursor after a reorder.
+        persisted = {
+            str(row["chat_id"]): row
+            for row in (self.app_data.get("chat") or [])
+            if isinstance(row, dict) and row.get("chat_id") is not None
+        }
+        active = []
         # pylint: disable = R1733
-        for key, value in self.chat_download_config.items():
+        for idx, (key, value) in enumerate(self.chat_download_config.items()):
             # pylint: disable = W0201
             unfinished_ids = set(value.ids_to_retry)
 
@@ -849,7 +848,7 @@ class Application:
                 if value.node.download_status.get(
                     it, DownloadStatus.FailedDownload
                 ) in [DownloadStatus.SuccessDownload, DownloadStatus.SkipDownload]:
-                    unfinished_ids.remove(it)
+                    unfinished_ids.discard(it)
 
             for _idx, _value in value.node.download_status.items():
                 if _value not in (
@@ -858,51 +857,44 @@ class Application:
                 ):
                     unfinished_ids.add(_idx)
 
-            self.chat_download_config[key].ids_to_retry = list(unfinished_ids)
-
-            if idx >= len(self.app_data["chat"]):
-                self.app_data["chat"].append({})
+            self.chat_download_config[key].ids_to_retry = sorted(unfinished_ids)
 
             if value.finish_task:
                 self.config["chat"][idx]["last_read_message_id"] = (
                     value.last_read_message_id + 1
                 )
 
-            self.app_data["chat"][idx]["chat_id"] = key
-            self.app_data["chat"][idx]["ids_to_retry"] = value.ids_to_retry
-            idx += 1
+            self.config["chat"][idx].pop("ids_to_retry", None)
+            row = persisted.pop(str(key), {})
+            row["chat_id"] = key
+            row["ids_to_retry"] = value.ids_to_retry
+            active.append(row)
+        self.app_data["chat"] = active + list(persisted.values())
 
         self.config["save_path"] = self.save_path
         self.config["file_path_prefix"] = self.file_path_prefix
 
-        if self.config.get("ids_to_retry"):
-            self.config.pop("ids_to_retry")
-
-        if self.config.get("chat_id"):
-            self.config.pop("chat_id")
-
-        if self.config.get("download_filter"):
-            self.config.pop("download_filter")
-
-        if self.config.get("last_read_message_id"):
-            self.config.pop("last_read_message_id")
+        self.app_data.pop("ids_to_retry", None)
+        for key in ("ids_to_retry", "chat_id", "download_filter", "last_read_message_id",
+                    "end_message_id", "limit", "upload_telegram_chat_id"):
+            self.config.pop(key, None)
 
         self.config["language"] = self.language.name
-        # for it in self.downloaded_ids:
-        #    self.already_download_ids_set.add(it)
-
-        # self.app_data["already_download_ids"] = list(self.already_download_ids_set)
         self.config["filter_advertisement_list"] = self.filter_advertisement_list
         self.config["replace_advertisement_list"] = self.replace_advertisement_list
         self.config["group_add_advertisement"] = self.group_add_advertisement
 
         if immediate:
-            with open(self.config_file, "w", encoding="utf-8") as yaml_file:
-                _yaml.dump(self.config, yaml_file)
-
-        if immediate:
-            with open(self.app_data_file, "w", encoding="utf-8") as yaml_file:
-                _yaml.dump(self.app_data, yaml_file)
+            # Make the retry set durable before advancing the read cursor.
+            atomic_yaml(_yaml, self.app_data, self.app_data_file)
+            atomic_yaml(_yaml, self.config, self.config_file)
+            self._since_checkpoint = 0
+            for rule in self.chat_download_config.values():
+                rule.node.download_status = {
+                    mid: status
+                    for mid, status in rule.node.download_status.items()
+                    if status is DownloadStatus.Downloading
+                }
 
     def set_language(self, language: Language):
         """Set Language"""
@@ -915,9 +907,9 @@ class Application:
             os.path.join(os.path.abspath("."), self.config_file), encoding="utf-8"
         ) as f:
             config = _yaml.load(f.read())
-            if config:
-                self.config = config
-                self.assign_config(self.config)
+            if not isinstance(config, dict) or not config:
+                raise ConfigError("Expected a non-empty mapping in config.yaml")
+            self.assign_config(config)
 
         if os.path.exists(os.path.join(os.path.abspath("."), self.app_data_file)):
             with open(
@@ -925,9 +917,8 @@ class Application:
                 encoding="utf-8",
             ) as f:
                 app_data = _yaml.load(f.read())
-                if app_data:
-                    self.app_data = app_data
-                    self.assign_app_data(self.app_data)
+                if app_data is not None:
+                    self.assign_app_data(app_data)
 
     def pre_run(self):
         """before run application do"""
@@ -1031,9 +1022,18 @@ class Application:
 
         if node.chat_id not in self.chat_download_config:
             return
-
-        self.chat_download_config[node.chat_id].finish_task += 1
-
-        self.chat_download_config[node.chat_id].last_read_message_id = max(
-            self.chat_download_config[node.chat_id].last_read_message_id, message_id
-        )
+        rule = self.chat_download_config[node.chat_id]
+        # A retry before the initial inclusive cursor does not consume that cursor.
+        if not rule.finish_task and message_id < rule.last_read_message_id:
+            return
+        rule.finish_task += 1
+        rule.last_read_message_id = max(rule.last_read_message_id, message_id)
+        if not node.upload_telegram_chat_id:
+            self._since_checkpoint += 1
+            if self._since_checkpoint >= 100:
+                try:
+                    self.update_config()
+                except OSError as exc:
+                    logger.error("Checkpoint failed ({})", type(exc).__name__)
+                    self.download_failed = True
+                    self.is_running = False

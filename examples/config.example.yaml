@@ -1,0 +1,46 @@
+# Requires tmd-grammers 0.6.1. The Rust worker owns the user login.
+telegram_backend: rust_ipc
+telegram_schedule: priority
+enable_web: false
+# Optional account pin. Use a positive numeric user ID.
+# telegram_user_id: 123456789
+# Set a real, reachable local SOCKS5 or mixed port before connecting.
+# proxy:
+#   scheme: socks5
+#   hostname: 127.0.0.1
+#   port: 7897
+# Leave out api_id and api_hash for a saved Rust profile without a Bot.
+# api_hash: your_api_hash
+# api_id: your_api_id
+# Optional Bot uses its own authorization and also needs api_id and api_hash.
+# bot_token: your_bot_token
+# Set chat: [] if you want the Bot without automatic history downloads.
+chat:
+- chat_id: telegram_chat_id
+  last_read_message_id: 0
+  # end_message_id: 0  # inclusive, 0 for no upper bound
+  # limit: 0           # maximum history rows per run
+# Use an unquoted YAML boolean. The default is true if omitted.
+# after_upload_telegram_delete: false
+# Every enabled audio, document and video type needs a non-empty list.
+file_formats:
+  audio:
+  - all
+  document:
+  - all
+  video:
+  - all
+file_path_prefix:
+- chat_title
+- media_datetime
+media_types:
+- audio
+- photo
+- video
+- document
+- voice
+- video_note
+# save_path: ./downloads
+# Keep Web disabled unless you set a private web_login_secret.
+# max_download_task: 3
+# max_concurrent_transmissions: 8

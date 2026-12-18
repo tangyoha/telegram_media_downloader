@@ -1,0 +1,417 @@
+"""Python selects source rows. Only the owning Rust user may send them."""
+
+import time
+from html.parser import HTMLParser
+from itertools import groupby
+from pathlib import Path
+
+from loguru import logger
+
+from module.app import DownloadStatus, ForwardStatus, UploadProgressStat
+from module.pyrogram_extension import set_meta_data
+from module.topic_scope import caption_key, eligible, in_source
+from module.user_client import RustUserClient, operator_can_access
+from module.user_message import UserMessage
+from utils.meta_data import MetaData
+
+
+class _Plain(HTMLParser):
+    """Existing Bot replacement rules may contain Pyrogram markup."""
+
+    def __init__(self):
+        super().__init__()
+        self.parts = []
+
+    def handle_data(self, data):
+        self.parts.append(data)
+
+    @classmethod
+    def strip(cls, value):
+        parser = cls()
+        parser.feed(value)
+        parser.close()
+        return "".join(parser.parts)
+
+
+def units(text):
+    return len(text.encode("utf-16-le")) // 2
+
+
+def _validate_ranges(text, entities):
+    """An entity cannot split a surrogate pair or extend into an added suffix."""
+    if not entities:
+        return
+    boundaries = {0}
+    position = 0
+    for char in text:
+        position += 2 if ord(char) > 0xFFFF else 1
+        boundaries.add(position)
+    for entity in entities:
+        offset, length = entity["offset"], entity["length"]
+        if length < 1 or offset not in boundaries or offset + length not in boundaries:
+            raise ValueError("invalid_entity")
+
+
+def render_text(message, app, target, premium, *, limits=None):
+    """Preserve complete text after explicit replacements, or refuse the send."""
+    text = message.original_text
+    entities = [dict(e) for e in message.raw_entities]
+    _validate_ranges(text, entities)
+    if not text:
+        return "", []
+    for pattern in app.replace_advertisement_list:
+        if not isinstance(pattern, str):
+            raise ValueError("invalid_advertisement")
+        token = pattern if pattern in text else _Plain.strip(pattern)
+        pos = 0
+        while token:
+            start = text.find(token, pos)
+            if start < 0:
+                break
+            pos = start
+            left, width = units(text[:start]), units(token)
+
+            def remap(offset):
+                return offset - min(width, max(0, offset - left))
+
+            for entity in entities:
+                begin = entity["offset"]
+                end = begin + entity["length"]
+                entity["offset"] = remap(begin)
+                entity["length"] = remap(end) - entity["offset"]
+            text = text[:start] + text[start + len(token) :]
+    suffix = app.group_add_advertisement.get(target) or app.group_add_advertisement.get(
+        str(target)
+    )
+    if suffix:
+        if not isinstance(suffix, str):
+            raise ValueError("invalid_advertisement")
+        text += "\n" + suffix
+    # The signed-in worker reports its limits. Standalone previews and older
+    # handshakes use the same per-account defaults. Only offsets use UTF-16.
+    if limits is None:
+        limits = {"caption": 4096, "text": 8192} if premium else {"caption": 1024, "text": 4096}
+    field = "caption" if message.media else "text"
+    maximum = limits.get(field) if isinstance(limits, dict) else None
+    if type(maximum) is not int or maximum <= 0:
+        raise ValueError("invalid_delivery_limits")
+    if len(text) > maximum:
+        raise ValueError(f"{field}_too_long")
+    return text, [e for e in entities if e["length"] > 0]
+
+
+async def batches(rows):
+    """Preserve consecutive album members across page boundaries, including gaps."""
+    items = []
+    async for row in rows:
+        if items and (
+            not row.media_group_id or row.media_group_id != items[0].media_group_id
+        ):
+            yield items
+            items = []
+        items.append(row)
+        if len(items) > 10:
+            raise ValueError("invalid_album")
+        if not row.media_group_id:
+            yield items
+            items = []
+    if items:
+        yield items
+
+
+async def album_context(client, node, rows, *, local_download=False):
+    """Only a local read may use a protected sibling's existing caption."""
+    group = rows[0].media_group_id
+    if not group:
+        return None
+    source = node.source_id or node.chat_id
+    album = await client.get_media_group(source, rows[0].id)
+    if any(
+        not isinstance(m, UserMessage)
+        or m.chat.id != source
+        or m.media_group_id != group
+        for m in album
+    ):
+        raise ValueError("invalid_album")
+    known = {m.id: m for m in album}
+    if len(known) != len(album) or any(
+        m.id not in known
+        or known[m.id].media_group_id != group
+        or known[m.id].edit_timestamp != m.edit_timestamp
+        or caption_key(source, known[m.id]) != caption_key(source, m)
+        for m in rows
+    ):
+        raise ValueError("source_changed")
+    if node.listener_cursor is not None:
+        # A live album can be observed before the sender finishes publishing
+        # it. Re-read on the next poll without consuming even its first row.
+        if (
+            max(known) > rows[-1].id
+            or time.time() - max(m.date.timestamp() for m in album) < 10
+        ):
+            raise ValueError("album_pending")
+    key = caption_key(source, rows[0])
+    if any(caption_key(source, m) != key for m in rows):
+        raise ValueError("invalid_album")
+    return next(
+        (
+            m for m in album
+            if eligible(node, m)
+            and (not m.has_protected_content or (
+                local_download and not node.upload_telegram_chat_id
+            ))
+            and caption_key(source, m) == key and m.caption
+        ),
+        None,
+    )
+
+
+def selected(app, node, rows, context=None):
+    """Validate membership before deriving or caching a shared caption."""
+    rows = [row for row in rows if eligible(node, row)]
+    if not rows:
+        return []
+    source = node.source_id or node.chat_id
+    group = rows[0].media_group_id
+    album_caption = None
+    if group:
+        key = caption_key(source, rows[0])
+        if any(
+            m.media_group_id != group or caption_key(source, m) != key for m in rows
+        ):
+            raise ValueError("invalid_album")
+        if context is not None and (
+            not eligible(node, context)
+            or context.has_protected_content
+            or context.media_group_id != group
+            or caption_key(source, context) != key
+        ):
+            raise ValueError("invalid_album_context")
+        album_caption = (context.caption if context else None) or next(
+            (m.caption for m in rows if m.caption and not m.has_protected_content),
+            None,
+        )
+        if album_caption:
+            app.set_caption_name(caption_key(node.chat_id, rows[0]), group, album_caption)
+    result = []
+    for row in rows:
+        caption = row.caption or album_caption or row.text or ""
+        if app.is_match_advertisement(caption) or (
+            album_caption and app.is_match_advertisement(album_caption)
+        ):
+            continue
+        meta = MetaData()
+        set_meta_data(meta, row, caption)
+        if not app.exec_filter(node, meta):
+            continue
+        if row.has_protected_content or node.has_protected_content:
+            raise ValueError("content_protected")
+        result.append(row)
+    return result
+
+
+def _family(row):
+    kind = row.media_info.kind if row.media_info else "text"
+    return "visual" if kind in ("photo", "video") else kind
+
+
+def member(client, app, message, target, mode):
+    media = message.media_info
+    if mode == "forward":
+        text, entities = "", []
+    else:
+        identity = getattr(client.engine, "identity", None)
+        limits = identity.get("delivery_limits") if isinstance(identity, dict) else None
+        text, entities = render_text(message, app, target, client.me.is_premium, limits=limits)
+    local = None
+    if mode == "upload":
+        if not media or not message.receipt:
+            raise ValueError("missing_receipt")
+        receipt = message.receipt
+        item = client.engine.item(
+            message.chat.id, message.id, media.media_id, media.file_size, receipt.path
+        )
+        local = {"path": item["path"], "sha256": receipt.sha256}
+    return dict(
+        message_id=message.id,
+        media_id=media.media_id if media else None,
+        size=media.file_size if media else None,
+        group_id=message.media_group_id,
+        edit_date=message.edit_timestamp,
+        text=text,
+        entities=entities,
+        file=local,
+    )
+
+
+async def send_selected(client, app, node, rows, mode):
+    """A failed or ambiguous send propagates to its producer without a retry."""
+    if not isinstance(client, RustUserClient) or node.upload_user is not client:
+        raise ValueError("wrong_user_client")
+    reply = node.reply_to_message
+    target = reply.chat.id if reply else node.upload_telegram_chat_id
+    source = node.source_id or node.chat_id
+    if type(target) is not int or type(source) is not int:
+        raise ValueError("unresolved_peer")
+    if node.bot and (
+        not operator_can_access(source, node.from_user_id, client.me.id)
+        or not operator_can_access(target, node.from_user_id, client.me.id)
+    ):
+        raise ValueError("invalid_delivery_peer")
+    if node.has_protected_content or any(
+        not isinstance(row, UserMessage)
+        or row.chat.id != source
+        or not in_source(node, row)
+        or row.has_protected_content
+        for row in rows
+    ):
+        raise ValueError("content_protected")
+
+    def stopped():
+        return node.is_stop_transmission or not app.is_running
+
+    for _, batch in groupby(rows, _family):
+        group = list(batch)
+        try:
+            requests = [member(client, app, row, target, mode) for row in group]
+        except ValueError:
+            node.stat_forward(ForwardStatus.FailedForward, len(group))
+            raise
+        await app.forward_limit_call.wait(node)
+        if stopped():
+            raise ValueError("cancelled")
+        start = time.time()
+        names = {r.id: Path(r.receipt.path).name for r in group if r.receipt}
+
+        def progress(event):
+            mid = event["message_id"]
+            if mid not in names:
+                return
+            now = time.time()
+            count = event["bytes"]
+            node.upload_stat_dict[mid] = UploadProgressStat(
+                "****" if app.hide_file_name else names[mid],
+                event["total"],
+                count,
+                start,
+                now,
+                count / max(now - start, 0.1),
+            )
+
+        try:
+            receipt = await client.engine.deliver(
+                client.journal,
+                source,
+                target,
+                requests,
+                mode=mode,
+                reply=reply.id if reply else None,
+                topic=node.topic_id or None,
+                source_topic=node.source_topic_id,
+                progress=progress,
+                cancelled=stopped,
+                cleanup=mode == "upload" and app.after_upload_telegram_delete is True,
+            )
+            if receipt["retained"]:
+                logger.warning(
+                    "Retained {} local files after confirmed delivery",
+                    len(receipt["retained"]),
+                )
+            node.stat_forward(
+                ForwardStatus.SkipForward
+                if receipt["duplicate"]
+                else ForwardStatus.SuccessForward,
+                len(group),
+            )
+        except Exception:
+            node.stat_forward(ForwardStatus.FailedForward, len(group))
+            raise
+        finally:
+            for row in group:
+                node.upload_stat_dict.pop(row.id, None)
+
+
+async def select_batch(client, app, node, rows):
+    # Keep all in-scope rows for the listener's incomplete-album check.
+    scoped = [row for row in rows if in_source(node, row)]
+    if not scoped:
+        return []
+    context = await album_context(client, node, scoped)
+    return selected(app, node, scoped, context)
+
+
+async def forward_batch(client, app, node, rows):
+    items = await select_batch(client, app, node, rows)
+    if len(items) < len(rows):
+        node.stat_forward(ForwardStatus.SkipForward, len(rows) - len(items))
+    if items:
+        await send_selected(
+            client, app, node, items, node.listener_mode or app.telegram_forward_mode
+        )
+
+
+async def run_upload_history(client, app, node, rule, download, save_text):
+    """Process a bounded group in order. Only advance after its business outcome."""
+    if node.bot:
+        raise ValueError("unexpected_bot_upload")
+    dest = await client.configured_chat(node.upload_telegram_chat_id, "target")
+    if dest.id in (node.source_id, 777000) or dest.is_bot:
+        raise ValueError("invalid_upload_target")
+    if node.has_protected_content or node.source_id == 777000:
+        raise ValueError("content_protected")
+    node.upload_user = client
+    node.upload_telegram_chat_id = dest.id
+    node.download_filter = rule.download_filter
+    rule.node = node
+
+    async def retry_rows():
+        ids = sorted(i for i in set(rule.ids_to_retry) if i < node.start_offset_id)
+        for start in range(0, len(ids), 128):
+            for item in await client.get_messages(
+                node.source_id, ids[start : start + 128]
+            ):
+                yield item
+
+    async def scan():
+        async for row in client.history(
+            node.source_id,
+            cursor=rule.last_read_message_id,
+            end=node.end_offset_id,
+            limit=node.limit,
+        ):
+            if not app.need_skip_message(rule, row.id):
+                yield row
+
+    for stream in (retry_rows(), scan()):
+        async for rows in batches(stream):
+            if node.is_stop_transmission or not app.is_running:
+                return
+            chosen = await select_batch(client, app, node, rows)
+            states = {row.id: DownloadStatus.SkipDownload for row in rows}
+            ready = []
+            for row in chosen:
+                state, _ = await download(
+                    client, row, app.media_types, app.file_formats, node
+                )
+                if row.text and not row.media and app.enable_download_txt:
+                    state, _ = await save_text(app, node.chat_id, row)
+                if state not in (
+                    DownloadStatus.SuccessDownload,
+                    DownloadStatus.SkipDownload,
+                ):
+                    raise ValueError("download_incomplete")
+                states[row.id] = state
+                if row.receipt or not row.media:
+                    ready.append(row)
+            if ready:
+                await send_selected(
+                    client, app, node, ready, "upload" if ready[0].media else "copy"
+                )
+            for row in rows:
+                node.download_status[row.id] = states[row.id]
+                app.set_download_id(node, row.id, states[row.id])
+            # A restart must never mistake an accepted upload for an ordinary
+            # download retry (especially after optional local cleanup).
+            app.update_config()
+    rule.need_check = True
+    node.is_running = True

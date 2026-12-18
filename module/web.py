@@ -1,6 +1,7 @@
 """web ui for media download"""
 
 import logging
+import secrets
 import os
 import threading
 
@@ -24,7 +25,7 @@ log.setLevel(logging.ERROR)
 
 _flask_app = Flask(__name__)
 
-_flask_app.secret_key = "tdl"
+_flask_app.secret_key = secrets.token_bytes(32)
 _login_manager = LoginManager()
 _login_manager.login_view = "login"
 _login_manager.init_app(_flask_app)
@@ -82,10 +83,11 @@ def init_web(app: Application):
         None.
     """
     global web_login_users
-    if app.web_login_secret:
-        web_login_users = {"root": app.web_login_secret}
-    else:
-        _flask_app.config["LOGIN_DISABLED"] = True
+    if not app.enable_web:
+        return
+    if not app.web_login_secret:
+        raise ValueError("missing_web_login_secret")
+    web_login_users = {"root": app.web_login_secret}
     if app.debug_web:
         threading.Thread(target=run_web_server, args=(app,)).start()
     else:
@@ -137,6 +139,7 @@ def index():
     """Index html"""
     return render_template(
         "index.html",
+        app_version=utils.__version__,
         download_state=(
             "pause" if get_download_state() is DownloadState.Downloading else "continue"
         ),
@@ -147,28 +150,24 @@ def index():
 @login_required
 def get_download_speed():
     """Get download speed"""
-    return (
-        '{ "download_speed" : "'
-        + format_byte(get_total_download_speed())
-        + '/s" , "upload_speed" : "0.00 B/s" } '
+    return jsonify(
+        download_speed=format_byte(get_total_download_speed()) + "/s",
+        upload_speed="0.00 B/s",
     )
 
 
 @_flask_app.route("/set_download_state", methods=["POST"])
 @login_required
 def web_set_download_state():
-    """Set download state"""
+    """Return the next button action, including after a repeated command."""
     state = request.args.get("state")
-
-    if state == "continue" and get_download_state() is DownloadState.StopDownload:
+    if state == "continue":
         set_download_state(DownloadState.Downloading)
         return "pause"
-
-    if state == "pause" and get_download_state() is DownloadState.Downloading:
+    if state == "pause":
         set_download_state(DownloadState.StopDownload)
         return "continue"
-
-    return state
+    return jsonify(error="invalid_download_state"), 400
 
 
 @_flask_app.route("/get_app_version")
@@ -182,41 +181,40 @@ def get_app_version():
 def get_download_list():
     """get download list"""
     if request.args.get("already_down") is None:
-        return "[]"
+        return jsonify([])
 
     already_down = request.args.get("already_down") == "true"
-
-    download_result = get_download_result()
-    result = "["
-    for chat_id, messages in download_result.items():
+    rows = []
+    for chat_id, messages in get_download_result().items():
         for idx, value in messages.items():
-            is_already_down = value["down_byte"] == value["total_size"]
-
-            if already_down and not is_already_down:
+            if already_down and not value["complete"]:
                 continue
 
-            if result != "[":
-                result += ","
-            download_speed = format_byte(value["download_speed"]) + "/s"
-            result += (
-                '{ "chat":"'
-                + f"{chat_id}"
-                + '", "id":"'
-                + f"{idx}"
-                + '", "filename":"'
-                + os.path.basename(value["file_name"])
-                + '", "total_size":"'
-                + f'{format_byte(value["total_size"])}'
-                + '" ,"download_progress":"'
+            # Unverified or failed downloads can have all the bytes or round
+            # to 100%. Reserve that display value for a verified final result.
+            percent = (
+                100.0
+                if value["complete"]
+                else min(
+                    99.9,
+                    round(value["down_byte"] / max(1, value["total_size"]) * 100, 1),
+                )
             )
-            result += (
-                f'{round(value["down_byte"] / value["total_size"] * 100, 1)}'
-                + '" ,"download_speed":"'
-                + download_speed
-                + '" ,"save_path":"'
-                + value["file_name"].replace("\\", "/")
-                + '"}'
+            rows.append(
+                {
+                    "chat": str(chat_id),
+                    "id": str(idx),
+                    "generation": value["generation"],
+                    "status": value["status"],
+                    "complete": value["complete"],
+                    "filename": os.path.basename(value["file_name"]),
+                    "total_size": format_byte(value["total_size"]),
+                    "download_progress": str(percent),
+                    "download_speed": format_byte(value["download_speed"]) + "/s",
+                    "save_path": value["file_name"].replace("\\", "/"),
+                    "verified_bytes": value["verified_bytes"],
+                    "reused_bytes": value["reused_bytes"],
+                    "new_bytes": value["new_bytes"],
+                }
             )
-
-    result += "]"
-    return result
+    return jsonify(rows)
