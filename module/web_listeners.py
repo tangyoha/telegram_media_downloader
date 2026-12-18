@@ -116,6 +116,8 @@ class WebListeners:
         A crash, cancellation or lost acknowledgement leaves this listener
         blocked. Commit the cursor and release the fence in one transaction.
         """
+        if node.is_paused or node.is_stop_transmission:
+            raise DeliveryNotStarted("cancelled")
         if node.listener_pending:
             return
         with self.journal.transaction():
@@ -135,11 +137,18 @@ class WebListeners:
         self.pause(node, 2)
 
     def pause(self, node, value):
+        if node.listener_blocked and value != 2:
+            raise ValueError("listener_blocked")
         with self.journal.transaction():
             if (
                 self.db.execute(
                     "UPDATE web_listeners SET paused=? WHERE owner=? AND source=? AND target=?",
-                    (2 if node.listener_pending else int(value), *self.key(node)),
+                    (
+                        2
+                        if node.listener_pending or node.listener_blocked
+                        else int(value),
+                        *self.key(node),
+                    ),
                 ).rowcount
                 != 1
             ):
@@ -170,8 +179,26 @@ class WebListeners:
         node.listener_pending = False
 
     async def poll(self, node, app):
-        if node.listener_blocked or node.is_paused or node.is_stop_transmission:
+        if (
+            node.listener_blocked
+            or node.listener_pending
+            or node.is_paused
+            or node.is_stop_transmission
+            or node.listener_polling
+        ):
             return
+        node.listener_polling = True
+        try:
+            await self._read(node, app)
+        finally:
+            node.listener_polling = False
+            if node.listener_pending and not node.is_stop_transmission:
+                # mark_pending already set paused=2 on disk. Keep the same
+                # invariant in memory even for direct callers and cancellation.
+                node.listener_blocked = True
+                node.pause(True)
+
+    async def _read(self, node, app):
         source = await self.client.get_chat(node.source_id)
         target = await self.client.get_chat(node.upload_telegram_chat_id)
         await check_endpoints(self.client, source, target)

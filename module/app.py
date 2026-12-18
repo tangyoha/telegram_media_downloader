@@ -201,6 +201,7 @@ class TaskNode:
         self.listener_cursor = None
         self.before_delivery = None
         self.listener_pending = False
+        self.listener_polling = False
         self.listener_album = None
         self.listener_mode = None
         self.listener_needs_check = False

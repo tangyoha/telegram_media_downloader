@@ -306,6 +306,7 @@ function App() {
       return;
     }
     if (next.page === 'settings' && route.page !== 'settings') {
+      if (!push) history.replaceState(null, '', path(route));
       return configure(async () => {
         if (await refresh()) applyNav(next, push);
       });

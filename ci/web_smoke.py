@@ -51,7 +51,7 @@ class Browser:
     def call(self, path, data=None, expected=200):
         h = {
             "Origin": self.origin,
-            "Cookie": self.cookies.output(header="", sep="; ").strip(),
+            "Cookie": self.cookies.output(attrs=[], header="", sep="; ").strip(),
         }
         if data is not None:
             h.update({"Content-Type": "application/json", "X-CSRF-Token": self.csrf})
@@ -65,8 +65,8 @@ class Browser:
                 h,
             )
             r = conn.getresponse()
-            if r.getheader("Set-Cookie"):
-                self.cookies.load(r.getheader("Set-Cookie"))
+            for cookie in r.headers.get_all("Set-Cookie") or ():
+                self.cookies.load(cookie)
             content = r.read()
             if r.status not in (
                 expected if isinstance(expected, tuple) else (expected,)

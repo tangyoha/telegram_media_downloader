@@ -265,6 +265,15 @@ async function test() {
     await title('全部任务');
     await page.unroute('**/api/tasks');
     await page.locator('.network-notice').waitFor({ state: 'hidden' });
+    const oldHash = new URL(page.url()).hash;
+    await badResponse('settings', { revision: '1', settings: {} });
+    const failedRefresh = page.waitForResponse((r) => r.url().endsWith('/api/settings'));
+    await page.evaluate(() => {
+      location.hash = '#settings/account';
+    });
+    await failedRefresh;
+    await page.waitForFunction((hash) => location.hash === hash, oldHash);
+    await title('全部任务');
     await btn('新建任务');
     await context.clearCookies();
     await title('解锁下载器');

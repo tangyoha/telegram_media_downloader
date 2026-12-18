@@ -329,6 +329,47 @@ class TaskTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(restored.listener_blocked)
         self.assertEqual(restored.listener_cursor, 125)
 
+    async def test_direct_poll_fences_ambiguous_result_across_restore(self):
+        await self.create(
+            request(
+                "listen",
+                peer="minios_news",
+                dest="archive",
+                confirm=True,
+                mode="forward",
+            )
+        )
+        service = self.registry.listeners
+        node = next(service.restore())
+        service.pause(node, True)
+        with self.assertRaises(DeliveryNotStarted):
+            service.mark_pending(node)
+        service.pause(node, False)
+
+        async def rows(*args, **kwargs):
+            yield NS(id=124, media_group_id=None)
+
+        self.client.history = rows
+
+        async def interrupted(client, app, node, group):
+            node.before_delivery(node)
+            raise TimeoutError
+
+        with patch(
+            "module.web_listeners.forward_batch", side_effect=interrupted
+        ) as submit:
+            with self.assertRaises(TimeoutError):
+                await service.poll(node, self.app)
+            self.assertTrue(node.listener_blocked)
+            await service.poll(node, self.app)
+            restored = next(service.restore())
+            for paused in (False, True):
+                with self.assertRaisesRegex(ValueError, "listener_blocked"):
+                    service.pause(restored, paused)
+            await service.poll(restored, self.app)
+            self.assertTrue(next(service.restore()).listener_blocked)
+            submit.assert_awaited_once()
+
     async def test_listener_album_no_longer_at_tail_is_not_held(self):
         await self.create(
             request(

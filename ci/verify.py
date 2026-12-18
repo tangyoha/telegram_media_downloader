@@ -138,6 +138,7 @@ def source_install(folder, python, tree):
     run("uv", "pip", "check", "--python", python)
     command = "telegram-media-downloader" + (".exe" if os.name == "nt" else "")
     run(python.parent / command, "--check-runtime", cwd=folder)
+    run(python, ROOT / "ci/web_smoke.py", "--exe", python.parent / command, cwd=folder)
 
 
 def test(folder, minor, python, lint):
