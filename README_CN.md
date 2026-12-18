@@ -37,7 +37,7 @@
 
 ## 3.0.0 发布候选
 
-批量模式从 `config.yaml` 读取聊天和消息范围，完成后退出。Bot 模式接收授权用户的私聊命令和链接。两种入口通过本机 IPC v2 共用一个 Rust 用户会话。Python 管理过滤、命名、进度、网盘和 Web 界面，Pyrogram 仅处理 Bot。[Rust 引擎](https://github.com/tangyoha/tmd-grammers/blob/dev/README_CN.md)固定为 `tmd-grammers==0.6.0`。
+批量模式从 `config.yaml` 读取聊天和消息范围，完成后退出。Bot 模式接收授权用户的私聊命令和链接。两种入口通过本机 IPC v2 共用一个 Rust 用户会话。Python 管理过滤、命名、进度、网盘和 Web 界面，Pyrogram 仅处理 Bot。[Rust 引擎](https://github.com/tangyoha/tmd-grammers/blob/dev/README_CN.md)固定为 `tmd-grammers==0.6.1`。
 
 ## 安装
 
@@ -83,6 +83,13 @@ file_formats:
 - Web 默认关闭。启用时配置 `enable_web: true` 和 `web_login_secret`，在 `http://127.0.0.1:5000` 以 `root` 登录。建议只允许本地访问。
 - 升级时去掉 `download_engine`。旧 Pyrogram 用户后端和 `legacy` 调度已退役。`priority` 是默认调度，`single` 一次下载一个文件。先停机备份，移开旧用户会话 `media_downloader.session` 及其 SQLite 辅助文件，保留 Bot 会话、原账本、下载进度和文件。
 
+### 升级与恢复
+
+- `after_upload_telegram_delete` 只接受 YAML 布尔值。保留本地副本请显式写 `false`，不要加引号。旧版默认值仍为 `true`。
+- 升级后请检查包含日期字样的旧监听条件。已保存的旧表达式可能已被改写，程序无法自动还原原文。撤权后重新授权若出现监听环，涉及的规则暂停并保留游标。用 `/stop` 移除冲突规则，再重启或重新注册。
+- 复制或重传内容超出发送账号的限制时会报错。请先检查原文、实体和追加内容。频道改名后，只有已确认且能验证同一载荷的投递才可复用。旧账本首次遇到路径冲突时需核对并恢复原路径，保留账本，避免重复发送。
+- 迁移下载时保留隐藏的 `.tdl-*` 文件。旧文件缺少身份凭证时，上传后会保留。Bot 直接收到附件时，遇到同名同大小文件会先下载到私有临时目录逐块比较。内容相同才跳过，内容冲突会报错并保留旧文件。
+
 ## Docker
 
 Linux 使用 Compose v2，提前准备两个 YAML 文件和匹配 CPU 的 manylinux wheel。以下第三条仅在尚无授权时交互执行。按实际代理端口调整。
@@ -96,10 +103,12 @@ docker compose up -d --no-build --pull never
 
 Compose 使用主机网络，代理需在同一网络命名空间内可达。Docker Desktop 要先支持主机网络，或使用共享网络命名空间的本地代理。`/state`、`/keys`、`/app/sessions` 为独立持久卷。宿主机下载、日志、临时文件、配置和进度分别挂载。升级时保留这些卷，同时备份授权和密钥。正式发行后默认构建会从 PyPI 安装固定版本。
 
+Linux 保存文件时优先使用禁止覆盖的原子改名。若挂载点不支持该操作，下载及摘要文件可使用同目录硬链接。若两种操作都不支持，先停机、备份并迁移原有文件与断点，后续每条 Compose 命令都使用 `docker compose -f docker-compose.yaml -f docker-compose.media.yaml`。这个可选配置改用独立命名卷，宿主机原下载目录不会自动迁移。若硬链接提交途中断电，发现多个链接时应停机核对文件身份与摘要，避免直接覆盖或续写。
+
 ## 其他配置项
 
 - **media_types** - 要下载的媒体类型，您可以更新要下载的媒体类型，它可以是一种或任何可用类型。
-- **file_formats** - 为支持的媒体类型（“音频”、“文档”和“视频”）下载的文件类型。默认格式为“all”，下载所有文件。
+- **file_formats** - 已启用的 `audio`、`document`、`video` 各需配置非空格式列表。需要该类所有格式时显式设置 `[all]`。
 - **save_path** - 你想存储下载文件的根目录
 - **file_path_prefix** - 存储文件子文件夹，列表的顺序不定，可以随机组合
   - `chat_title`      - 聊天频道或者群组标题, 如果找不到标题则为配置文件中的`chat_id`

@@ -4,6 +4,20 @@ from module.app import TaskNode, TaskType
 from module.user_client import operator_can_access
 
 
+def _closes_cycle(graph, source, target):
+    """An edge belongs to a cycle exactly when its target can reach its source."""
+    todo = [target]
+    visited = set()
+    while todo:
+        peer = todo.pop()
+        if peer == source:
+            return True
+        if peer not in visited:
+            visited.add(peer)
+            todo.extend(graph.get(peer, ()))
+    return False
+
+
 class ListenerStore:
     """The journal is bound to a single verified Telegram user and API."""
 
@@ -55,6 +69,7 @@ class ListenerStore:
             or type(cursor) is not int
             or not 0 <= cursor < 2**31
             or key[1] <= 0
+            or (self.allowed is not None and key[1] not in self.allowed)
             or not 0 <= key[4] < 2**31
             or key[4] == 1
             or node.source_topic_id is not None
@@ -75,14 +90,8 @@ class ListenerStore:
                 if self.allowed is not None and owner not in self.allowed:
                     continue
                 graph.setdefault(src, set()).add(dst)
-            todo = {key[3]}
-            visited = set()
-            while todo:
-                peer = todo.pop()
-                if peer == key[2]:
-                    raise ValueError("listener_cycle")
-                visited.add(peer)
-                todo.update(graph.get(peer, set()) - visited)
+            if _closes_cycle(graph, key[2], key[3]):
+                raise ValueError("listener_cycle")
             existing = self.db.execute(
                 "SELECT expression,mode,cursor FROM listeners WHERE bot=? AND owner=? AND source=? AND target=? AND topic=?",
                 key,
@@ -131,6 +140,10 @@ class ListenerStore:
 
     def restore(self, bot):
         self.allowed = set(bot.allowed_user_ids)
+        # Do not yield even the first runnable node until all authorized
+        # rules are known. A previously revoked owner may close a cycle.
+        nodes = []
+        graph = {}
         for (
             owner,
             source,
@@ -175,4 +188,12 @@ class ListenerStore:
             node.listener_mode = mode
             node.listener_blocked = blocked
             node.is_running = True
+            nodes.append(node)
+            if not blocked:
+                graph.setdefault(source, set()).add(target)
+        for node in nodes:
+            if not node.listener_blocked and _closes_cycle(
+                graph, node.source_id, node.upload_telegram_chat_id
+            ):
+                node.listener_blocked = True
             yield node

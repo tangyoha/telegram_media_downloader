@@ -21,7 +21,7 @@ from utils.format import replace_date_time, validate_title
 from utils.meta_data import MetaData
 
 from module.config_yaml import (
-    ConfigError, chat_rules, checked_rows, config_yaml, local_proxy, retry_ids,
+    ConfigError, chat_rules, checked_media, checked_rows, config_yaml, local_proxy, retry_ids,
 )
 
 _yaml = config_yaml()
@@ -516,8 +516,7 @@ class Application:
             if not self.api_id or not self.api_hash:
                 raise ConfigError("Pyrogram requires api_id and api_hash")
 
-        self.media_types = _config["media_types"]
-        self.file_formats = _config["file_formats"]
+        self.media_types, self.file_formats = checked_media(_config)
 
         self.hide_file_name = _config.get("hide_file_name", False)
 
@@ -572,9 +571,13 @@ class Application:
         except KeyError:
             pass
 
-        self.after_upload_telegram_delete = _config.get(
-            "after_upload_telegram_delete", self.after_upload_telegram_delete
-        )
+        if "after_upload_telegram_delete" in _config:
+            delete = _config["after_upload_telegram_delete"]
+            if type(delete) is not bool:
+                raise ConfigError(
+                    "after_upload_telegram_delete must be true or false without quotes"
+                )
+            self.after_upload_telegram_delete = delete
 
         self.enable_web = _config.get("enable_web", False)
         self.web_login_secret = _config.get("web_login_secret", "")

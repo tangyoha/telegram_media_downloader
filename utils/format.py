@@ -1,5 +1,6 @@
 """util format"""
 
+import hashlib
 import math
 import os
 import re
@@ -130,34 +131,27 @@ def get_date_time(text: str, fmt: str) -> SearchDateTimeResult:
 
 
 def replace_date_time(text: str, fmt: str = "%Y-%m-%d %H:%M:%S") -> str:
-    """Replace text all datetime to the right fmt
-
-    Parameters
-    ----------
-    text: str
-        ready to search text
-
-    fmt: str
-        the right datetime format
-
-    Returns
-    -------
-    str
-        The right format datetime str
-
-    """
-
+    """Normalize dates outside the filter lexer's string and regex literals."""
     if not text:
         return text
+    # get_date_time also collapses whitespace. Keep every quoted span intact,
+    # including dates and repeated spaces inside a filename or a caption.
+    parts = re.split(r"('[^']*')", text)
+    for i in range(0, len(parts), 2):
+        parts[i] = _format_dates(parts[i], fmt)
+    return "".join(parts)
+
+
+def _format_dates(text: str, fmt: str) -> str:
     res_str = ""
     res = get_date_time(text, fmt)
     if not res.match:
         return text
     if res.left_str:
-        res_str += replace_date_time(res.left_str)
+        res_str += _format_dates(res.left_str, fmt)
     res_str += res.value
     if res.right_str:
-        res_str += replace_date_time(res.right_str)
+        res_str += _format_dates(res.right_str, fmt)
 
     return res_str
 
@@ -192,7 +186,7 @@ def get_byte_from_str(byte_str: str) -> Optional[int]:
     return None
 
 
-def truncate_filename(path: str, limit: int = 230) -> str:
+def truncate_filename(path: str, limit: int = 230, *, distinguish: bool = False) -> str:
     """Truncate filename to the max len.
 
     Parameters
@@ -209,12 +203,25 @@ def truncate_filename(path: str, limit: int = 230) -> str:
         if file name len more than limit then return truncate filename or return filename
 
     """
-    p, f = os.path.split(os.path.normpath(path))
-    f, e = os.path.splitext(f)
-    f_max = limit - len(e.encode("utf-8"))
-    f = unicodedata.normalize("NFC", f)
-    f_trunc = f.encode()[:f_max].decode("utf-8", errors="ignore")
-    return os.path.join(p, f_trunc + e)
+    folder, name = os.path.split(os.path.normpath(path))
+    stem, suffix = os.path.splitext(name)
+    stem_bytes = unicodedata.normalize("NFC", stem).encode("utf-8")
+    suffix_bytes = suffix.encode("utf-8")
+    available = limit - len(suffix_bytes)
+    if len(stem_bytes) > available and available < min(16, limit // 4):
+        # An oversized extension can erase the entire message ID. Give the
+        # original name a stable discriminator instead of inventing a format
+        # by cutting the extension at an arbitrary character.
+        digest = hashlib.sha256(stem_bytes + suffix_bytes).hexdigest()
+        suffix = "-" + digest[: min(12, limit // 3)]
+        available = limit - len(suffix)
+    elif distinguish and available >= 13 and len(stem_bytes) > available:
+        # A custom template can put message_id at the very end of the stem.
+        tag = hashlib.sha256(stem_bytes + suffix_bytes).hexdigest()[:12]
+        suffix = "-" + tag + suffix
+        available -= len(tag) + 1
+    prefix = stem_bytes[:available].decode("utf-8", errors="ignore")
+    return os.path.join(folder, prefix + suffix)
 
 
 def extract_info_from_link(link: str) -> Link:

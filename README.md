@@ -37,7 +37,7 @@
 
 ## 3.0.0 release candidate
 
-Run a batch from `config.yaml` or send private commands and links to an optional Bot. Both entry points share one Rust user session over local IPC v2. Python manages filters, naming, progress, cloud uploads and the Web UI. Pyrogram handles the Bot. The [Rust engine](https://github.com/tangyoha/tmd-grammers) is pinned to `tmd-grammers==0.6.0`.
+Run a batch from `config.yaml` or send private commands and links to an optional Bot. Both entry points share one Rust user session over local IPC v2. Python manages filters, naming, progress, cloud uploads and the Web UI. Pyrogram handles the Bot. The [Rust engine](https://github.com/tangyoha/tmd-grammers) is pinned to `tmd-grammers==0.6.1`.
 
 ## Installation
 
@@ -83,6 +83,13 @@ Run `python media_downloader.py` in a terminal. The first login prompts for [API
 - Web access is disabled by default. Set `enable_web: true` and a private `web_login_secret` to sign in as `root` at `http://127.0.0.1:5000`. Keep the interface on loopback.
 - Remove `download_engine` when upgrading. The old Pyrogram user backend and `legacy` scheduler are retired. Choose `priority` (default) or `single`. Stop the app and back it up. Move aside `media_downloader.session` and its SQLite sidecars. Keep the Bot session, journal, progress and downloads.
 
+### Upgrade and recovery
+
+- `after_upload_telegram_delete` requires a YAML boolean. Use unquoted `false` to keep the local copy. The default remains `true`.
+- Review existing filters containing dates in filenames. Older versions may have changed a saved expression irreversibly. Restoring operator access pauses rules that form a cycle and retains their cursors. Remove conflicting rules with `/stop` before restarting or registering again.
+- Oversized copies and uploads fail explicitly. Review the original text, entities and suffix. After a title change only a verified, confirmed delivery can be reused. For a legacy record with a conflicting path, verify the receipt and restore the original path. Keep the journal to avoid duplicate sends.
+- Keep hidden `.tdl-*` files with downloads. Older files without an ownership receipt remain on disk after upload. A direct Bot attachment with an existing file of the same size is downloaded into private staging for comparison. Identical bytes are skipped and a content conflict leaves the existing file untouched.
+
 ## Docker
 
 On Linux with Compose v2, prepare both YAML files and the matching manylinux wheel. Run the login step only for a new profile and adjust the proxy port.
@@ -96,10 +103,12 @@ docker compose up -d --no-build --pull never
 
 Compose uses host networking. The proxy must be reachable on loopback in the same network namespace. Docker Desktop requires host networking support or a proxy in a shared namespace. Authorization, keys and journals persist separately in `/state`, `/keys` and `/app/sessions`. Downloads, logs, temporary files and the YAML files are host mounts. Keep the volumes and back them up before upgrades. After the engine ships, default builds install the pinned release from PyPI.
 
+Linux first tries an exclusive rename for downloads and checksums. If unavailable, it can publish via a hard link in the same directory. If neither is supported, stop the service, back up and migrate existing files and checkpoints, then use `docker compose -f docker-compose.yaml -f docker-compose.media.yaml` for every Compose command. The optional named volume does not import the old directory. If an interruption leaves multiple links, stop and verify the file identities and hashes before recovery.
+
 ## Additional options
 
 - **media_types** - Type of media to download, you can update which type of media you want to download it can be one or any of the available types.
-- **file_formats** - File types to download for supported media types which are `audio`, `document` and `video`. Default format is `all`, downloads all files.
+- **file_formats** - Supply a nonempty list for each enabled `audio`, `document` and `video` type. Set `[all]` explicitly to allow every format for that type.
 - **save_path** - The root directory where you want to store downloaded files.
 - **file_path_prefix** - Store file subfolders, the order of the list is not fixed, can be randomly combined.
   - `chat_title`      - Channel or group title, it will be chat id if not exist title.

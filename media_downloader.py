@@ -290,8 +290,9 @@ async def _get_media_meta(
         temp_file_name = os.path.join(app.temp_save_path, dirname, gen_file_name)
 
         file_name = os.path.join(file_save_path, gen_file_name)
-    file_name = truncate_filename(file_name)
-    temp_file_name = truncate_filename(temp_file_name)
+    custom_prefix = app.file_name_prefix[:1] != ["message_id"]
+    file_name = truncate_filename(file_name, distinguish=custom_prefix)
+    temp_file_name = truncate_filename(temp_file_name, distinguish=custom_prefix)
     if not isinstance(message, UserMessage):
         # Direct Bot attachments have no Rust output guard.
         for output, base in (
@@ -321,13 +322,12 @@ async def add_download_task(
     return True
 
 
-def _same_message_text(target: Path, payload: bytes) -> bool:
-    """Accept only the exact UTF-8 file or the previous Windows writer's output."""
+def _matches_existing(target: Path, sizes, matches) -> bool:
+    """Check the bytes of one stable, regular file without following links."""
     before = target.lstat()
     if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1:
         return False
-    variants = (payload, payload.replace(b"\n", b"\r\n"))
-    if before.st_size not in {len(blob) for blob in variants}:
+    if before.st_size not in sizes:
         return False
 
     def open_existing(name, flags):
@@ -340,7 +340,7 @@ def _same_message_text(target: Path, payload: bytes) -> bool:
         opened = os.fstat(stream.fileno())
         if not os.path.samestat(before, opened) or opened.st_nlink != 1:
             return False
-        if stream.read(before.st_size + 1) not in variants:
+        if not matches(stream, before.st_size):
             return False
         after = target.lstat()
         return (
@@ -349,6 +349,29 @@ def _same_message_text(target: Path, payload: bytes) -> bool:
             and after.st_size == before.st_size
             and after.st_mtime_ns == before.st_mtime_ns
         )
+
+
+def _same_message_text(target: Path, payload: bytes) -> bool:
+    """Accept only the exact UTF-8 file or the previous Windows writer's output."""
+    variants = (payload, payload.replace(b"\n", b"\r\n"))
+    return _matches_existing(
+        target, {len(blob) for blob in variants},
+        lambda stream, size: stream.read(size + 1) in variants,
+    )
+
+
+def _same_attachment(target: Path, partial: Path, size: int) -> bool:
+    """Bot metadata does not authenticate an existing file. Compare in bounded chunks."""
+    def matches(stream, remaining):
+        with partial.open("rb") as source:
+            while remaining:
+                chunk = source.read(min(remaining, 1024 * 1024))
+                if not chunk or stream.read(len(chunk)) != chunk:
+                    return False
+                remaining -= len(chunk)
+            return not source.read(1) and not stream.read(1)
+
+    return _matches_existing(target, {size}, matches)
 
 
 async def save_msg_to_file(
@@ -371,8 +394,17 @@ async def save_msg_to_file(
         raise ValueError("unsafe_path")
     payload = (message.text or "").encode("utf-8")
     try:
-        with target.open("xb") as stream:
-            stream.write(payload)
+        if target.exists():
+            raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), str(target))
+        # Keep partial writes off the final path, even if flush or close fails.
+        with tempfile.TemporaryDirectory(dir=folder, prefix=".tmd-") as staging:
+            pending = Path(staging) / "message.txt"
+            with pending.open("xb") as stream:
+                if stream.write(payload) != len(payload):
+                    raise OSError(errno.EIO, "Incomplete message text")
+                stream.flush()
+                os.fsync(stream.fileno())
+            _publish_attachment(pending, target)
     except FileExistsError:
         if _same_message_text(target, payload):
             return DownloadStatus.SkipDownload, str(target)
@@ -531,15 +563,7 @@ async def download_media(
                 exists = _is_exist(file_name)
                 if not exists and os.path.lexists(file_name):
                     raise ValueError("unsafe_path")
-                if exists:
-                    file_size = os.path.getsize(file_name)
-                    if file_size == media_size and media_size > 0:
-                        logger.info(
-                            f"id={message.id} {ui_file_name} "
-                            f"{_t('already download,download skipped')}.\n"
-                        )
-
-                        return DownloadStatus.SkipDownload, None
+                if exists and os.path.getsize(file_name) != media_size:
                     logger.error(
                         "Existing file size mismatch for message {}", message.id
                     )
@@ -578,7 +602,13 @@ async def download_media(
                 if Path(downloaded) != partial:
                     raise ValueError("unexpected_attachment_path")
                 _check_download_finish(media_size, str(partial), ui_file_name)
-                await asyncio.to_thread(_move_to_download_path, str(partial), file_name)
+                try:
+                    await asyncio.to_thread(_move_to_download_path, str(partial), file_name)
+                except FileExistsError:
+                    if await asyncio.to_thread(_same_attachment, Path(file_name), partial, media_size):
+                        return DownloadStatus.SkipDownload, None
+                    logger.error("Existing file content mismatch for message {}", message.id)
+                    return DownloadStatus.FailedDownload, None
                 return DownloadStatus.SuccessDownload, file_name
         except pyrogram.errors.exceptions.bad_request_400.BadRequest:
             logger.warning(

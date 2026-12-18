@@ -133,7 +133,7 @@ class Engine:
         schedule = options.get("schedule", "priority")
         self.status = AsyncMock(return_value=dict(
             engine="desktop-download",
-            engine_version="0.6.0",
+            engine_version="0.6.1",
             network_part_size=128 * 1024,
             schedule=schedule,
         ))
@@ -747,7 +747,7 @@ class UserTests(IpcFixture):
                 TaskNode(DST, from_user_id=OWNER, upload_telegram_chat_id=SRC), 0
             )
 
-    def test_utf16_removal_and_truncate_on_scalar_boundary(self):
+    def test_utf16_removal_and_suffix_keep_the_whole_scalar(self):
         message = UserMessage(
             row(
                 text="🧭adbold",
@@ -766,12 +766,120 @@ class UserTests(IpcFixture):
         )
         self.assertEqual(message.raw_entities[0]["offset"], 4)
         long = UserMessage(row(text="a" * 1019 + "🧭"))
-        self.assertEqual(
-            render_text(long, self.app, DST, False)[0], "a" * 1019 + "\nend"
-        )
-        self.assertEqual(
-            render_text(long, self.app, DST, True)[0], "a" * 1019 + "🧭\nend"
-        )
+        for premium in (False, True):
+            self.assertEqual(
+                render_text(long, self.app, DST, premium)[0], "a" * 1019 + "🧭\nend"
+            )
+        self.app.group_add_advertisement[DST] = "ends"
+        with self.assertRaisesRegex(ValueError, "^caption_too_long$"):
+            render_text(long, self.app, DST, False)
+        self.assertEqual(long.original_text, "a" * 1019 + "🧭")
+
+    def test_delivery_limits_preserve_nested_entities_at_character_boundaries(self):
+        for premium, caption, body in [(False, 1024, 4096), (True, 4096, 8192)]:
+            for kind, size, error in [
+                ("photo", caption, "caption_too_long"),
+                (None, body, "text_too_long"),
+            ]:
+                with self.subTest(premium=premium, kind=kind):
+                    text = "a" * (size - 1) + "🧭"
+                    entities = [
+                        dict(kind="bold", offset=0, length=size + 1),
+                        dict(kind="italic", offset=size - 1, length=2),
+                    ]
+                    source = UserMessage(row(kind=kind, text=text, entities=entities))
+                    self.assertEqual(render_text(source, self.app, DST, premium), (text, entities))
+                    too_long = UserMessage(row(kind=kind, text=text + "b", entities=entities))
+                    with self.assertRaisesRegex(ValueError, "^" + error + "$"):
+                        render_text(too_long, self.app, DST, premium)
+                    self.assertEqual(too_long.original_text, text + "b")
+                    self.assertEqual(too_long.raw_entities, entities)
+
+    async def test_delivery_uses_worker_limits_and_never_cuts_a_native_forward(self):
+        engine = await self.connected()
+        engine.identity = dict(delivery_limits=dict(caption=5, text=8))
+        node = TaskNode(SRC, upload_telegram_chat_id=DST)
+        node.upload_user = self.client
+        node.source_id = SRC
+        msg = UserMessage(row(kind="photo", text="ab🧭cde"))
+        with self.assertRaisesRegex(ValueError, "^caption_too_long$"):
+            await forward_batch(self.client, self.app, node, [msg])
+        engine.deliver.assert_not_awaited()
+        self.assertEqual(node.success_forward_task, 0)
+        self.assertEqual(node.failed_forward_task, 1)
+        node.listener_mode = "forward"
+        await forward_batch(self.client, self.app, node, [msg])
+        sent = engine.deliver.await_args
+        self.assertEqual(sent.kwargs["mode"], "forward")
+        self.assertEqual(sent.args[3][0]["text"], "")
+        self.assertEqual(msg.original_text, "ab🧭cde")
+
+    def test_invalid_entity_must_not_be_silently_removed_or_cover_suffix(self):
+        self.app.group_add_advertisement[DST] = "suffix"
+        for offset, length in [(0, 1), (1, 1), (0, 3), (2, 0)]:
+            with self.subTest(offset=offset, length=length):
+                entity = dict(kind="bold", offset=offset, length=length)
+                msg = UserMessage(row(text="🧭", entities=[entity]))
+                with self.assertRaisesRegex(ValueError, "^invalid_entity$"):
+                    render_text(msg, self.app, DST, True)
+
+    async def test_premium_copy_and_upload_pass_the_complete_payload_to_the_sdk(self):
+        engine = await self.connected()
+        engine.identity = dict(premium=True, delivery_limits=dict(caption=4096, text=8192))
+        node = TaskNode(SRC, upload_telegram_chat_id=DST)
+        node.upload_user = self.client
+        node.source_id = SRC
+        photo = row(kind="photo", text="c" * 4095 + "🧭",
+                    entities=[dict(kind="bold", offset=4095, length=2)])
+        body = row(9, None, text="b" * 8191 + "🧭",
+                   entities=[dict(kind="italic", offset=8191, length=2)])
+        for sample in (photo, body):
+            await forward_batch(self.client, self.app, node, [UserMessage(sample)])
+        self.rule(upload_telegram_chat_id=DST)
+        engine.content = [photo, body]
+        await md.download_all_chat(self.client)
+        self.assertFalse(self.app.download_failed)
+        calls = engine.deliver.await_args_list
+        self.assertEqual([c.kwargs["mode"] for c in calls], ["copy", "copy", "upload", "copy"])
+        for sent, expected in zip(calls, (photo, body, photo, body), strict=True):
+            payload = sent.args[3][0]
+            self.assertEqual(payload["text"], expected["text"])
+            self.assertEqual(payload["entities"], expected["entities"])
+
+    async def test_server_length_rejection_keeps_original_and_cursor(self):
+        engine = await self.connected()
+        rule = self.rule(upload_telegram_chat_id=DST)
+        engine.content = [row(kind="photo", text="c" * 1024)]
+        engine.deliver.side_effect = Error("caption_too_long")
+        await md.download_all_chat(self.client)
+        self.app.update_config(False)
+        self.assertTrue(self.app.download_failed)
+        self.assertEqual(rule.node.success_forward_task, 0)
+        self.assertEqual(rule.node.failed_forward_task, 1)
+        self.assertEqual(self.app.config["chat"][0]["last_read_message_id"], 8)
+        self.assertTrue(Path(engine.download.await_args.args[4]).is_file())
+        engine.deliver.assert_awaited_once()
+        self.assertEqual(engine.deliver.await_args.args[3][0]["text"], "c" * 1024)
+
+    async def test_oversize_upload_retains_download_and_cursor_until_edited(self):
+        engine = await self.connected()
+        rule = self.rule(upload_telegram_chat_id=DST)
+        engine.content = [row(kind="photo", text="x" * 1025)]
+        await md.download_all_chat(self.client)
+        self.app.update_config(False)
+        self.assertTrue(self.app.download_failed)
+        self.assertEqual(self.app.config["chat"][0]["last_read_message_id"], 8)
+        self.assertEqual(rule.node.success_forward_task, 0)
+        engine.deliver.assert_not_awaited()
+        self.assertTrue(Path(engine.download.await_args.args[4]).is_file())
+        self.app.download_failed = False
+        engine.content = [row(kind="photo", text="x" * 1024, edit_date=1670000001)]
+        await md.download_all_chat(self.client)
+        self.assertFalse(self.app.download_failed)
+        engine.deliver.assert_awaited_once()
+        sent = engine.deliver.await_args.args[3][0]
+        self.assertEqual((sent["text"], sent["edit_date"]), ("x" * 1024, 1670000001))
+        self.assertEqual(self.app.config["chat"][0]["last_read_message_id"], 9)
 
     async def test_cached_user_wrong_bot_and_test_profile_refused_before_connect(self):
         self.app.bot_token = f"{BOT}:fixture"

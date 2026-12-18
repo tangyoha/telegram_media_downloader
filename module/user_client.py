@@ -13,6 +13,7 @@ from module.config_yaml import ConfigError, local_proxy
 from module.engine_contract import ENGINE_VERSION, matches_engine
 from module.download_stat import (
     DownloadState,
+    begin_download,
     get_download_state,
     record_download_progress,
 )
@@ -293,24 +294,37 @@ class RustUserClient:
             or Path(os.path.abspath(root)) != self.engine.root
         ):
             raise ValueError("invalid_user_download")
+        import asyncio
+        from tmd_grammers import DownloadCancelled
+
         started = time.time()
+        attempt = begin_download(node, message.id, ui_name, size, media_id)
 
         def progress(current, total):
-            record_download_progress(current, total, message.id, ui_name, started, node)
+            record_download_progress(current, total, message.id, ui_name, started, node, attempt)
 
-        result = await self.engine.download(
-            message.chat.id,
-            message.id,
-            media_id,
-            size,
-            path,
-            progress=progress,
-            cancelled=lambda: node.is_stop_transmission or not self.app.is_running,
-            paused=lambda: get_download_state() == DownloadState.StopDownload,
-        )
+        try:
+            result = await self.engine.download(
+                message.chat.id,
+                message.id,
+                media_id,
+                size,
+                path,
+                progress=progress,
+                cancelled=lambda: node.is_stop_transmission or not self.app.is_running,
+                paused=lambda: get_download_state() == DownloadState.StopDownload,
+            )
+        except (asyncio.CancelledError, DownloadCancelled):
+            attempt.finish("cancelled")
+            raise
+        except Exception:
+            attempt.finish("failed")
+            raise
         message.receipt = result
         if result.skipped:
+            attempt.finish("verified_skip", size)
             return DownloadStatus.SkipDownload, None
+        attempt.finish("completed", getattr(result, "reused_bytes", None))
         return DownloadStatus.SuccessDownload, str(result.path)
 
     def identify(self, client, message, media_types):

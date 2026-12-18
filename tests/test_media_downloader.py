@@ -45,7 +45,7 @@ MOCK_CONF = {
     "api_hash": "hasw5Tgawsuj67",
     "chat": [{"chat_id": 8654123, "last_read_message_id": 0, "ids_to_retry": [1, 2]}],
     "media_types": ["audio", "voice", "document", "photo", "video", "video_note"],
-    "file_formats": {"audio": ["all"], "voice": ["all"], "video": ["all"]},
+    "file_formats": {"audio": ["all"], "voice": ["all"], "video": ["all"], "document": ["all"]},
     "file_name_prefix": ["message_id", "caption", "file_name"],
 }
 
@@ -839,7 +839,7 @@ class MediaDownloaderTestCase(unittest.TestCase):
 
         self.assertEqual((self.downloads / "-123/0/312 - sucess_down.mp4").read_bytes(), b"x" * 1024)
         reset_app(self.root)
-        # 3. An existing attachment must be skipped without replacing it.
+        # 3. Equal sizes alone do not prove that a Bot attachment is identical.
         existing = self.downloads / "-123/0/313 - sucess_exist_down.mp4"
         existing.write_bytes(b"y" * 1024)
         message = MockMessage(
@@ -858,11 +858,22 @@ class MediaDownloaderTestCase(unittest.TestCase):
             )
         )
 
-        self.assertEqual(res, (DownloadStatus.SkipDownload, None))
+        self.assertEqual(res, (DownloadStatus.FailedDownload, None))
         self.assertEqual(existing.read_bytes(), b"y" * 1024)
         self.assertIn(311, transfers)
         self.assertEqual(transfers.count(312), 1)
-        self.assertNotIn(313, transfers)
+        self.assertEqual(transfers.count(313), 1)
+
+        # A second download into private staging can prove the exact match.
+        existing.write_bytes(b"x" * 1024)
+        before = existing.stat()
+        res = self.loop.run_until_complete(
+            async_download_media(client, message, ["video"], {"video": ["mp4"]})
+        )
+        self.assertEqual(res, (DownloadStatus.SkipDownload, None))
+        self.assertEqual(transfers.count(313), 2)
+        self.assertEqual(existing.read_bytes(), b"x" * 1024)
+        self.assertEqual(existing.stat().st_mtime_ns, before.st_mtime_ns)
 
     @mock.patch("media_downloader._load_config", new=load_config)
     @mock.patch("media_downloader.logger")

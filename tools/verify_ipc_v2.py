@@ -388,7 +388,7 @@ def verify(args, settings):
             if args.bot_reads
             else None
         )
-        with patch.object(md, "HookClient", new=blocked), patch.object(
+        with patch.object(md.pyrogram.Client, "__init__", new=blocked), patch.object(
             md, "start_download_bot", new=blocked
         ), patch.object(md, "init_web"), patch.object(
             UserClient, "deliver", new=blocked

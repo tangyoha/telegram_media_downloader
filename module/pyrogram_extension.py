@@ -25,7 +25,7 @@ from module.app import (
     DownloadStatus,
     TaskNode,
 )
-from module.download_stat import get_download_result
+from module.download_stat import bot_progress, get_download_result
 from module.language import _t
 from module.user_client import RustUserClient
 from utils.format import (
@@ -140,8 +140,16 @@ def record_download_status(func):
             return DownloadStatus.Downloading, None
 
         _download_cache.add(key)
+        # Pyrogram supplies the size and the redacted display name on the first
+        # callback. A final byte count still precedes validation and publication.
         try:
-            return await func(client, message, media_types, file_formats, node)
+            with bot_progress(node, message.id) as attempt:
+                result = await func(client, message, media_types, file_formats, node)
+                if result[0] is DownloadStatus.SuccessDownload:
+                    attempt.finish("completed", 0)
+                else:
+                    attempt.finish("cancelled" if node.is_stop_transmission else "failed")
+                return result
         finally:
             _download_cache.discard(key)
 
@@ -235,23 +243,23 @@ async def _report_bot_status(
             )
 
         download_result_str = ""
-        download_result = get_download_result()
+        download_result = get_download_result(node.chat_id)
         if node.chat_id in download_result:
             messages = download_result[node.chat_id]
             for idx, value in messages.items():
                 task_id = value["task_id"]
-                if task_id != node.task_id or value["down_byte"] == value["total_size"]:
+                if task_id != node.task_id or value["status"] != "downloading":
                     continue
 
                 temp_file_name = truncate_filename(
                     os.path.basename(value["file_name"]), 10
                 )
-                progress = int(value["down_byte"] / value["total_size"] * 100)
+                progress = min(99, int(value["down_byte"] / value["total_size"] * 100))
                 download_result_str += (
                     f" ├─ 🆔 {_t('Message ID')}: {idx}\n"
                     f" │   ├─ 📁 : {temp_file_name}\n"
                     f" │   ├─ 📏 : {format_byte(value['total_size'])}\n"
-                    f" │   ├─ ⏬ : {format_byte(value['download_speed'])}/s\n"
+                    f" │   ├─ ⏬ File progress: {format_byte(value['download_speed'])}/s\n"
                     f" │   └─ 📊 : [{create_progress_bar(progress)}]"
                     f" ({progress}%)\n"
                 )

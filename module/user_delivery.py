@@ -37,16 +37,28 @@ def units(text):
     return len(text.encode("utf-16-le")) // 2
 
 
-def cut(text, limit):
-    return text.encode("utf-16-le")[: max(0, limit) * 2].decode("utf-16-le", "ignore")
+def _validate_ranges(text, entities):
+    """An entity cannot split a surrogate pair or extend into an added suffix."""
+    if not entities:
+        return
+    boundaries = {0}
+    position = 0
+    for char in text:
+        position += 2 if ord(char) > 0xFFFF else 1
+        boundaries.add(position)
+    for entity in entities:
+        offset, length = entity["offset"], entity["length"]
+        if length < 1 or offset not in boundaries or offset + length not in boundaries:
+            raise ValueError("invalid_entity")
 
 
-def render_text(message, app, target, premium):
-    """Remove ad spans in plain text while preserving original UTF-16 entities."""
+def render_text(message, app, target, premium, *, limits=None):
+    """Preserve complete text after explicit replacements, or refuse the send."""
     text = message.original_text
+    entities = [dict(e) for e in message.raw_entities]
+    _validate_ranges(text, entities)
     if not text:
         return "", []
-    entities = [dict(e) for e in message.raw_entities]
     for pattern in app.replace_advertisement_list:
         if not isinstance(pattern, str):
             raise ValueError("invalid_advertisement")
@@ -71,15 +83,21 @@ def render_text(message, app, target, premium):
     suffix = app.group_add_advertisement.get(target) or app.group_add_advertisement.get(
         str(target)
     )
-    suffix = "\n" + suffix if suffix else ""
-    maximum = (2048 if premium else 1024) if message.media else 4096
-    if units(suffix) > maximum:
-        raise ValueError("advertisement_too_long")
-    text = cut(text, maximum - units(suffix))
-    end = units(text)
-    for entity in entities:
-        entity["length"] = min(entity["length"], end - entity["offset"])
-    return text + suffix, [e for e in entities if e["length"] > 0]
+    if suffix:
+        if not isinstance(suffix, str):
+            raise ValueError("invalid_advertisement")
+        text += "\n" + suffix
+    # The signed-in worker reports its limits. Standalone previews and older
+    # handshakes use the same per-account defaults. Only offsets use UTF-16.
+    if limits is None:
+        limits = {"caption": 4096, "text": 8192} if premium else {"caption": 1024, "text": 4096}
+    field = "caption" if message.media else "text"
+    maximum = limits.get(field) if isinstance(limits, dict) else None
+    if type(maximum) is not int or maximum <= 0:
+        raise ValueError("invalid_delivery_limits")
+    if len(text) > maximum:
+        raise ValueError(f"{field}_too_long")
+    return text, [e for e in entities if e["length"] > 0]
 
 
 async def batches(rows):
@@ -199,11 +217,12 @@ def _family(row):
 
 def member(client, app, message, target, mode):
     media = message.media_info
-    text, entities = (
-        ("", [])
-        if mode == "forward"
-        else render_text(message, app, target, client.me.is_premium)
-    )
+    if mode == "forward":
+        text, entities = "", []
+    else:
+        identity = getattr(client.engine, "identity", None)
+        limits = identity.get("delivery_limits") if isinstance(identity, dict) else None
+        text, entities = render_text(message, app, target, client.me.is_premium, limits=limits)
     local = None
     if mode == "upload":
         if not media or not message.receipt:
@@ -253,7 +272,11 @@ async def send_selected(client, app, node, rows, mode):
 
     for _, batch in groupby(rows, _family):
         group = list(batch)
-        requests = [member(client, app, row, target, mode) for row in group]
+        try:
+            requests = [member(client, app, row, target, mode) for row in group]
+        except ValueError:
+            node.stat_forward(ForwardStatus.FailedForward, len(group))
+            raise
         await app.forward_limit_call.wait(node)
         if stopped():
             raise ValueError("cancelled")
@@ -287,7 +310,7 @@ async def send_selected(client, app, node, rows, mode):
                 source_topic=node.source_topic_id,
                 progress=progress,
                 cancelled=stopped,
-                cleanup=mode == "upload" and app.after_upload_telegram_delete,
+                cleanup=mode == "upload" and app.after_upload_telegram_delete is True,
             )
             if receipt["retained"]:
                 logger.warning(

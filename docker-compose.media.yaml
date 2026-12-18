@@ -1,0 +1,8 @@
+# Optional for filesystems without exclusive rename or hard links.
+# Back up and migrate existing media and checkpoints before changing mounts.
+services:
+  telegram_media_downloader:
+    volumes:
+      - media:/app/downloads
+volumes:
+  media: {}

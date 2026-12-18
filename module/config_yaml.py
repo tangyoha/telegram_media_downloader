@@ -48,6 +48,30 @@ def local_proxy(proxy):
     return {"scheme": str(proxy["scheme"]), "hostname": "127.0.0.1", "port": port}
 
 
+def checked_media(config):
+    """Resolve format rules before starting any workers or advancing cursors."""
+    media = config.get("media_types")
+    if not isinstance(media, list) or any(
+        not isinstance(name, str) or not name.strip() for name in media
+    ):
+        raise ConfigError("media_types must be a list of media names")
+    formats = config.get("file_formats", {})
+    if not isinstance(formats, dict):
+        raise ConfigError("file_formats must be a mapping of media names to lists")
+    for name in ("audio", "video", "document"):
+        if name not in media:
+            continue
+        items = formats.get(name)
+        if not isinstance(items, list) or not items or any(
+            not isinstance(item, str) or not item.strip() for item in items
+        ):
+            raise ConfigError(
+                f"file_formats.{name} must be a non-empty list of formats. "
+                "Use [all] to allow every format."
+            )
+    return media, formats
+
+
 def checked_rows(rows):
     """A retry row or a chat rule must identify exactly one configured source."""
     if not isinstance(rows, list):
