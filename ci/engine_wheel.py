@@ -13,7 +13,7 @@ from urllib.error import HTTPError
 from urllib.request import urlopen
 
 ENGINE = "6da0e7b42ad78e7dc181b8c83be4b381d693d949"
-GRAMMERS = "61702872da9704bd148e36dcf1b2df36f8c45878"
+GRAMMERS = "52cb7034be37b3f346738eb0bba898f901372ad9"
 MODULES = "5cbb48762d58bd52ef9663de4187ab452f2cc24e"
 ROOT = Path(__file__).resolve().parents[1]
 WHEELS = ROOT / "wheelhouse"
