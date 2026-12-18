@@ -1,0 +1,10 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[tool.ruff]
+target-version = "py311"
+extend-exclude = ["parsetab.py"]
+
+[tool.ruff.lint]
+select = ["F", "E4", "E7", "E9"]

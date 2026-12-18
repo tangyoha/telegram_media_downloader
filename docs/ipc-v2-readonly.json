@@ -1,0 +1,26 @@
+{
+  "worker_sha256": "3fc446c0f4007d425dbbd3faf2aa19c1f6e048606e04fcdb07c10c792bbcf410",
+  "bot_get_me_and_get_chat": true,
+  "history_rows": 7,
+  "album_members": 3,
+  "photo": {
+    "bytes": 173089,
+    "sha256": "2248af8123019194c796ea97122903ac55dda91d2c32d01135b5a086a3bbacb2"
+  },
+  "video": {
+    "bytes": 5697716,
+    "sha256": "59fc15a81023d16a617b715389e1a6099977b90b82b94d98561f6e013c8c55a1"
+  },
+  "same_user_after_restart": true,
+  "verified_skip_after_restart": true,
+  "document": {
+    "bytes": 81653599,
+    "sha256": "402d44cdf7b73bc93fde403e11b43e0b469e290ae168055067eb8a7c1629b394"
+  },
+  "reused_bytes_after_restart": 262144,
+  "query_during_download": true,
+  "next_cursor": 460,
+  "python_user_sessions": 0,
+  "wheel_sha256": "8c956f9ad7f0341afacff8c72af88d348f575bbc49ba85de3ba586655601e29d",
+  "package_version": "0.2.0"
+}

@@ -1,45 +1,29 @@
-# -*- mode: python ; coding: utf-8 -*-
+# Build on Windows x64 after installing the matching tmd-grammers wheel.
+from pathlib import Path
+from PyInstaller.utils.hooks import copy_metadata, get_package_paths
 
-
+root = Path(SPECPATH)
+worker = Path(get_package_paths("tmd_grammers")[1]) / "_bin" / "tdl-rust.exe"
+resources = [
+    (str(root / "module/templates"), "module/templates"),
+    (str(root / "module/static"), "module/static"),
+    (str(root / "examples/config.example.yaml"), "examples"),
+    (str(root / "examples/data.example.yaml"), "examples"),
+    (str(root / "LICENSE"), "."),
+]
 a = Analysis(
-    ['media_downloader.py'],
-    pathex=[],
-    binaries=[],
-    datas=[('./module/templates','./module/templates'),('./module/static/','./module/static'), ('./module/parsetab.py','./module/'),('./module/parser.out','./module/'),('./config.yaml','./'),('./data.yaml','./')],
-    hiddenimports=[],
-    hookspath=[],
-    hooksconfig={},
-    runtime_hooks=[],
-    excludes=[],
+    [str(root / "media_downloader.py")],
+    pathex=[str(root)],
+    binaries=[(str(worker), "tmd_grammers/_bin")],
+    datas=resources + copy_metadata("tmd-grammers"),
+    hiddenimports=["tmd_grammers.login", "tmd_grammers.reconcile", "tgcrypto"],
+    module_collection_mode={"module.filter": "py"},
     noarchive=False,
     optimize=0,
 )
 pyz = PYZ(a.pure)
-
 exe = EXE(
-    pyz,
-    a.scripts,
-    [],
-    exclude_binaries=True,
-    name='tdl',
-    debug=False,
-    bootloader_ignore_signals=False,
-    strip=False,
-    upx=True,
-    console=True,
-    disable_windowed_traceback=False,
-    argv_emulation=False,
-    target_arch=None,
-    codesign_identity=None,
-    entitlements_file=None,
-    contents_directory='.',
+    pyz, a.scripts, [], exclude_binaries=True, name="tdl",
+    debug=False, strip=False, upx=False, console=True,
 )
-coll = COLLECT(
-    exe,
-    a.binaries,
-    a.datas,
-    strip=False,
-    upx=True,
-    upx_exclude=[],
-    name='tdl',
-)
+coll = COLLECT(exe, a.binaries, a.datas, strip=False, upx=False, name="tdl")

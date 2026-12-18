@@ -1,42 +1,66 @@
-from distutils.core import setup
+"""Build a source installation with the same runtime dependencies as Docker."""
 
-from utils import __version__
+from pathlib import Path
+import runpy
+
+from setuptools import setup
+from setuptools.command.build_py import build_py
+
+ROOT = Path(__file__).resolve().parent
+
+
+def requirements(path):
+    return [
+        line.strip()
+        for line in (ROOT / path).read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.lstrip().startswith("#")
+    ]
+
+
+class SourceModules(build_py):
+    def find_package_modules(self, package, package_dir):
+        # PLY created this untracked file in older checkouts.
+        return [
+            item
+            for item in super().find_package_modules(package, package_dir)
+            if item[1] != "parsetab"
+        ]
+
 
 setup(
     name="telegram-media-downloader",
-    version=__version__,
+    version=runpy.run_path(str(ROOT / "utils/__init__.py"))["__version__"],
     author="tangyoha",
-    author_email="tangyoha@outlook.com",
-    description="A simple script to download media from telegram",
+    description="Download Telegram media with a Rust user session and optional Python Bot",
     url="https://github.com/tangyoha/telegram_media_downloader",
-    download_url="https://github.com/tangyoha/telegram_media_downloader/releases/latest",
+    license="MIT",
+    python_requires=">=3.11",
+    install_requires=requirements("runtime-requirements.txt")
+    + requirements("requirements-rust.txt"),
     py_modules=["media_downloader"],
-    classifiers=[
-        "Development Status :: 5 - Production/Stable",
-        "Environment :: Console",
-        "Operating System :: OS Independent",
-        "Intended Audience :: Developers",
-        "Intended Audience :: End Users/Desktop",
-        "Intended Audience :: Science/Research",
-        "License :: OSI Approved :: MIT License",
-        "Natural Language :: English",
-        "Programming Language :: Python",
-        "Programming Language :: Python :: 3",
-        "Programming Language :: Python :: 3.7",
-        "Programming Language :: Python :: 3.8",
-        "Programming Language :: Python :: 3.9",
-        "Programming Language :: Python :: 3.10",
-        "Programming Language :: Python :: 3.11",
-        "Topic :: Internet",
-        "Topic :: Communications",
-        "Topic :: Communications :: Chat",
-        "Topic :: Software Development :: Libraries",
-        "Topic :: Software Development :: Libraries :: Python Modules",
-    ],
-    project_urls={
-        "Tracker": "https://github.com/tangyoha/telegram_media_downloader/issues",
-        "Community": "https://t.me/TeegramMediaDownload",
-        "Source": "https://github.com/tangyoha/telegram_media_downloader",
+    packages=["module", "utils", "module.examples"],
+    package_dir={"module.examples": "examples"},
+    include_package_data=False,
+    package_data={
+        "module": ["templates/*.html", "static/**/LICENSE"]
+        + [
+            f"static/**/*.{suffix}"
+            for suffix in (
+                "js",
+                "css",
+                "svg",
+                "png",
+                "gif",
+                "woff",
+                "woff2",
+                "ttf",
+                "eot",
+            )
+        ],
+        "module.examples": ["config.example.yaml", "data.example.yaml"],
     },
-    python_requires="~=3.7",
+    cmdclass={"build_py": SourceModules},
+    entry_points={
+        "console_scripts": ["telegram-media-downloader=media_downloader:cli"]
+    },
 )

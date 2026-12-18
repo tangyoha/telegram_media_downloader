@@ -3,6 +3,7 @@ import asyncio
 import time
 from enum import Enum
 
+import module.pyrogram_compat  # noqa: F401
 from pyrogram import Client
 
 from module.app import TaskNode
@@ -54,21 +55,34 @@ async def update_download_status(
     client: Client,
 ):
     """update_download_status"""
-    cur_time = time.time()
-    # pylint: disable = W0603
-    global _total_download_speed
-    global _total_download_size
-    global _last_download_time
-
     if node.is_stop_transmission:
         client.stop_transmission()
-
-    chat_id = node.chat_id
 
     while get_download_state() == DownloadState.StopDownload:
         if node.is_stop_transmission:
             client.stop_transmission()
         await asyncio.sleep(1)
+
+    record_download_progress(
+        down_byte, total_size, message_id, file_name, start_time, node
+    )
+
+
+def record_download_progress(
+    down_byte: int,
+    total_size: int,
+    message_id: int,
+    file_name: str,
+    start_time: float,
+    node: TaskNode,
+):
+    """Publish UI progress without pausing the Rust event reader."""
+    # pylint: disable = W0603
+    global _total_download_speed
+    global _total_download_size
+    global _last_download_time
+    cur_time = time.time()
+    chat_id = node.chat_id
 
     if not _download_result.get(chat_id):
         _download_result[chat_id] = {}
@@ -106,7 +120,7 @@ async def update_download_status(
             "file_name": file_name,
             "start_time": start_time,
             "end_time": cur_time,
-            "download_speed": down_byte / (cur_time - start_time),
+            "download_speed": down_byte / max(cur_time - start_time, 0.001),
             "each_second_total_download": each_second_total_download,
             "task_id": node.task_id,
         }

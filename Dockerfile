@@ -1,33 +1,32 @@
-FROM python:3.11.9-alpine AS build
+FROM python:3.12-slim-bookworm
 
 WORKDIR /app
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    TMD_CONTAINER=1 TMD_PROFILE_DIR=/state/profile \
+    TMD_BOT_CONFIG=/app/sessions/bot.yaml
+RUN sed -i 's|http://deb.debian.org|https://deb.debian.org|g' /etc/apt/sources.list.d/debian.sources \
+    && apt-get -o Acquire::Retries=4 update \
+    && apt-get install -y --no-install-recommends rclone ca-certificates \
+    && rm -rf /var/lib/apt/lists/* \
+    && install -d -m 0700 /state /keys sessions downloads temp log rclone \
+    && ln -s /usr/bin/rclone /app/rclone/rclone
 
-# Build deps for pip packages that need compilation
-RUN apk add --no-cache --virtual .build-deps gcc musl-dev
+COPY runtime-requirements.txt requirements-rust.txt ./
+RUN python -m pip install --retries 5 --no-cache-dir -r runtime-requirements.txt
 
-# Install python deps
-COPY requirements.txt /app/
-RUN pip install --no-cache-dir \
-    --trusted-host pypi.org \
-    --trusted-host files.pythonhosted.org \
-    --trusted-host pypi.python.org \
-    -r requirements.txt
+# The CI job must supply the candidate. Never silently substitute a public build.
+ARG TMD_WHEEL_SOURCE=pypi
+RUN --mount=type=bind,target=/src,readonly \
+    case "$TMD_WHEEL_SOURCE" in \
+      candidate) python -m pip install --no-cache-dir --only-binary=:all: --no-index --find-links=/src/wheelhouse -r requirements-rust.txt ;; \
+      pypi) python -m pip install --no-cache-dir --only-binary=:all: -r requirements-rust.txt ;; \
+      *) exit 2 ;; \
+    esac && python -m pip check
 
-# Install rclone (runtime binary)
-RUN apk add --no-cache rclone
-
-
-FROM python:3.11.9-alpine AS runtime
-
-WORKDIR /app
-
-# Copy installed deps from build stage
-COPY --from=build /usr/local/lib/python3.11/site-packages /usr/local/lib/python3.11/site-packages
-
-# Copy rclone to the path expected by the app (matches code default: ./rclone/rclone)
-COPY --from=build /usr/bin/rclone /app/rclone/rclone
-
-# Copy app source code
-COPY . /app
-
+COPY module/ ./module/
+COPY utils/ ./utils/
+COPY examples/config.example.yaml examples/data.example.yaml ./examples/
+COPY media_downloader.py LICENSE ./
+COPY --chmod=0755 docker-entrypoint.sh /usr/local/bin/tmd-entrypoint
+ENTRYPOINT ["/usr/local/bin/tmd-entrypoint"]
 CMD ["python", "media_downloader.py"]

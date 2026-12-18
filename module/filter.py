@@ -23,11 +23,11 @@ class BaseFilter:
 
         """
         self.names: dict = {}
+        self.preflight = False
         self.debug = debug
         # Build the lexer and parser
-        # lex.lex(module=self)
         self.lexer = lex.lex(module=self)
-        self.yacc = yacc.yacc(module=self)
+        self.yacc = yacc.yacc(module=self, write_tables=False, debug=False)
 
     def reset(self):
         """Reset all symbol"""
@@ -37,7 +37,8 @@ class BaseFilter:
         """Exec filter str"""
         # )  #
         # return yacc.parse(filter_str, debug=self.debug)
-        return self.yacc.parse(filter_str, debug=self.debug)
+        # PLY otherwise uses the lexer from the most recently created filter.
+        return self.yacc.parse(filter_str, lexer=self.lexer, debug=self.debug)
 
     def _output(self, output_str: str):
         """For print debug info"""
@@ -117,6 +118,8 @@ class BaseFilter:
 
     def t_error(self, t):
         """print error"""
+        if self.preflight:
+            raise ValueError("Invalid filter character")
         print(f"Illegal character '{t.value[0]}'")
         t.lexer.skip(1)
 
@@ -132,6 +135,8 @@ class BaseFilter:
 
     def p_statement_assign(self, p):
         'statement : NAME "=" expression'
+        if self.preflight:
+            raise ValueError("Use == for comparison")
         return self.p_expression_eq(p)
         # self.names[p[1]] = p[3]
 
@@ -146,6 +151,8 @@ class BaseFilter:
         | expression '*' expression
         | expression '/' expression"""
         self.check_type(p)
+        if self.preflight and (type(p[1]) is bool or type(p[3]) is bool):
+            raise ValueError("Boolean arithmetic is not supported")
         if isinstance(p[1], NoneObj):
             p[1] = 0
         if isinstance(p[3], NoneObj):
@@ -180,6 +187,8 @@ class BaseFilter:
 
     def p_expression_uminus(self, p):
         "expression : '-' expression %prec UMINUS"
+        if self.preflight and type(p[2]) is bool:
+            raise ValueError("Boolean arithmetic is not supported")
         p[0] = -p[2]
 
     def p_expression_ge(self, p):
@@ -232,7 +241,7 @@ class BaseFilter:
                 p[0] = 0
                 return
             p[0] = re.fullmatch(p[1].re_string, p[3], re.MULTILINE) is not None
-            self._output(f"{p[1]} {p[2]} {p[3].re_string} {p[0]}")
+            self._output(f"{p[1].re_string} {p[2]} {p[3]} {p[0]}")
         else:
             p[0] = p[1] == p[3]
             self._output(f"{p[1]} {p[2]} {p[3]} {p[0]}")
@@ -258,7 +267,7 @@ class BaseFilter:
                 p[0] = 0
                 return
             p[0] = re.fullmatch(p[1].re_string, p[3], re.MULTILINE) is None
-            self._output(f"{p[1]} {p[2]} {p[3].re_string} {p[0]}")
+            self._output(f"{p[1].re_string} {p[2]} {p[3]} {p[0]}")
         else:
             p[0] = p[1] != p[3]
             self._output(f"{p[1]} {p[2]} {p[3]} = {p[0]}")
@@ -289,21 +298,17 @@ class BaseFilter:
             # FIXME: not support not exist name
             # p[0] = NoneObj()
 
-    def p_expression_lor(self, p):
-        "expression : expression LOR expression"
-        p[0] = p[1] or p[3]
-
-    def p_expression_land(self, p):
-        "expression : expression LAND expression"
-        p[0] = p[1] and p[3]
-
-    def p_expression_or(self, p):
-        "expression : expression OR expression"
-        p[0] = p[1] or p[3]
-
-    def p_expression_and(self, p):
-        "expression : expression AND expression"
-        p[0] = p[1] and p[3]
+    def p_expression_logic(self, p):
+        """expression : expression LOR expression
+        | expression LAND expression
+        | expression OR expression
+        | expression AND expression"""
+        if self.preflight and (type(p[1]) is not bool or type(p[3]) is not bool):
+            raise ValueError("Logical operators require two comparisons")
+        if p[2] in ("or", "||"):
+            p[0] = p[1] or p[3]
+        else:
+            p[0] = p[1] and p[3]
 
     def p_expression_string(self, p):
         "expression : STRING"
@@ -323,14 +328,29 @@ class BaseFilter:
 
     def check_type(self, p):
         """Check filter type if is right"""
+        if self.preflight:
+            left, op, right = type(p[1]), p[2], type(p[3])
+            if bool in (left, right):
+                if left is right and op in ("==", "!="):
+                    return
+                raise ValueError("Booleans only support equality with another boolean")
+            if ReString in (left, right):
+                if str in (left, right) and op in ("==", "!="):
+                    return
+                raise ValueError("A regular expression must be compared with text")
+            if left in (int, float) and right in (int, float):
+                return
+            if left is not right or left not in (str, datetime):
+                raise ValueError("Incompatible filter operands")
+            return
         if p[1] is None or p[1] is NoneObj or p[3] is None or p[3] is NoneObj:
             return
         if isinstance(p[1], str):
             if not isinstance(p[3], str) and not isinstance(p[3], ReString):
                 raise ValueError(f"{p[1]} is str but {p[3]} is not")
-        elif isinstance(p[1], int):
-            if not isinstance(p[3], int):
-                raise ValueError(f"{p[1]} is int but {p[3]} is not")
+        elif type(p[1]) in (int, float):
+            if type(p[3]) not in (int, float):
+                raise ValueError(f"{p[1]} is {type(p[1]).__name__} but {p[3]} is not")
         elif isinstance(p[1], bool):
             if not isinstance(p[3], bool):
                 raise ValueError(f"{p[1]} is bool but {p[3]} is not")
@@ -344,6 +364,29 @@ class Filter:
 
     def __init__(self):
         self.filter = BaseFilter()
+        self._validator = None
+
+    def validate_rule(self, expression: str) -> Tuple[bool, Optional[str]]:
+        """Check a task before admission, independently of the last Telegram row."""
+        if not isinstance(expression, str) or not expression.strip():
+            return False, "Expected a filter expression"
+        if self._validator is None:
+            parser = BaseFilter()
+            parser.preflight = True
+            parser.names = MetaData(
+                message_date=datetime(2022, 8, 5), message_id=8,
+                message_caption="caption", media_file_size=1024, media_width=640,
+                media_height=480, media_file_name="example.mp4", media_duration=10,
+                media_type="video", file_extension="mp4", sender_id=5,
+                sender_name="sender", reply_to_message_id=7, message_thread_id=1,
+            ).data()
+            self._validator = parser
+        try:
+            if type(self._validator.exec(expression)) is not bool:
+                return False, "Expected a boolean filter"
+        except Exception as exc:
+            return False, str(exc)
+        return True, None
 
     def set_meta_data(self, meta_data: MetaData):
         """Set meta data for filter"""
@@ -367,6 +410,6 @@ class Filter:
     def check_filter(self, filter_str: str) -> Tuple[bool, Optional[str]]:
         """check filter str"""
         try:
-            return not self.exec(filter_str) is None, None
+            return self.exec(filter_str) is not None, None
         except Exception as e:
             return False, str(e)

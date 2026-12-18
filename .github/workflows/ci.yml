@@ -1,0 +1,122 @@
+name: Application CI
+on:
+  pull_request:
+  push:
+    branches: ['**']
+  workflow_dispatch:
+    inputs:
+      engine_run_id:
+        description: Optional successful Engine CI run ID for an unpublished candidate
+        required: false
+        type: string
+      engine_commit:
+        description: Full reviewed engine commit SHA when using an unpublished candidate
+        required: false
+        type: string
+  workflow_call:
+    inputs:
+      save_images:
+        type: boolean
+        default: false
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: application-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: ubuntu-24.04, docker: amd64}
+          - {runner: ubuntu-24.04-arm, docker: arm64}
+          - {runner: windows-2025, docker: ''}
+          - {runner: macos-15-intel, docker: ''}
+          - {runner: macos-15, docker: ''}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: bash
+    env:
+      PYTHONUTF8: '1'
+      ARCH: ${{ matrix.docker }}
+      ENGINE_RUN: ${{ inputs.engine_run_id }}
+      ENGINE_COMMIT: ${{ inputs.engine_commit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - run: python -m pip install uv==0.13.17
+      - name: Restrict cross-repository candidates to manual verification on the default branch
+        if: env.ENGINE_RUN != '' || env.ENGINE_COMMIT != ''
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_REF" == "refs/heads/$DEFAULT_BRANCH" ]]
+          [[ "$ENGINE_RUN" =~ ^[0-9]+$ && "$ENGINE_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+      - name: Accept only successful runs from the reviewed engine commit
+        if: env.ENGINE_RUN != ''
+        env:
+          GH_TOKEN: ${{ secrets.ENGINE_ACTIONS_READ || github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/tangyoha/tmd-grammers/actions/runs/$ENGINE_RUN" \
+            --jq '[.path, .head_repository.full_name, .conclusion, .event, .head_sha] | join(" ")' \
+            | grep -Ex '\.github/workflows/ci\.yml tangyoha/tmd-grammers success (workflow_dispatch|push) '"$ENGINE_COMMIT"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: env.ENGINE_RUN != ''
+        with:
+          github-token: ${{ secrets.ENGINE_ACTIONS_READ || github.token }}
+          repository: tangyoha/tmd-grammers
+          run-id: ${{ inputs.engine_run_id }}
+          name: tmd-wheels
+          path: wheelhouse
+      - name: Verify CPython 3.11 to 3.15 and the matching worker
+        run: |
+          args=()
+          if [[ -n "$ENGINE_RUN" ]]; then args+=(--wheelhouse wheelhouse); fi
+          python ci/verify.py test "${args[@]}"
+      - name: Verify the unzipped Windows bundle
+        if: runner.os == 'Windows'
+        run: |
+          args=()
+          if [[ -n "$ENGINE_RUN" ]]; then args+=(--wheelhouse wheelhouse); fi
+          python ci/verify.py windows "${args[@]}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: runner.os == 'Windows'
+        with:
+          name: windows-app
+          path: dist/
+          if-no-files-found: error
+          retention-days: ${{ github.ref_type == 'tag' && 7 || 1 }}
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        if: env.ARCH != ''
+      - name: Build the native Docker image without pushing
+        if: env.ARCH != ''
+        run: |
+          source=pypi
+          args=()
+          if [[ -n "$ENGINE_RUN" ]]; then
+            source=candidate
+            args+=(--wheelhouse wheelhouse)
+          fi
+          docker buildx build --load --platform "linux/$ARCH" --build-arg "TMD_WHEEL_SOURCE=$source" -t "tmd-tested:$ARCH" .
+          python ci/docker_smoke.py --arch "$ARCH" --image "tmd-tested:$ARCH" "${args[@]}"
+      - name: Preserve this exact tested image only for approved release runs
+        if: env.ARCH != '' && inputs.save_images && env.ENGINE_RUN == ''
+        run: docker save "tmd-tested:$ARCH" | gzip -1 > "tmd-$ARCH.tar.gz"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.ARCH != '' && inputs.save_images && env.ENGINE_RUN == ''
+        with:
+          name: container-${{ matrix.docker }}
+          path: tmd-${{ matrix.docker }}.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: ${{ github.ref_type == 'tag' && 7 || 1 }}
