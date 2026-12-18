@@ -19,7 +19,7 @@ from rich.logging import RichHandler
 from module.app import Application, ChatDownloadConfig, DownloadStatus, TaskNode
 from module.config_yaml import ConfigError
 from module.bot import quiesce_bot, start_download_bot, stop_download_bot
-from module.download_stat import update_download_status
+from module.download_stat import begin_bot_attachment, update_download_status
 from module.language import _t
 from module.pyrogram_extension import (
     fetch_message,
@@ -73,9 +73,7 @@ def _check_download_finish(media_size: int, download_path: str, ui_file_name: st
 
     """
     download_size = os.path.getsize(download_path)
-    if media_size == download_size:
-        logger.success(f"{_t('Successfully downloaded')} - {ui_file_name}")
-    else:
+    if media_size != download_size:
         logger.warning(
             f"{_t('Media downloaded with wrong size')}: "
             f"{download_size}, {_t('actual')}: "
@@ -560,6 +558,10 @@ async def download_media(
                         node,
                         app.save_path,
                     )
+                # A rejected destination must supersede the last successful row.
+                attempt = begin_bot_attachment(
+                    node, message.id, ui_file_name, media_size, task_start_time
+                )
                 exists = _is_exist(file_name)
                 if not exists and os.path.lexists(file_name):
                     raise ValueError("unsafe_path")
@@ -584,6 +586,8 @@ async def download_media(
     message_id = message.id
 
     for retry in range(3):
+        if node.is_stop_transmission:
+            return DownloadStatus.FailedDownload, None
         try:
             # The Bot library may replace its temporary file on completion.
             # Give every attempt a private, short, unpredictable directory.
@@ -597,6 +601,9 @@ async def download_media(
                     progress=update_download_status,
                     progress_args=(message_id, ui_file_name, task_start_time, node, client),
                 )
+                # Pyrogram can return None on stop, or finish without a callback.
+                if node.is_stop_transmission:
+                    return DownloadStatus.FailedDownload, None
                 if not downloaded:
                     continue
                 if Path(downloaded) != partial:
@@ -606,9 +613,12 @@ async def download_media(
                     await asyncio.to_thread(_move_to_download_path, str(partial), file_name)
                 except FileExistsError:
                     if await asyncio.to_thread(_same_attachment, Path(file_name), partial, media_size):
+                        # The full attachment was transferred to staging, not reused.
+                        attempt.finish("verified_skip", 0)
                         return DownloadStatus.SkipDownload, None
                     logger.error("Existing file content mismatch for message {}", message.id)
                     return DownloadStatus.FailedDownload, None
+                logger.success(f"{_t('Successfully downloaded')} - {ui_file_name}")
                 return DownloadStatus.SuccessDownload, file_name
         except pyrogram.errors.exceptions.bad_request_400.BadRequest:
             logger.warning(

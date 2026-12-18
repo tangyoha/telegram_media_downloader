@@ -128,6 +128,16 @@ def bot_progress(node, message_id):
         _bot_attempt.reset(token)
 
 
+def begin_bot_attachment(node, message_id, file_name, size, started):
+    """Reserve a row only after filtering, even if Pyrogram emits no progress."""
+    attempt = _bot_attempt.get()
+    if attempt is None:
+        raise RuntimeError("missing_bot_attempt")
+    if size:
+        record_download_progress(0, size, message_id, file_name, started, node, attempt)
+    return attempt
+
+
 def get_download_result(chat_id=None) -> dict:
     """Copy immutable fields under the lock. Format the snapshot after release."""
     with _lock:

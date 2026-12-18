@@ -208,6 +208,119 @@ class DownloadProgressTests(unittest.IsolatedAsyncioTestCase):
             {"7": "completed", "9": "failed"},
         )
 
+    async def test_bot_retry_requires_verified_bytes_even_without_callbacks(self):
+        import media_downloader as md
+
+        output = self.root / "test.mp4"
+        msg = SimpleNamespace(
+            id=11,
+            chat=SimpleNamespace(id=self.node.chat_id),
+            video=SimpleNamespace(file_size=4),
+        )
+        calls = []
+
+        async def fetch(**kwargs):
+            return msg
+
+        async def receive(message, *, file_name, progress, progress_args):
+            calls.append(message.id)
+            Path(file_name).write_bytes(payload)
+            if emit:
+                await progress(4, 4, *progress_args)
+                self.assertEqual(self.rows(True), [])
+            return file_name
+
+        async def paths(*args):
+            return str(output), str(self.root / "temp.mp4"), "mp4"
+
+        client = SimpleNamespace(get_messages=fetch, download_media=receive)
+        self.node.client = self.node.bot = client
+        self.enterContext(patch.object(md, "_get_media_meta", paths))
+
+        async def download(allowed="mp4"):
+            state, _ = await md.download_media(
+                client, msg, ["video"], {"video": [allowed]}, self.node
+            )
+            return state
+
+        self.assertIs(await download("webm"), DownloadStatus.SkipDownload)
+        self.assertEqual((calls, self.rows()), ([], []))
+
+        payload, emit = b"same", False
+        self.assertIs(await download(), DownloadStatus.SuccessDownload)
+        self.assertEqual(len(self.rows(True)), 1)
+        for emit in (True, False):
+            self.assertIs(await download(), DownloadStatus.SkipDownload)
+            self.assertEqual(len(self.rows(True)), 1)
+            row = self.rows()[0]
+            self.assertEqual(row["status"], "verified_skip")
+            self.assertEqual(float(row["download_progress"]), 100)
+            self.assertEqual(row["verified_bytes"], 4)
+            self.assertEqual((row["new_bytes"], row["reused_bytes"]), (4, 0))
+
+        payload, emit = b"diff", True
+        with patch.object(md.logger, "success") as success:
+            self.assertIs(await download(), DownloadStatus.FailedDownload)
+            success.assert_not_called()
+        self.assertEqual(len(calls), 4)
+        self.assertEqual(self.rows(True), [])
+        self.assertEqual(self.rows()[0]["status"], "failed")
+        self.assertEqual(output.read_bytes(), b"same")
+
+    async def test_bot_stop_and_preflight_failures_supersede_prior_success(self):
+        import media_downloader as md
+
+        output = self.root / "bot.mp4"
+        msg = SimpleNamespace(
+            id=12, chat=SimpleNamespace(id=self.node.chat_id),
+            video=SimpleNamespace(file_size=4),
+        )
+        calls = []
+
+        async def fetch(**kwargs):
+            return msg
+
+        async def paths(*args):
+            return str(output), str(self.root / "stage.mp4"), "mp4"
+
+        async def receive(message, *, file_name, **kwargs):
+            calls.append(message.id)
+            Path(file_name).write_bytes(b"data")
+            if stop:
+                self.node.stop_transmission()
+            return None if stop == "empty" else file_name
+
+        client = SimpleNamespace(get_messages=fetch, download_media=receive)
+        self.node.client = self.node.bot = client
+        self.enterContext(patch.object(md, "_get_media_meta", paths))
+
+        async def download():
+            return await md.download_media(
+                client, msg, ["video"], {"video": ["all"]}, self.node
+            )
+
+        stop = None
+        self.assertIs((await download())[0], DownloadStatus.SuccessDownload)
+        self.assertEqual(len(self.rows(True)), 1)
+        output.write_bytes(b"longer")
+        with self.subTest(reason="size mismatch"):
+            self.assertEqual(await download(), (DownloadStatus.FailedDownload, None))
+            self.assertEqual(output.read_bytes(), b"longer")
+            self.assertEqual(calls, [12])
+            self.assertEqual(self.rows()[0]["status"], "failed")
+            self.assertEqual(self.rows(True), [])
+
+        for stop in ("empty", "file", "before"):
+            with self.subTest(reason=stop):
+                output.unlink(missing_ok=True)
+                calls.clear()
+                self.node.is_stop_transmission = stop == "before"
+                self.assertEqual(await download(), (DownloadStatus.FailedDownload, None))
+                self.assertEqual(calls, [] if stop == "before" else [12])
+                self.assertFalse(output.exists())
+                self.assertEqual(self.rows()[0]["status"], "cancelled")
+                self.assertEqual(self.rows(True), [])
+
     def test_snapshot_survives_concurrent_add_and_unusual_filename(self):
         def add(mid, name):
             stats.record_download_progress(1, 4, mid, name, 1, self.node)

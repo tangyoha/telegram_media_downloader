@@ -140,14 +140,13 @@ def record_download_status(func):
             return DownloadStatus.Downloading, None
 
         _download_cache.add(key)
-        # Pyrogram supplies the size and the redacted display name on the first
-        # callback. A final byte count still precedes validation and publication.
+        # A final byte count still precedes validation and publication.
         try:
             with bot_progress(node, message.id) as attempt:
                 result = await func(client, message, media_types, file_formats, node)
                 if result[0] is DownloadStatus.SuccessDownload:
                     attempt.finish("completed", 0)
-                else:
+                elif result[0] is DownloadStatus.FailedDownload:
                     attempt.finish("cancelled" if node.is_stop_transmission else "failed")
                 return result
         finally:
