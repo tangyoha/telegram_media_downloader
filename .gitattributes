@@ -2,3 +2,5 @@
 Dockerfile text eol=lf
 *.yml text eol=lf
 *.yaml text eol=lf
+frontend/** text=auto eol=lf
+module/static/app/** text=auto eol=lf

@@ -160,8 +160,10 @@ class TestReleaseConfig(IpcFixture):
                         })
             for missing in ({}, {"file_formats": {}}, {"file_formats": {"photo": ["all"]}}):
                 with self.subTest(media=media, config=missing):
-                    with self.assertRaisesRegex(ConfigError, f"file_formats[.]{media}"):
-                        self.app.assign_config({"media_types": [media], **missing})
+                    source = {"media_types": [media], **missing}
+                    self.app.assign_config(source)
+                    self.assertEqual(self.app.file_formats[media], ["all"])
+                    self.assertNotIn(media, source.get("file_formats", {}))
 
     def test_format_checks_apply_only_to_active_audio_video_document(self):
         for media, formats in (

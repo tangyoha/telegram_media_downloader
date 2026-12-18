@@ -1,0 +1,182 @@
+"""Isolated HTTP fixture for frontend/test.cjs, never imported by the application."""
+
+import asyncio
+import json
+import socket
+import sys
+import tempfile
+import time
+from pathlib import Path
+from types import SimpleNamespace as NS
+
+from tmd_grammers import Journal
+from module.app import Application, TaskNode, TaskType
+from module.web import WebServer
+from module.web_tasks import TaskRegistry
+from module.download_stat import DownloadProgress
+from module.user_client import LoginRequired
+
+
+class Client:
+    def __init__(self, root):
+        self.me = NS(id=123, title="Test User")
+        self.journal = Journal(root / "test.sqlite3")
+        self.journal.bind(self.me.id)
+        self.signed = False
+
+    async def start(self):
+        if not self.signed:
+            raise LoginRequired()
+
+    async def configured_chat(self, peer, role):
+        return await self.get_chat(peer)
+
+    async def get_chat(self, peer):
+        pid = {"minios_news": -1001122, "archive": -1002233}.get(str(peer), peer)
+        pid = int(pid)
+        return NS(
+            id=pid,
+            title="MiniOS News" if pid == -1001122 else str(pid),
+            is_bot=False,
+            has_protected_content=False,
+        )
+
+    async def permissions(self, target):
+        return {"present": True, "post": True}
+
+    async def get_messages(self, chat, mid):
+        return NS(id=mid, empty=(mid == 404))
+
+    async def history(self, chat, **kwargs):
+        if kwargs.get("limit") == 1:
+            yield NS(id=123)
+
+
+async def enqueue(message, node):
+    node.total_task = 1
+    item = DownloadProgress(
+        node.chat_id,
+        message.id,
+        node.task_id,
+        file_name="minios-test.iso",
+        total_size=1024**3,
+        down_byte=376 * 1024**2,
+        status="downloading",
+    )
+    node.web_job.track(message.id, item)
+    return True
+
+
+class Pipe:
+    process = None
+
+    def __init__(self, client):
+        self.client = client
+        self.events = asyncio.Queue()
+
+    async def open(self, method, **kw):
+        self.process = True
+        if method == "phone":
+            await self.prompt()
+        else:
+            self.events.put_nowait(
+                {
+                    "event": "qr",
+                    "token": "not-a-real-login",
+                    "expires": int(time.time()) + 60,
+                }
+            )
+
+    async def prompt(self, error=None):
+        self.events.put_nowait(
+            dict(event="code", error=error, channel="app", length=5, resend=0)
+        )
+
+    async def receive(self):
+        return await self.events.get()
+
+    async def send(self, data):
+        action = data["action"]
+        if action == "commit":
+            self.client.signed = True
+            self.events.put_nowait({"event": "saved"})
+        elif action == "code":
+            if data["value"] == "00000":
+                await self.prompt("wrong_code")
+            else:
+                self.events.put_nowait({"event": "password"})
+        elif action == "resend":
+            await self.prompt()
+        elif action == "password":
+            if data["value"] == "wrong":
+                self.events.put_nowait({"event": "password", "error": "wrong_password"})
+            else:
+                self.events.put_nowait({"event": "authorized"})
+        else:
+            raise AssertionError("unexpected action")
+
+    async def close(self):
+        self.process = None
+
+
+async def run(root):
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    path = root / "config.yaml"
+    path.write_text(
+        "# kept\nenable_web: true\nweb_port: "
+        + str(port)
+        + "\nweb_login_secret: local-only-secret\n",
+        encoding="utf-8",
+    )
+    app = Application(str(path), str(root / "data.yaml"), runtime=False)
+    app.load_config()
+    app.loop = asyncio.get_running_loop()
+    app.is_running = True
+    client = Client(root)
+    service = WebServer(app)
+    controller = service.controller
+    controller.factory = lambda: Pipe(client)
+
+    async def boot():
+        await controller.connect(client)
+        if controller.stopping:
+            return
+        registry = TaskRegistry(app, client, enqueue, None)
+        await registry.start()
+        registry.attach(
+            TaskNode(
+                "release_notes",
+                task_type=TaskType.Forward,
+                upload_telegram_chat_id=-1002233,
+            ),
+            "bot",
+        )
+        registry.attach(TaskNode("channel_archive", start_offset_id=30), "config")
+        controller.ready(registry)
+
+    task = asyncio.create_task(boot())
+    print(
+        json.dumps(dict(url="http://127.0.0.1:" + str(port), config=str(path))),
+        flush=True,
+    )
+    try:
+        while True:
+            msg = await asyncio.to_thread(sys.stdin.readline)
+            if not msg or msg.strip() == "close":
+                break
+            if msg.strip() == "scan" and controller.attempt:
+                controller.attempt.pipe.events.put_nowait({"event": "password"})
+    finally:
+        await controller.close()
+        await asyncio.gather(task, return_exceptions=True)
+        await asyncio.to_thread(service.close)
+        client.journal.close()
+        if not task.cancelled():
+            task.result()
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as folder:
+        asyncio.run(run(Path(folder)))

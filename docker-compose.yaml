@@ -5,7 +5,7 @@ services:
       context: .
       args:
         TMD_WHEEL_SOURCE: ${TMD_WHEEL_SOURCE:-pypi}
-    # A local SOCKS5/mixed port must be available in the same network namespace.
+    # Linux host networking lets a loopback Web UI and an optional local proxy share the host.
     network_mode: host
     init: true
     stop_grace_period: 60s

@@ -1,0 +1,247 @@
+"""Origin policy and revocable, process-local administrator sessions."""
+
+import hashlib
+import hmac
+import ipaddress
+import secrets
+import threading
+import time
+from collections import deque
+from urllib.parse import urlsplit
+
+from flask import g, jsonify, request
+
+from module.config_yaml import ConfigError
+
+
+def loopback(host):
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except (ValueError, TypeError):
+        return False
+
+
+def policy(app):
+    """A proxy must overwrite Host and X-Forwarded-Proto. Ignore forwarded client IPs."""
+    if (
+        not app.enable_web
+        or not isinstance(app.web_login_secret, str)
+        or not app.web_login_secret.strip()
+    ):
+        raise ConfigError("Set web_login_secret before enabling the Web UI")
+    if (
+        type(app.web_port) is not int
+        or not 1 <= app.web_port <= 65535
+        or not isinstance(app.web_host, str)
+    ):
+        raise ConfigError("Invalid Web bind address or port")
+    if (
+        loopback(app.web_host)
+        and not app.web_trusted_proxies
+        and not app.web_public_origin
+    ):
+        return None, ()
+    try:
+        if not isinstance(app.web_public_origin, str) or not isinstance(
+            app.web_trusted_proxies, list
+        ):
+            raise ValueError()
+        url = urlsplit(app.web_public_origin)
+        if (
+            url.scheme != "https"
+            or not url.hostname
+            or url.username is not None
+            or url.password is not None
+            or app.web_public_origin != f"https://{url.netloc}"
+            or "*" in url.netloc
+            or "%" in url.netloc
+            or "\\" in url.netloc
+            or url.netloc.endswith(":")
+            or url.port == 0
+            or any(c.isspace() for c in url.netloc)
+        ):
+            raise ValueError()
+        networks = tuple(
+            ipaddress.ip_network(p)
+            for p in app.web_trusted_proxies
+            if isinstance(p, str)
+        )
+        if (
+            not networks
+            or len(networks) != len(app.web_trusted_proxies)
+            or any(n.prefixlen < (24 if n.version == 4 else 64) for n in networks)
+        ):
+            raise ValueError()
+    except (ValueError, TypeError):
+        raise ConfigError(
+            "Use loopback HTTP or configure web_public_origin and narrow web_trusted_proxies for HTTPS"
+        ) from None
+    return app.web_public_origin, networks
+
+
+def fail(error, status=400, **extra):
+    return jsonify(error=error, **extra), status
+
+
+class Admin:
+    lifetime = 3600
+
+    def __init__(self, app):
+        self.origin, self.trusted = policy(app)
+        self.password = app.web_login_secret.encode()
+        self.port = app.web_port
+        self.cookie = ("__Host-" if self.origin else "") + f"tmd_admin_{self.port}"
+        self.key = secrets.token_bytes(32)
+        self.sessions = {}
+        self.failures = deque(maxlen=8)
+        self.lock = threading.Lock()
+
+    def _csrf(self, token):
+        return hmac.new(self.key, token.encode(), hashlib.sha256).hexdigest()
+
+    def alive(self, token):
+        with self.lock:
+            return self.sessions.get(token, 0) > time.monotonic()
+
+    def _origin(self):
+        try:
+            remote = ipaddress.ip_address(request.remote_addr)
+            if self.origin:
+                if (
+                    not any(remote in n for n in self.trusted)
+                    or request.headers.get("X-Forwarded-Proto") != "https"
+                    or "https://" + request.environ.get("HTTP_HOST", "") != self.origin
+                ):
+                    return None
+                return self.origin
+            host = request.environ.get("HTTP_HOST", "")
+            if (
+                not host
+                or not host.isascii()
+                or any(c.isspace() or ord(c) < 33 or ord(c) == 127 for c in host)
+            ):
+                return None
+            dest = urlsplit("http://" + host)
+            if (
+                host != dest.netloc
+                or host.endswith(":")
+                or dest.port == 0
+                or any(c in host for c in "/?#\\%")
+                or not remote.is_loopback
+                or dest.username is not None
+                or dest.password is not None
+                or not loopback(dest.hostname)
+                or dest.scheme != "http"
+                or (dest.port or 80) != self.port
+                or any(
+                    name.lower().startswith("x-forwarded-")
+                    or name.lower() == "forwarded"
+                    for name in request.headers.keys()
+                )
+            ):
+                return None
+            return "http://" + request.host
+        except (ValueError, TypeError):
+            return None
+
+    def before(self):
+        origin = self._origin()
+        if origin is None:
+            return fail("invalid_origin", 403)
+        if request.headers.get("Sec-Fetch-Site") in ("same-site", "cross-site"):
+            return fail("cross_site", 403)
+        token = request.cookies.get(self.cookie, "")
+        if not token.isascii() or len(token) != 43:
+            token = ""
+        g.admin = token if self.alive(token) else ""
+        public = request.endpoint in {"index", "static", "health", "session", "unlock"}
+        if not public and not g.admin:
+            return fail("unlock_required", 401)
+        if request.method not in {"GET", "HEAD"}:
+            if request.method != "POST" or request.headers.get("Origin") != origin:
+                return fail("invalid_origin", 403)
+            candidate = request.headers.get("X-CSRF-Token", "")
+            if (
+                not token
+                or not candidate.isascii()
+                or not hmac.compare_digest(self._csrf(token), candidate)
+            ):
+                return fail("csrf", 403)
+            if not request.is_json or not isinstance(
+                request.get_json(silent=True), dict
+            ):
+                return fail("json_required")
+        if request.method == "GET" and request.headers.get("Origin") not in (
+            None,
+            origin,
+        ):
+            return fail("invalid_origin", 403)
+        return None
+
+    @staticmethod
+    def after(response):
+        response.headers.update(
+            {
+                "Cache-Control": "no-store",
+                "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; font-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+                "X-Frame-Options": "DENY",
+                "X-Content-Type-Options": "nosniff",
+                "Referrer-Policy": "no-referrer",
+                "Cross-Origin-Resource-Policy": "same-origin",
+                "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+            }
+        )
+        return response
+
+    def _session(self, token, active):
+        response = jsonify(authenticated=active, csrf=self._csrf(token))
+        response.set_cookie(
+            self.cookie,
+            token,
+            httponly=True,
+            secure=bool(self.origin),
+            samesite="Strict",
+            path="/",
+            max_age=self.lifetime,
+        )
+        return response
+
+    def bootstrap(self):
+        token = g.admin or request.cookies.get(self.cookie, "")
+        if len(token) != 43 or not token.isascii():
+            token = secrets.token_urlsafe(32)
+        return self._session(token, bool(g.admin))
+
+    def unlock(self):
+        if g.admin:
+            return self._session(g.admin, True)
+        password = request.get_json().get("password")
+        with self.lock:
+            now = time.monotonic()
+            while self.failures and self.failures[0] + 60 <= now:
+                self.failures.popleft()
+            if len(self.failures) >= self.failures.maxlen:
+                return fail(
+                    "too_many_attempts",
+                    429,
+                    retryAfter=int(self.failures[0] + 61 - now),
+                )
+            if not isinstance(password, str) or not hmac.compare_digest(
+                password.encode(), self.password
+            ):
+                self.failures.append(now)
+                return fail("wrong_secret", 401)
+            self.failures.clear()
+            self.sessions = {k: v for k, v in self.sessions.items() if v > now}
+            if len(self.sessions) >= 64:
+                return fail("session_limit", 429)
+            token = secrets.token_urlsafe(32)
+            self.sessions[token] = now + self.lifetime
+            return self._session(token, True)
+
+    def logout(self):
+        with self.lock:
+            self.sessions.pop(g.admin, None)
+        return self._session(secrets.token_urlsafe(32), False)

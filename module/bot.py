@@ -153,6 +153,8 @@ class DownloadBot:
     def add_task_node(self, node: TaskNode):
         """Add task node"""
         self.task_node[node.task_id] = node
+        if getattr(getattr(self, "app", None), "task_registry", None):
+            self.app.task_registry.attach(node, "bot")
 
     def remove_task_node(self, task_id: int):
         """Remove task node"""
@@ -163,6 +165,8 @@ class DownloadBot:
             try:
                 await self.download_chat_task(self.client, rule, node)
             except Exception as exc:
+                if node.web_job:
+                    node.web_job.error = user_problem(exc)
                 node.stop_transmission()
                 logger.warning("Bot history failed ({})", user_problem(exc))
                 try:
@@ -1163,15 +1167,21 @@ async def forward_message_impl(
         async for rows in batches(history):
             if node.is_stop_transmission or not _bot.is_running:
                 break
+            await node.wait_resume()
+            if node.is_stop_transmission or not _bot.is_running:
+                break
             await forward_batch(_bot.client, _bot.app, node, rows)
             await report_bot_status(client, node)
     except Exception as exc:
+        if node.web_job:
+            node.web_job.error = user_problem(exc)
         await client.edit_message_text(
             message.from_user.id,
             node.reply_message_id,
             f"{_t('Error forwarding message')} ({user_problem(exc)})",
         )
     else:
+        node.web_done = not node.is_stop_transmission
         await report_bot_status(client, node, immediate_reply=True)
     finally:
         node.stop_transmission()
@@ -1262,7 +1272,7 @@ async def start_message_monitor():
     while _bot.is_running:
         try:
             for key, node in list(_bot.listen_forward_chat.items()):
-                if not node.is_running or node.is_stop_transmission:
+                if not node.is_running or node.is_stop_transmission or node.is_paused:
                     continue
 
                 await check_new_messages(_bot.client, node.chat_id, node)

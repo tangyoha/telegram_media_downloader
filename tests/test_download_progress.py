@@ -2,8 +2,6 @@
 
 import asyncio
 import json
-import shutil
-import subprocess
 import tempfile
 import threading
 import unittest
@@ -26,10 +24,22 @@ class DownloadProgressTests(unittest.IsolatedAsyncioTestCase):
         self.enterContext(
             patch.object(stats, "_download_state", stats.DownloadState.Downloading)
         )
-        self.enterContext(
-            patch.dict(web.get_flask_app().config, LOGIN_DISABLED=True, TESTING=True)
+        from module.app import Application
+        from module.web_login import Controller
+
+        app = Application("", "", runtime=False)
+        app.assign_config(
+            {"enable_web": True, "web_login_secret": "only-a-test", "web_port": 80}
         )
-        self.http = web.get_flask_app().test_client()
+        self.http = web.create_web_app(Controller(app)).test_client()
+        csrf = self.http.get("/api/session").json["csrf"]
+        login = self.http.post(
+            "/api/unlock",
+            headers={"Origin": "http://localhost", "X-CSRF-Token": csrf},
+            json={"password": "only-a-test"},
+        )
+        self.assertEqual(login.status_code, 200)
+        self.csrf = login.json["csrf"]
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.node = TaskNode(chat_id=-123, task_id=1)
         self.client = RustUserClient(SimpleNamespace(is_running=True))
@@ -351,60 +361,18 @@ class DownloadProgressTests(unittest.IsolatedAsyncioTestCase):
         stats.get_download_result()[-123][1]["down_byte"] = 99
         self.assertEqual(stats.get_download_result()[-123][1]["down_byte"], 1)
 
-    def test_controls_are_idempotent_and_reject_invalid_actions(self):
-        for action, expected in (("pause", "continue"), ("continue", "pause")):
-            for _ in range(2):
-                reply = self.http.post("/set_download_state?state=" + action)
-                self.assertEqual(reply.get_data(as_text=True), expected)
-            for query in ("", "?state=bogus", "?state="):
-                self.assertEqual(
-                    self.http.post("/set_download_state" + query).status_code, 400
-                )
-                self.assertIn(
-                    f'data-value="{expected}"',
-                    self.http.get("/").get_data(as_text=True),
-                )
+    def test_legacy_write_path_is_closed_even_to_authenticated_get_users(self):
+        for action in ("pause", "continue", "bogus"):
+            reply = self.http.post(
+                "/set_download_state?state=" + action,
+                headers={"Origin": "http://localhost", "X-CSRF-Token": self.csrf},
+                json={},
+            )
+            self.assertEqual(reply.status_code, 404)
+            self.assertIs(stats.get_download_state(), stats.DownloadState.Downloading)
 
-    @unittest.skipUnless(
-        shutil.which("node"), "Node.js required for the offline dashboard script"
-    )
-    def test_dashboard_replaces_completed_snapshot_independently_of_active_rows(self):
-        html = self.http.get("/").get_data(as_text=True)
-        script = html.split("<script>")[-1].split("</script>")[0]
-        # No browser or network. Execute the template with the table and Ajax boundary captured.
-        harness = (
-            """
-const assert = require('node:assert/strict');
-const rows = {}, intervals = [];
-let switchTab;
-const table = {
-  render(opts) { rows[opts.elem.slice(1)] = opts.data; },
-  reloadData(key, opts) { rows[key] = opts.data; }
-};
-let done = ['-1', '-2'].map(chat => ({chat, id:'11', filename:'a', download_progress:'100.0', status:'completed'}));
-const $ = () => ({html(){}, text(){}, append(){}, remove(){}});
-$.ajax = ({url,success,complete}) => {
-  success(url.endsWith('=true') ? done : []);
-  if (complete) complete();
-};
-const element = {render(){}, on(name, fn){switchTab = fn;}};
-const layui = {table, element, $, use(names, fn){fn();}};
-const self = globalThis, window = globalThis;
-self.setInterval = fn => intervals.push(fn);
-"""
-            + script
-            + """
-for (const index of [1,0,1,1]) {
-  switchTab({index});
-  intervals.forEach(fn => fn());
-  assert.deepEqual(rows.already_download_list.map(row => row.chat), ['-1','-2']);
-}
-done = [{...done[0], filename:'replacement'}];
-intervals.forEach(fn => fn());
-assert.deepEqual(rows.already_download_list.map(row => row.filename), ['replacement']);
-"""
-        )
-        result = subprocess.run(
-            ["node", "-"], input=harness, text=True, capture_output=True, timeout=10
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
+    def test_completed_snapshots_exclude_unverified_rows(self):
+        attempt = stats.begin_download(self.node, 1, "draft.bin", 100, 1)
+        stats.record_download_progress(100, 100, 1, "draft.bin", 0, self.node, attempt)
+        self.assertEqual(self.rows(True), [])
+        self.assertEqual(len(self.rows()), 1)

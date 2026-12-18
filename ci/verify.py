@@ -160,6 +160,20 @@ def test(folder, minor, python, lint):
     run(python, "media_downloader.py", "--check-runtime", cwd=tree)
     run(python, "-m", "pytest", "-q", "tests", "--tb=short", "-rs", cwd=tree)
     if minor == "3.12":
+        run(
+            python,
+            ROOT / "ci/web_smoke.py",
+            "--script",
+            tree / "media_downloader.py",
+            cwd=tree,
+        )
+        if os.environ.get("TMD_TEST_UI") == "1":
+            subprocess.run(
+                ["node", "test.cjs"],
+                cwd=ROOT / "frontend",
+                check=True,
+                env={**os.environ, "PYTHON": str(python)},
+            )
         source_install(folder, python, tree)
     print(f"Application {APP} with {ENGINE} verified on CPython {minor}", flush=True)
 
@@ -178,7 +192,7 @@ def windows(folder, python, out, worker_sha):
         cwd=tree,
     )
     bundle = tree / "dist/tdl"
-    for name in ("config", "data"):
+    for name in ("config", "config.full", "data"):
         shutil.copyfile(
             tree / "examples" / (name + ".example.yaml"),
             bundle / (name + ".example.yaml"),
@@ -196,7 +210,9 @@ def windows(folder, python, out, worker_sha):
     worker = folder / "unpacked/tdl/_internal/tmd_grammers/_bin/tdl-rust.exe"
     if hashlib.sha256(worker.read_bytes()).hexdigest() != worker_sha:
         raise RuntimeError("Bundled worker differs from the verified installation")
-    run(folder / "unpacked/tdl/tdl.exe", "--check-runtime", cwd=folder)
+    exe = folder / "unpacked/tdl/tdl.exe"
+    run(exe, "--check-runtime", cwd=folder)
+    run(python, ROOT / "ci/web_smoke.py", "--exe", exe, cwd=folder)
     (out / "SHA256SUMS").write_text(
         hashlib.sha256(target.read_bytes()).hexdigest() + "  " + target.name + "\n",
         encoding="ascii",

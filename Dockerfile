@@ -11,9 +11,10 @@ RUN sed -i 's|http://deb.debian.org|https://deb.debian.org|g' /etc/apt/sources.l
     && install -d -m 0700 /state /keys sessions downloads temp log rclone \
     && ln -s /usr/bin/rclone /app/rclone/rclone
 
-COPY runtime-requirements.txt requirements-rust.txt ./
+COPY runtime-requirements.txt ./
 RUN python -m pip install --retries 5 --no-cache-dir -r runtime-requirements.txt
 
+COPY requirements-rust.txt ./
 # The CI job must supply the candidate. Never silently substitute a public build.
 ARG TMD_WHEEL_SOURCE=pypi
 RUN --mount=type=bind,target=/src,readonly \
@@ -25,7 +26,7 @@ RUN --mount=type=bind,target=/src,readonly \
 
 COPY module/ ./module/
 COPY utils/ ./utils/
-COPY examples/config.example.yaml examples/data.example.yaml ./examples/
+COPY examples/config.example.yaml examples/config.full.example.yaml examples/data.example.yaml ./examples/
 COPY media_downloader.py LICENSE ./
 COPY --chmod=0755 docker-entrypoint.sh /usr/local/bin/tmd-entrypoint
 ENTRYPOINT ["/usr/local/bin/tmd-entrypoint"]

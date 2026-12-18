@@ -90,6 +90,16 @@ class ListenerStore:
                 if self.allowed is not None and owner not in self.allowed:
                     continue
                 graph.setdefault(src, set()).add(dst)
+            if self.db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='web_listeners'"
+            ).fetchone():
+                for src, dst in self.db.execute(
+                    "SELECT source,target FROM web_listeners WHERE owner=?",
+                    (self.client.me.id,),
+                ):
+                    if (src, dst) == (key[2], key[3]):
+                        raise ValueError("listener_exists")
+                    graph.setdefault(src, set()).add(dst)
             if _closes_cycle(graph, key[2], key[3]):
                 raise ValueError("listener_cycle")
             existing = self.db.execute(

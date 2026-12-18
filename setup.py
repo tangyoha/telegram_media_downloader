@@ -42,22 +42,19 @@ setup(
     package_dir={"module.examples": "examples"},
     include_package_data=False,
     package_data={
-        "module": ["templates/*.html", "static/**/LICENSE"]
-        + [
-            f"static/**/*.{suffix}"
-            for suffix in (
-                "js",
-                "css",
-                "svg",
-                "png",
-                "gif",
-                "woff",
-                "woff2",
-                "ttf",
-                "eot",
-            )
+        "module": [
+            "static/app/*.html",
+            "static/app/*.css",
+            "static/app/*.js",
+            "static/app/notices.txt",
+            "static/app/art/*.svg",
+            "static/app/art/LICENSE",
         ],
-        "module.examples": ["config.example.yaml", "data.example.yaml"],
+        "module.examples": [
+            "config.example.yaml",
+            "config.full.example.yaml",
+            "data.example.yaml",
+        ],
     },
     cmdclass={"build_py": SourceModules},
     entry_points={

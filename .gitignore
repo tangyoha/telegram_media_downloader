@@ -81,3 +81,5 @@ wheelhouse/
 *.dpapi
 *.vault
 *.session-*
+frontend/node_modules/
+frontend/test-results/

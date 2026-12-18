@@ -8,6 +8,4 @@ Werkzeug==3.1.9
 flask==3.1.3
 ply==3.11
 ruamel.yaml==0.19.1
-flask-login==0.6.3
-pycryptodome==4.8.0
 requests==2.34.2

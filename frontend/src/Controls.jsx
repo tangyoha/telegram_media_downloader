@@ -1,0 +1,398 @@
+import React, { useId, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import {
+  Check,
+  ChevronDown,
+  X,
+  Search,
+  Eye,
+  EyeOff,
+  ArrowLeft,
+  CircleAlert,
+  Settings as Cog,
+  ShieldCheck,
+  Globe2,
+} from 'lucide-react';
+const logo = '/assets/art/telegram-logo.svg';
+
+export function Brand() {
+  return (
+    <div className="brand">
+      <img alt="" src={logo} />
+      <strong>
+        Telegram <span>Media Downloader</span>
+      </strong>
+    </div>
+  );
+}
+export function IconButton({ label, icon: Icon, className = '', size = 19, ...props }) {
+  return (
+    <button type="button" className={'icon-btn ' + className} aria-label={label} title={label} {...props}>
+      <Icon size={size} />
+    </button>
+  );
+}
+export function TextField({ label, hint, error, after, className = '', ...rest }) {
+  const id = useId();
+  return (
+    <div className={'field ' + className + (error ? ' invalid' : '')}>
+      <label htmlFor={id}>{label}</label>
+      <div className="field-in">
+        <input
+          id={id}
+          autoComplete="off"
+          spellCheck={false}
+          aria-invalid={!!error}
+          aria-describedby={error || hint ? id + '-message' : undefined}
+          {...rest}
+        />
+        {after}
+      </div>
+      {(error || hint) && <small id={id + '-message'}>{error || hint}</small>}
+    </div>
+  );
+}
+export function Secret({ label, hint, value = '', stored = false, ...props }) {
+  const [visible, set] = useState(false);
+  return (
+    <TextField
+      {...props}
+      label={label}
+      hint={hint}
+      type={visible ? 'text' : 'password'}
+      autoComplete="new-password"
+      value={value}
+      placeholder={stored ? '已设置，留空不变' : props.placeholder}
+      after={
+        <IconButton
+          label={(visible ? '隐藏' : '显示') + label}
+          icon={visible ? EyeOff : Eye}
+          onClick={() => set(!visible)}
+        />
+      }
+    />
+  );
+}
+export function Toggle({ label, description, value, onChange, disabled = false }) {
+  return (
+    <button
+      type="button"
+      className="switch-row"
+      role="switch"
+      aria-checked={value}
+      aria-label={label}
+      disabled={disabled}
+      onClick={() => onChange(!value)}
+    >
+      <span className="row-copy">
+        <strong>{label}</strong>
+        {description && <small>{description}</small>}
+      </span>
+      <span className="switch" aria-hidden="true">
+        <span />
+      </span>
+    </button>
+  );
+}
+export function Tick({ label, value, onChange, disabled = false }) {
+  return (
+    <button
+      className="tick"
+      type="button"
+      role="checkbox"
+      aria-checked={value}
+      disabled={disabled}
+      onClick={() => onChange(!value)}
+    >
+      <i aria-hidden="true">{value && <Check strokeWidth={3} size={14} />}</i>
+      {label}
+    </button>
+  );
+}
+export function ErrorLine({ children }) {
+  return children ? (
+    <p className="error-msg" role="alert">
+      <CircleAlert size={17} />
+      {children}
+    </p>
+  ) : null;
+}
+
+// A single listbox for phone prefixes, settings and job filters. Mount in the
+// nearest top-layer dialog so a long menu can extend beyond its scroll body.
+export function Combo({
+  label,
+  value,
+  options,
+  onChange,
+  searchable = false,
+  compact = false,
+  placeholder = '',
+  disabled = false,
+  icon: Icon,
+}) {
+  const optionsAll = options.map((v) => (typeof v === 'string' ? { value: v, label: v } : v));
+  const [open, show] = useState(false),
+    [idx, setIdx] = useState(0),
+    [query, setQuery] = useState('');
+  const anchor = useRef(null),
+    menu = useRef(null),
+    find = useRef(null),
+    id = useId();
+  const chosen = optionsAll.find((o) => o.value === value);
+  const list = optionsAll.filter((o) =>
+    (o.label + ' ' + o.value + ' ' + (o.hint || '') + ' ' + (o.search || ''))
+      .toLowerCase()
+      .includes(query.trim().toLowerCase()),
+  );
+  const [geometry, place] = useState({ visibility: 'hidden' });
+  function close(focus = true) {
+    show(false);
+    setQuery('');
+    if (focus) anchor.current?.focus({ preventScroll: true });
+  }
+  function start() {
+    setIdx(Math.max(0, optionsAll.indexOf(chosen)));
+    setQuery('');
+    show(true);
+  }
+  function pick(o) {
+    if (o) {
+      onChange(o.value);
+      close();
+    }
+  }
+  function keys(e) {
+    if (!open) {
+      if (['ArrowUp', 'ArrowDown', 'Enter', ' '].includes(e.key)) {
+        e.preventDefault();
+        start();
+      }
+      return;
+    }
+    const n = list.length;
+    if (e.key === 'Tab') {
+      close(false);
+      return;
+    }
+    if (e.key === 'Escape') {
+      e.stopPropagation();
+      e.preventDefault();
+      close();
+      return;
+    }
+    if (e.key === 'Enter' || (!searchable && e.key === ' ')) {
+      e.preventDefault();
+      pick(list[idx]);
+      return;
+    }
+    const actions = { ArrowDown: (idx + 1) % n, ArrowUp: (idx - 1 + n) % n, Home: 0, End: n - 1 };
+    if (n && Object.hasOwn(actions, e.key)) {
+      e.preventDefault();
+      setIdx(actions[e.key]);
+    }
+  }
+  useLayoutEffect(() => {
+    if (!open) return;
+    function fits() {
+      const r = anchor.current?.getBoundingClientRect();
+      if (!r) return;
+      const w = Math.min(window.innerWidth - 24, Math.max(r.width, compact ? 168 : 218)),
+        down = window.innerHeight - r.bottom - 16,
+        up = r.top - 16;
+      const above = down < Math.min(280, optionsAll.length * 44 + 18 + (searchable ? 52 : 0)) && up > down;
+      const maxHeight = Math.min(320, Math.max(106, above ? up : down));
+      place({
+        left: Math.min(Math.max(12, r.left), window.innerWidth - 12 - w),
+        width: w,
+        maxHeight,
+        ...(above ? { bottom: window.innerHeight - r.top + 6 } : { top: r.bottom + 6 }),
+      });
+    }
+    fits();
+    const outside = (e) => {
+      if (!menu.current?.contains(e.target) && !anchor.current?.contains(e.target)) close(false);
+    };
+    const scroll = (e) => {
+      if (!menu.current?.contains(e.target)) fits();
+    };
+    document.addEventListener('pointerdown', outside, true);
+    document.addEventListener('focusin', outside, true);
+    window.addEventListener('resize', fits);
+    window.addEventListener('scroll', scroll, true);
+    if (searchable) find.current?.focus({ preventScroll: true });
+    return () => {
+      document.removeEventListener('pointerdown', outside, true);
+      document.removeEventListener('focusin', outside, true);
+      window.removeEventListener('resize', fits);
+      window.removeEventListener('scroll', scroll, true);
+    };
+  }, [open]);
+  useLayoutEffect(() => {
+    if (open) menu.current?.querySelector('[data-current="true"]')?.scrollIntoView({ block: 'nearest' });
+  }, [open, idx, query, geometry]);
+  const active = open && list[idx] ? id + '-' + idx : undefined;
+  const inner = (o) => (
+    <>
+      {o.icon && <o.icon size={17} />}
+      <span>{o.label}</span>
+      {o.hint && <span className="choice-extra">{o.hint}</span>}
+    </>
+  );
+  return (
+    <div className={'combo ' + (compact ? 'mini' : 'field')}>
+      {!compact && (
+        <span className="field-label" id={id + '-label'}>
+          {label}
+        </span>
+      )}
+      <button
+        type="button"
+        aria-label={label}
+        ref={anchor}
+        disabled={disabled}
+        className="combo-open"
+        role="combobox"
+        aria-expanded={open}
+        aria-controls={open ? id : undefined}
+        aria-haspopup="listbox"
+        aria-activedescendant={!searchable ? active : undefined}
+        onKeyDown={keys}
+        onClick={() => (open ? close() : start())}
+      >
+        {Icon && <Icon size={17} />} {chosen ? inner(chosen) : <span>{placeholder}</span>}
+        <ChevronDown size={17} className="combo-arrow" />
+      </button>
+      {open &&
+        createPortal(
+          <div className="choices" role="region" aria-label={label + '选项'} ref={menu} style={geometry}>
+            {searchable && (
+              <div className="choice-search">
+                <Search size={17} />
+                <input
+                  ref={find}
+                  aria-label={'搜索' + label}
+                  type="text"
+                  placeholder="搜索名称或区号"
+                  role="combobox"
+                  aria-expanded="true"
+                  aria-autocomplete="list"
+                  aria-controls={id}
+                  aria-activedescendant={active}
+                  value={query}
+                  onChange={(e) => {
+                    setIdx(0);
+                    setQuery(e.target.value);
+                  }}
+                  onKeyDown={keys}
+                />
+              </div>
+            )}
+            <div id={id} role="listbox" aria-label={label} className="choice-list">
+              {list.map((o, i) => (
+                <div
+                  key={o.value}
+                  id={id + '-' + i}
+                  role="option"
+                  aria-selected={o.value === value}
+                  data-current={i === idx}
+                  className="choice"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => pick(o)}
+                >
+                  {inner(o)}
+                  <Check size={17} className="choice-check" />
+                </div>
+              ))}
+            </div>
+            {!list.length && <p className="no-results">没有匹配项</p>}
+          </div>,
+          anchor.current?.closest('dialog') || document.body,
+        )}
+    </div>
+  );
+}
+let modalCount = 0,
+  oldOverflow;
+export function Modal({ title, children, onClose, actions, kind = '', back = false }) {
+  const ref = useRef(),
+    label = useId();
+  useLayoutEffect(() => {
+    const el = ref.current,
+      was = document.activeElement;
+    if (!modalCount++) oldOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    el.showModal();
+    const initial = el.querySelector('[data-initial]') || el.querySelector('h2');
+    initial?.focus({ preventScroll: true });
+    return () => {
+      el.close();
+      if (!--modalCount) document.body.style.overflow = oldOverflow;
+      if (was?.isConnected) was.focus({ preventScroll: true });
+    };
+  }, []);
+  return createPortal(
+    <dialog
+      ref={ref}
+      aria-labelledby={label}
+      className={'modal ' + kind}
+      onCancel={(e) => {
+        e.preventDefault();
+        onClose();
+      }}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) {
+          const r = e.currentTarget.getBoundingClientRect();
+          if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom)
+            onClose();
+        }
+      }}
+    >
+      <div className="modal-wrap">
+        <div className="modal-title">
+          {back && <IconButton icon={ArrowLeft} label="返回" onClick={onClose} />}
+          <h2 tabIndex="-1" id={label}>
+            {title}
+          </h2>
+          {!back && <IconButton icon={X} label="关闭" onClick={onClose} />}
+        </div>
+        <div className="modal-content">{children}</div>
+        {actions && <div className="modal-foot">{actions}</div>}
+      </div>
+    </dialog>,
+    document.body,
+  );
+}
+export function Confirm({ title, children, close, confirm, label = '确认', danger = false, extra }) {
+  return (
+    <Modal
+      title={title}
+      kind="confirm"
+      onClose={close}
+      actions={
+        <>
+          <button type="button" className="btn plain" onClick={close}>
+            取消
+          </button>
+          {extra}
+          <button type="button" className={'btn ' + (danger ? 'danger' : 'primary')} onClick={confirm}>
+            {label}
+          </button>
+        </>
+      }
+    >
+      <div className="confirm-text">{children}</div>
+    </Modal>
+  );
+}
+export function NetworkIcon({ proxy, ...rest }) {
+  return proxy.scheme === 'direct' ? <Globe2 {...rest} /> : <ShieldCheck {...rest} />;
+}
+export function ConfigLink({ onClick, disabled }) {
+  return (
+    <button className="bare" disabled={disabled} onClick={onClick}>
+      <Cog size={19} />
+      设置
+    </button>
+  );
+}

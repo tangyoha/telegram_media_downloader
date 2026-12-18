@@ -1,0 +1,59 @@
+# Reference for tmd-grammers 0.7.0. Copy only the options you actually need.
+# Web is opt-in. Use a generated, private management password.
+enable_web: false
+web_host: 127.0.0.1
+web_port: 5000
+# web_login_secret: "REPLACE_WITH_A_RANDOM_PRIVATE_PASSWORD"
+# For a private HTTPS reverse proxy with a fixed upstream address only:
+# web_public_origin: https://downloads.example.net
+# web_trusted_proxies: ["10.10.0.5"]
+
+# Set the pair here or via the unlocked Web UI on first sign-in.
+# api_id: 123456
+# api_hash: "your_telegram_api_hash"
+# telegram_user_id: 123456789
+# bot_token: "token_from_BotFather"
+# allowed_user_ids: [123456789]
+telegram_forward_mode: copy
+# Omit proxy entirely to connect directly.
+# proxy:
+#   scheme: socks5    # socks5, socks4 or http
+#   hostname: 127.0.0.1
+#   port: 7897
+#   username: "optional"
+#   password: "optional except for authenticated SOCKS5, unsupported for SOCKS4"
+
+language: EN
+chat: []
+# chat:
+#   - chat_id: minios_news
+#     last_read_message_id: 354
+#     end_message_id: 354
+#     limit: 1
+#     download_filter: "id > 0"
+#     upload_telegram_chat_id: destination_channel
+save_path: ./downloads
+media_types: [audio, photo, video, document, voice, video_note]
+file_formats:
+  audio: [all]
+  video: [all]
+  document: [all]
+file_path_prefix: [chat_title, media_datetime]
+file_name_prefix: [message_id, file_name]
+file_name_prefix_split: " - "
+date_format: "%Y_%m"
+enable_download_txt: false
+drop_no_audio_video: false
+# Choose whether to delete the local file after a confirmed Telegram upload.
+after_upload_telegram_delete: false
+upload_drive:
+  enable_upload_file: false
+  upload_adapter: rclone
+  remote_dir: "drive:telegram"
+  before_upload_file_zip: false
+  after_upload_file_delete: false
+
+# Optional legacy limits. Omit these to use automatic scheduling.
+# telegram_schedule: single
+# max_download_task: 1
+# max_concurrent_transmissions: 4

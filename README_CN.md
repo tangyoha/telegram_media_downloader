@@ -37,7 +37,7 @@
 
 ## 3.0.0 发布候选
 
-批量模式从 `config.yaml` 读取聊天和消息范围，完成后退出。Bot 模式接收授权用户的私聊命令和链接。两种入口通过本机 IPC v2 共用一个 Rust 用户会话。Python 管理过滤、命名、进度、网盘和 Web 界面，Pyrogram 仅处理 Bot。[Rust 引擎](https://github.com/tangyoha/tmd-grammers/blob/dev/README_CN.md)固定为 `tmd-grammers==0.6.1`。
+通过 Web 创建下载、转发和监听任务，也可以在 `config.yaml` 中设置批量下载范围，或向 Bot 发送命令和链接。三种入口使用同一份 Rust 用户授权。Python 负责配置、过滤、命名、进度和网盘。Pyrogram 仅处理 Bot。此候选版需要 [Rust 引擎](https://github.com/tangyoha/tmd-grammers/blob/dev/README_CN.md) `tmd-grammers==0.7.0`。
 
 ## 安装
 
@@ -57,12 +57,28 @@ python media_downloader.py --check-runtime
 
 首次使用把[配置模板](examples/config.example.yaml)和[进度模板](examples/data.example.yaml)复制到工作目录，分别命名为 `config.yaml` 和 `data.yaml`。Windows 包在 `tdl` 目录提供模板。升级前先备份原文件，避免覆盖旧进度。
 
-以下例子选择 [MiniOS News 第 354 条消息](https://t.me/minios_news/354)。范围包含两个端点，`end_message_id: 0` 表示不限制终点。把 7897 改为实际监听的本机 SOCKS5 或混合端口。代理只支持回环地址，不含账号密码，不依赖系统代理。
+### 网页登录
+
+Web 默认关闭。要从浏览器配置新实例，可以从下面的 `config.yaml` 开始。先把示例密码换成独立的随机管理密码，至少 12 个字符。`chat: []` 表示启动时不自动读取频道历史。
 
 ```yaml
-telegram_backend: rust_ipc
-telegram_schedule: priority
-enable_web: false
+chat: []
+enable_web: true
+web_login_secret: "REPLACE_WITH_A_RANDOM_PRIVATE_PASSWORD"
+```
+
+1. 在模板所在目录运行 `python media_downloader.py` 或 `.\tdl.exe`。容器见下方 Docker 说明。浏览器打开 [本机管理页](http://127.0.0.1:5000/)，输入管理密码。
+2. 首次使用时在设置中填写 [Telegram API ID 和 API Hash](https://my.telegram.org/apps)。可从登录页直接配置代理。选择扫码后，在手机 Telegram 的「设置 → 设备 → 连接桌面设备」中扫描。也可输入带国家代码的手机号，按提示在 Telegram 或其他指定渠道查收验证码。两种方式都支持两步验证密码。
+3. 登录后在任务页创建下载、转发或监听。锁定网页仅结束这次管理会话。保存的 Telegram 授权会在重启后复用，每个配置目录只运行一个实例。Windows 请使用原 Windows 账户。Unix 请备份私有授权目录和匹配的密钥。
+4. 设置页仅保存显式修改，缺省值留在内存。空白密钥框保留原值。遇到文件已更新提示，重新载入后再编辑。保存后若提示重启，请重启下载器。已有配置可对照[完整模板](examples/config.full.example.yaml)。
+
+仅允许本机通过 HTTP 访问。远程登录可在自己电脑执行 `ssh -N -L 5000:127.0.0.1:5000 user@server` 再打开本机管理页。使用反向代理时配置固定的 `web_public_origin`，如 `https://downloads.example.org`，以及 `web_trusted_proxies`，如 `["127.0.0.1/32"]`。只信任实际的代理地址。代理须覆盖 `Host` 为该域名及对应的非默认端口，并覆盖 `X-Forwarded-Proto` 为 `https`。不要将 HTTP 端口暴露到公网。
+
+### 批量下载与终端登录
+
+下面的范围只含 [MiniOS News 第 354 条消息](https://t.me/minios_news/354)。两个端点都包含在内，`end_message_id: 0` 表示不限终点。省略 `proxy` 表示直连。
+
+```yaml
 proxy:
   scheme: socks5
   hostname: 127.0.0.1
@@ -76,12 +92,12 @@ file_formats:
   document: [all]
 ```
 
-在终端运行 `python media_downloader.py`。首次按提示输入 [API ID 和 Hash](https://my.telegram.org/apps)、手机号、验证码及必要的两步验证密码。可设置正整数 `telegram_user_id` 绑定账号。之后使用同一系统用户和配置目录。每个授权只启动一个实例。
+关闭 Web 时在终端执行 `python media_downloader.py`，按需输入 [API 凭证](https://my.telegram.org/apps)、手机号、验证码和两步验证密码。可用 `telegram_user_id` 限定账号。已有绑定、授权损坏或被其他实例占用时，请先检查原授权、密钥和进程。
 
 - `chat_id` 可为公开用户名、带符号的数字 ID 或收藏夹 `me`。`limit` 限制每次读取的历史数量，`download_filter` 支持[过滤表达式](https://github.com/tangyoha/telegram_media_downloader/wiki/How-to-use-Filter)。下载器会更新起点和 `data.yaml`，不要手动清空重试列表。
 - 要启用 Bot，填写 `bot_token`、`api_id` 和 `api_hash`。只使用 Bot 时设 `chat: []`。默认只允许所有者。Bot 使用独立授权，Python 3.15 上使用纯 Python 加密。
-- Web 默认关闭。启用时配置 `enable_web: true` 和 `web_login_secret`，在 `http://127.0.0.1:5000` 以 `root` 登录。建议只允许本地访问。
-- 升级时去掉 `download_engine`。旧 Pyrogram 用户后端和 `legacy` 调度已退役。`priority` 是默认调度，`single` 一次下载一个文件。先停机备份，移开旧用户会话 `media_downloader.session` 及其 SQLite 辅助文件，保留 Bot 会话、原账本、下载进度和文件。
+- `proxy` 沿用主干的 `scheme`、`hostname`、`port` 和可选的 `username`、`password`。支持 SOCKS4、SOCKS5 和 HTTP CONNECT。SOCKS4 只能发送用户 ID。用户登录、下载、重连与 Bot 共用设置。省略或设为 `null` 即直连。旧 `py_proxy` 仍可读取，两套配置冲突时需先消除冲突。
+- 老配置中可识别的 `download_engine` 和 `telegram_backend` 保留原值，运行时使用 Rust。`telegram_schedule: legacy` 已退役，请改为 `priority` 或 `single`。先停机备份，移开旧用户会话 `media_downloader.session` 及其 SQLite 辅助文件，保留 Bot 会话、原账本、下载进度和文件。
 
 ### 升级与恢复
 
@@ -92,23 +108,22 @@ file_formats:
 
 ## Docker
 
-Linux 使用 Compose v2，提前准备两个 YAML 文件和匹配 CPU 的 manylinux wheel。以下第三条仅在尚无授权时交互执行。按实际代理端口调整。
+Linux 使用 Compose v2。准备两个 YAML 文件和匹配 CPU 的 manylinux wheel。按上文开启 Web 后直接启动容器。
 
 ```console
 docker compose build --build-arg TMD_WHEEL_SOURCE=candidate
 docker compose run --rm --no-deps telegram_media_downloader python media_downloader.py --check-runtime
-docker compose run --rm --no-deps telegram_media_downloader python -m tmd_grammers.login --config config.yaml --proxy-port 7897
 docker compose up -d --no-build --pull never
 ```
 
-Compose 使用主机网络，代理需在同一网络命名空间内可达。Docker Desktop 要先支持主机网络，或使用共享网络命名空间的本地代理。`/state`、`/keys`、`/app/sessions` 为独立持久卷。宿主机下载、日志、临时文件、配置和进度分别挂载。升级时保留这些卷，同时备份授权和密钥。正式发行后默认构建会从 PyPI 安装固定版本。
+如需终端首次登录，关闭 Web，在 `up` 之前交互执行 `docker compose run --rm --no-deps telegram_media_downloader python -m tmd_grammers.login --config config.yaml`。Compose 使用主机网络，代理须在该网络命名空间内可达。Docker Desktop 需要启用主机网络。`/state`、`/keys`、`/app/sessions` 为持久卷。升级时保留这些卷，备份授权、密钥、配置与进度。引擎正式发行后，默认构建将从 PyPI 安装固定版本。
 
 Linux 保存文件时优先使用禁止覆盖的原子改名。若挂载点不支持该操作，下载及摘要文件可使用同目录硬链接。若两种操作都不支持，先停机、备份并迁移原有文件与断点，后续每条 Compose 命令都使用 `docker compose -f docker-compose.yaml -f docker-compose.media.yaml`。这个可选配置改用独立命名卷，宿主机原下载目录不会自动迁移。若硬链接提交途中断电，发现多个链接时应停机核对文件身份与摘要，避免直接覆盖或续写。
 
 ## 其他配置项
 
 - **media_types** - 要下载的媒体类型，您可以更新要下载的媒体类型，它可以是一种或任何可用类型。
-- **file_formats** - 已启用的 `audio`、`document`、`video` 各需配置非空格式列表。需要该类所有格式时显式设置 `[all]`。
+- **file_formats** - 省略时按运行时默认值匹配。显式设置的启用类型需要非空列表。`[all]` 表示全部格式。
 - **save_path** - 你想存储下载文件的根目录
 - **file_path_prefix** - 存储文件子文件夹，列表的顺序不定，可以随机组合
   - `chat_title`      - 聊天频道或者群组标题, 如果找不到标题则为配置文件中的`chat_id`
@@ -126,7 +141,7 @@ Linux 保存文件时优先使用禁止覆盖的原子改名。若挂载点不�
   - `file_name` - 文件名称（可能为空）
   - `caption` - 消息的标题（可能为空）
 - **file_name_prefix_split** - 自定义文件名称分割符号，默认为` - `
-- **max_download_task** - 最大任务下载任务个数，默认为5个。
+- **并发** 由引擎自动调度。旧的 `max_download_task` 和 `max_concurrent_transmissions` 仅作为正整数上限生效。默认 `priority` 最多准入 4 个文件，`single` 只准入 1 个，连接数硬上限为 8。实际并发随任务和网络变化。
 - **hide_file_name** - 是否隐藏web界面文件名称，默认`false`
 - **web_host** - web界面地址
 - **web_port** - web界面端口
@@ -141,7 +156,7 @@ Linux 保存文件时优先使用禁止覆盖的原子改名。若挂载点不�
 <details>
 <summary>界面示例</summary>
 
-![Web](./screenshot/web_ui.gif)
+前端源码在 [frontend](frontend)。修改后进入该目录执行 `npm ci --ignore-scripts` 和 `npm run build`。设置 `Q_BROWSER` 为 Chrome 路径、`PYTHON` 为已安装依赖的解释器后，`npm test` 使用隔离数据检查浏览器交互。
 
 ![Bot](./screenshot/bot.gif)
 

@@ -21,11 +21,8 @@ from module.user_message import Chat, UserMessage, SUPPORTED
 
 
 def engine_proxy(proxy):
-    """The engine uses SOCKS5 on a local SOCKS5 or mixed HTTP/SOCKS port."""
-    proxy = local_proxy(proxy)
-    if not proxy:
-        return "saved"
-    return f"socks5://127.0.0.1:{int(proxy['port'])}"
+    """None is explicit direct transport. A mapping goes through private IPC."""
+    return local_proxy(proxy) or None
 
 
 class StartupError(RuntimeError):
@@ -94,10 +91,6 @@ class RustUserClient:
                 )
         Journal, UserClient, UserError, _ = _sdk()
         proxy = engine_proxy(app.proxy)
-        if app.bot_token and proxy == "saved":
-            raise StartupError(
-                "Configure the local proxy in config.yaml for both Bot and Rust."
-            )
         self.journal = Journal(Path(app.session_file_path) / "user-v2.db")
         try:
             pinned = self.journal.account
@@ -127,10 +120,10 @@ class RustUserClient:
                     raise StartupError(
                         "Saved Rust authorization is missing. Restore the original profile or explicitly log in to the same account."
                     ) from None
-                if not sys.stdin or not sys.stdin.isatty() or proxy == "saved":
+                if not app.enable_web and (not sys.stdin or not sys.stdin.isatty()):
                     raise StartupError(
                         "Rust first login required. Run python -m tmd_grammers.login "
-                        "--config config.yaml --proxy-port PORT in a terminal."
+                        "--config config.yaml in a terminal or enable the secure Web UI."
                     ) from None
                 raise LoginRequired("Rust first login required") from None
             me = Chat.decode(info)
@@ -154,10 +147,8 @@ class RustUserClient:
         """Called by the console entrypoint with the event loop and worker stopped."""
         login = _sdk()[-1]
         proxy = engine_proxy(self.app.proxy)
-        if self.engine or self.journal or proxy == "saved":
-            raise StartupError(
-                "First login requires a stopped client and an explicit local proxy"
-            )
+        if self.engine or self.journal:
+            raise StartupError("First login requires a stopped client")
         config = (
             Path(self.app.config_file)
             if self.app.api_id and self.app.api_hash
@@ -165,8 +156,8 @@ class RustUserClient:
         )
         try:
             login(
-                int(proxy.rsplit(":", 1)[1]),
-                config,
+                config=config,
+                proxy=proxy,
                 expected_user_id=self.app.telegram_user_id,
             )
         except Exception as err:
@@ -296,6 +287,9 @@ class RustUserClient:
             raise ValueError("invalid_user_download")
         import asyncio
         from tmd_grammers import DownloadCancelled
+        from module.web_transfers import current_gate
+
+        gate = current_gate()
 
         started = time.time()
         attempt = begin_download(node, message.id, ui_name, size, media_id)
@@ -312,7 +306,11 @@ class RustUserClient:
                 path,
                 progress=progress,
                 cancelled=lambda: node.is_stop_transmission or not self.app.is_running,
-                paused=lambda: get_download_state() == DownloadState.StopDownload,
+                paused=lambda: (
+                    node.is_paused
+                    or (gate is not None and not gate.is_set())
+                    or get_download_state() == DownloadState.StopDownload
+                ),
             )
         except (asyncio.CancelledError, DownloadCancelled):
             attempt.finish("cancelled")

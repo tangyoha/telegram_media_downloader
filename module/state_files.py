@@ -9,11 +9,22 @@ from pathlib import Path
 
 def atomic_yaml(codec, data, destination):
     path = Path(destination).resolve()
+    # Keep existing BOM and CRLF conventions. Parse comments with normalized
+    # newlines and apply platform translation once when serializing.
+    encoding, newline = "utf-8", None
+    if path.is_file():
+        with path.open("rb") as source:
+            head = source.read(8192)
+        if head.startswith(b"\xef\xbb\xbf"):
+            encoding = "utf-8-sig"
+        if b"\n" in head:
+            newline = "\r\n" if b"\r\n" in head else "\n"
     with tempfile.NamedTemporaryFile(
         mode="w",
         dir=path.parent,
         prefix=f".{path.name}.",
-        encoding="utf-8",
+        encoding=encoding,
+        newline=newline,
         delete=False,
     ) as out:
         try:

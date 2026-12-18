@@ -107,6 +107,8 @@ def begin_download(node, message_id, file_name, total_size, media_id):
         attempt = DownloadProgress(
             node.chat_id, message_id, node.task_id, file_name, total_size, media_id
         )
+        if node.web_job:
+            node.web_job.track(message_id, attempt)
         _download_result.setdefault(node.chat_id, {})[message_id] = attempt
         return attempt
 
@@ -115,6 +117,8 @@ def begin_download(node, message_id, file_name, total_size, media_id):
 def bot_progress(node, message_id):
     """Keep Pyrogram's callback signature and bind progress to its own task."""
     attempt = DownloadProgress(node.chat_id, message_id, node.task_id)
+    if node.web_job:
+        node.web_job.track(message_id, attempt)
     token = _bot_attempt.set(attempt)
     try:
         yield attempt
@@ -190,6 +194,9 @@ async def update_download_status(
     client: Client,
 ):
     """Pause only Bot transfers. Rust handles pause in the SDK."""
+    from module.web_transfers import wait_for_transfer
+
+    await wait_for_transfer(node)
     if node.is_stop_transmission:
         client.stop_transmission()
 
@@ -197,6 +204,7 @@ async def update_download_status(
         if node.is_stop_transmission:
             client.stop_transmission()
         await asyncio.sleep(1)
+        await wait_for_transfer(node)
 
     record_download_progress(
         down_byte,
@@ -240,7 +248,13 @@ def record_download_progress(
                     node.chat_id, message_id, node.task_id, file_name, total_size
                 )
         else:
-            if current and current.generation > attempt.generation:
+            if (
+                current
+                and current.generation > attempt.generation
+                and not (
+                    node.web_job and node.web_job.progress.get(message_id) is attempt
+                )
+            ):
                 return
             current = attempt
         if (
@@ -252,7 +266,11 @@ def record_download_progress(
             current.total_size, current.file_name = total_size, file_name
         if current.total_size != total_size:
             return
-        messages[message_id] = current
+        if (
+            message_id not in messages
+            or messages[message_id].generation <= current.generation
+        ):
+            messages[message_id] = current
         current.status = "downloading"
         current.down_byte = down_byte
         current.sample(down_byte, monotonic())

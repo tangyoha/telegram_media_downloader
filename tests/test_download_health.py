@@ -26,7 +26,7 @@ class HealthTests(unittest.IsolatedAsyncioTestCase):
             worker_start=20,
             schedule="priority",
             engine="desktop-download",
-            engine_version="0.6.1",
+            engine_version="0.7.0",
             network_part_size=131072,
             owner_only=True,
             active_downloads=2,
@@ -67,12 +67,16 @@ class HealthTests(unittest.IsolatedAsyncioTestCase):
 
     def test_desktop_heartbeat_includes_only_known_engine_and_counters(self):
         result = self.check(
-            engine="desktop-download", engine_version="0.6.1",
-            network_part_size=131072, session_replays=4, connect_timeouts=1,
-            unknown_key="private", media_keys_bound=True,
+            engine="desktop-download",
+            engine_version="0.7.0",
+            network_part_size=131072,
+            session_replays=4,
+            connect_timeouts=1,
+            unknown_key="private",
+            media_keys_bound=True,
         )
         self.assertEqual(result["engine"], "desktop-download")
-        self.assertEqual(result["engine_version"], "0.6.1")
+        self.assertEqual(result["engine_version"], "0.7.0")
         self.assertEqual(result["network_part_size"], 131072)
         self.assertEqual(result["session_replays"], 4)
         self.assertNotIn("unknown_key", result)
@@ -148,7 +152,7 @@ class HealthTests(unittest.IsolatedAsyncioTestCase):
                     worker_start=20,
                     schedule="priority",
                     engine="desktop-download",
-                    engine_version="0.6.1",
+                    engine_version="0.7.0",
                     network_part_size=131072,
                     active_downloads=2,
                     part_retries=0,

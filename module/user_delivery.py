@@ -100,7 +100,7 @@ def render_text(message, app, target, premium, *, limits=None):
     return text, [e for e in entities if e["length"] > 0]
 
 
-async def batches(rows):
+async def batches(rows, *, on_album_tail=None):
     """Preserve consecutive album members across page boundaries, including gaps."""
     items = []
     async for row in rows:
@@ -116,6 +116,8 @@ async def batches(rows):
             yield items
             items = []
     if items:
+        if on_album_tail:
+            on_album_tail(items)
         yield items
 
 
@@ -142,13 +144,13 @@ async def album_context(client, node, rows, *, local_download=False):
         for m in rows
     ):
         raise ValueError("source_changed")
-    if node.listener_cursor is not None:
+    if node.listener_cursor is not None and node.web_origin != "web":
+        # The Web poller uses a monotonic hold on the stream tail instead.
         # A live album can be observed before the sender finishes publishing
         # it. Re-read on the next poll without consuming even its first row.
-        if (
-            max(known) > rows[-1].id
-            or time.time() - max(m.date.timestamp() for m in album) < 10
-        ):
+        # Historical albums may be split by ordinary messages. Only send
+        # rows actually read in this batch, preserving the intervening cursor.
+        if time.time() - max(m.date.timestamp() for m in album) < 10:
             raise ValueError("album_pending")
     key = caption_key(source, rows[0])
     if any(caption_key(source, m) != key for m in rows):
@@ -244,6 +246,10 @@ def member(client, app, message, target, mode):
     )
 
 
+class DeliveryNotStarted(ValueError):
+    """The caller stopped before the first delivery request was submitted."""
+
+
 async def send_selected(client, app, node, rows, mode):
     """A failed or ambiguous send propagates to its producer without a retry."""
     if not isinstance(client, RustUserClient) or node.upload_user is not client:
@@ -270,15 +276,19 @@ async def send_selected(client, app, node, rows, mode):
     def stopped():
         return node.is_stop_transmission or not app.is_running
 
-    for _, batch in groupby(rows, _family):
+    for index, (_, batch) in enumerate(groupby(rows, _family)):
         group = list(batch)
         try:
             requests = [member(client, app, row, target, mode) for row in group]
         except ValueError:
             node.stat_forward(ForwardStatus.FailedForward, len(group))
             raise
+        await node.wait_resume()
         await app.forward_limit_call.wait(node)
+        await node.wait_resume()
         if stopped():
+            if index == 0:
+                raise DeliveryNotStarted("cancelled")
             raise ValueError("cancelled")
         start = time.time()
         names = {r.id: Path(r.receipt.path).name for r in group if r.receipt}
@@ -299,6 +309,8 @@ async def send_selected(client, app, node, rows, mode):
             )
 
         try:
+            if node.before_delivery:
+                node.before_delivery(node)
             receipt = await client.engine.deliver(
                 client.journal,
                 source,
@@ -384,6 +396,7 @@ async def run_upload_history(client, app, node, rule, download, save_text):
 
     for stream in (retry_rows(), scan()):
         async for rows in batches(stream):
+            await node.wait_resume()
             if node.is_stop_transmission or not app.is_running:
                 return
             chosen = await select_batch(client, app, node, rows)

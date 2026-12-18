@@ -58,6 +58,15 @@ jobs:
           GIT_CONFIG_KEY_3: protocol.https.allow
           GIT_CONFIG_VALUE_3: always
         run: python -I ci/engine_wheel.py
+      - name: Verify the offline React bundle and enable browser tests
+        if: matrix.docker == 'amd64'
+        working-directory: frontend
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run build
+          git diff --exit-code -- ../module/static/app
+          echo "Q_BROWSER=$(command -v google-chrome)" >> "$GITHUB_ENV"
+          echo "TMD_TEST_UI=1" >> "$GITHUB_ENV"
       - name: Verify CPython 3.11 to 3.15 and the matching worker
         run: |
           args=()

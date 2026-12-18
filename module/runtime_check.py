@@ -10,7 +10,8 @@ import tempfile
 from module.app import Application
 from module.engine_contract import ENGINE_VERSION, matches_engine
 from module.user_client import _sdk
-from module.web import get_flask_app
+from module.web import create_web_app
+from module.web_login import Controller
 
 
 def check(volumes=False):
@@ -30,11 +31,28 @@ def check(volumes=False):
     app.load_config()
     if app.telegram_backend != "rust_ipc" or app.enable_web or app.bot_token:
         raise RuntimeError("invalid bundled template")
-    web = get_flask_app()
-    for page in ("index.html", "login.html"):
-        web.jinja_env.get_template(page)
-    if not (Path(web.static_folder) / "layui/layui.js").is_file():
-        raise RuntimeError("missing web assets")
+    # Validate the actual packaged UI, including URL mapping and the admin gate.
+    app.enable_web = True
+    app.web_login_secret = secrets.token_urlsafe(32)
+    app.web_port = 80
+    web = create_web_app(Controller(app))
+    with web.test_client() as browser:
+        for url in (
+            "/",
+            "/assets/app.js",
+            "/assets/app.css",
+            "/assets/art/telegram-logo.svg",
+            "/assets/art/monkey.svg",
+            "/assets/art/cover.svg",
+            "/assets/art/peek.svg",
+            "/assets/art/LICENSE",
+            "/assets/notices.txt",
+        ):
+            with browser.get(url) as page:
+                if page.status_code != 200 or not page.get_data():
+                    raise RuntimeError("missing management asset: " + url)
+        if browser.get("/api/state").status_code != 401:
+            raise RuntimeError("management endpoint is not locked")
 
     with tempfile.TemporaryDirectory(prefix="tmd-check-") as scratch:
         base = Path(scratch).resolve()

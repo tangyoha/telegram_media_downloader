@@ -131,12 +131,14 @@ class Engine:
         self.options = options
         self.start = AsyncMock(return_value=peer(OWNER))
         schedule = options.get("schedule", "priority")
-        self.status = AsyncMock(return_value=dict(
-            engine="desktop-download",
-            engine_version="0.6.1",
-            network_part_size=128 * 1024,
-            schedule=schedule,
-        ))
+        self.status = AsyncMock(
+            return_value=dict(
+                engine="desktop-download",
+                engine_version="0.7.0",
+                network_part_size=128 * 1024,
+                schedule=schedule,
+            )
+        )
         self.close = AsyncMock()
         self.download = AsyncMock(side_effect=self.save)
         self.deliver = AsyncMock(
@@ -271,9 +273,7 @@ class UserTests(IpcFixture):
         self.assertFalse(hasattr(md,"HookClient"))
         for cfg in (
             settings(telegram_schedule="legacy"),
-            settings(telegram_backend="pyrogram"),
             settings(telegram_backend="unknown"),
-            settings(download_engine="python"),
             settings(telegram_user_id=True),
             settings(api_id=True),
             settings(api_id=2**31),
@@ -281,7 +281,6 @@ class UserTests(IpcFixture):
             settings(max_concurrent_transmissions=0),
             settings(telegram_schedule="parallel"),
             settings(telegram_schedule=None),
-            settings(telegram_schedule="single", telegram_backend="pyrogram"),
             settings(start_timeout=-1),
             settings(forward_limit=-1),
             settings(bot_token="bot"),
@@ -291,8 +290,14 @@ class UserTests(IpcFixture):
                 self.app.assign_config(cfg)
         old=settings(api_id=12,api_hash="fixture",download_engine="rust")
         del old["telegram_backend"]
-        with self.assertRaisesRegex(ValueError,"download_engine"):
-            self.app.assign_config(old)
+        for item in (
+            old,
+            settings(telegram_backend="pyrogram"),
+            settings(download_engine="python"),
+            settings(telegram_schedule="single", telegram_backend="pyrogram"),
+        ):
+            self.app.assign_config(item)
+            self.assertEqual(self.app.telegram_backend, "rust_ipc")
         del old["download_engine"]
         self.app.assign_config(old)
         self.assertIsInstance(md.create_user_client(), RustUserClient)
@@ -329,7 +334,9 @@ class UserTests(IpcFixture):
             self.client.first_login()
             await self.connected()
             await self.client.start()
-            self.login.assert_called_once_with(7897, None, expected_user_id=None)
+            self.login.assert_called_once_with(
+                config=None, proxy=settings()["proxy"], expected_user_id=None
+            )
             self.assertEqual(count, 2)
             await self.client.stop()
             await self.connected()
@@ -338,7 +345,7 @@ class UserTests(IpcFixture):
         self.assertEqual(self.engine.options["connections"], 8)
         self.assertEqual(self.engine.options["binding"], Engine.binding)
         self.assertEqual(self.login.call_count, 1)
-        self.assertEqual(self.engine.options["proxy"], "socks5://127.0.0.1:7897")
+        self.assertEqual(self.engine.options["proxy"], settings()["proxy"])
 
     async def test_pinned_user_does_not_relogin_or_change_accounts(self):
         await self.connected()
@@ -924,6 +931,38 @@ class UserTests(IpcFixture):
         e.deliver.assert_not_awaited()
         self.assertTrue(md.queue.empty())
 
+    async def test_listener_interleaved_album_waits_then_only_delivers_in_scope(self):
+        from module.user_delivery import DeliveryNotStarted
+
+        e = await self.connected()
+        e.content = [
+            row(7, "photo", group_id="101", text=""),
+            row(9, "video", group_id="101", text=""),
+        ]
+        node = TaskNode(SRC, upload_telegram_chat_id=DST)
+        node.upload_user = self.client
+        node.listener_cursor = 6
+        first = [UserMessage(e.content[0])]
+        with patch("module.user_delivery.time.time", return_value=1670000005):
+            with self.assertRaisesRegex(ValueError, "album_pending"):
+                await forward_batch(self.client, self.app, node, first)
+        e.deliver.assert_not_awaited()
+        self.app.is_running = False
+        with self.assertRaises(DeliveryNotStarted):
+            await forward_batch(self.client, self.app, node, first)
+        e.deliver.assert_not_awaited()
+        self.app.is_running = True
+        for part in [
+            first,
+            [UserMessage(row(8, kind=None))],
+            [UserMessage(e.content[1])],
+        ]:
+            await forward_batch(self.client, self.app, node, part)
+        self.assertEqual(
+            [[r["message_id"] for r in c.args[3]] for c in e.deliver.await_args_list],
+            [[7], [8], [9]],
+        )
+
     async def test_selection_uses_album_caption_outside_range_without_extra_sends(self):
         e = await self.connected()
         e.content = [
@@ -1211,11 +1250,16 @@ class EntrypointTests(unittest.TestCase):
                 patch.object(app, "update_config") as save,
                 patch.object(md, "logger") as log,
             ):
+                from module.web_login import Controller
+
+                web.return_value.controller = Controller(app)
                 self.assertFalse(md.main())
                 client.start.assert_awaited_once()
                 client.stop.assert_awaited_once()
                 client.first_login.assert_not_called()
-                for method in (bot, web, chats, save):
+                web.assert_called_once_with(app)
+                web.return_value.close.assert_called_once()
+                for method in (bot, chats, save):
                     method.assert_not_called()
                 self.assertNotIn("private", str(log.error.call_args))
 
@@ -1250,7 +1294,9 @@ class EntrypointTests(unittest.TestCase):
                 "module.user_client._sdk", return_value=(Log, factory, Error, login)
             ):
                 self.assertTrue(md.main())
-            login.assert_called_once_with(7897, None, expected_user_id=None)
+            login.assert_called_once_with(
+                config=None, proxy=settings()["proxy"], expected_user_id=None
+            )
             new.start.assert_awaited_once()
             new.close.assert_awaited()
             self.assertEqual(factory.call_count, 2)

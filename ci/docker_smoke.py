@@ -74,9 +74,9 @@ asyncio.run(smoke())
 """
 
 
-def docker(*args, ok=True):
+def docker(*args, ok=True, timeout=240):
     p = subprocess.run(
-        ["docker", *args], text=True, capture_output=True, timeout=240, cwd=ROOT
+        ["docker", *args], text=True, capture_output=True, timeout=timeout, cwd=ROOT
     )
     if (p.returncode == 0) != ok:
         # This process runs only offline diagnostic commands on test volumes.
@@ -100,6 +100,12 @@ def compose_check(image, platform):
             shutil.copyfile(
                 ROOT / "examples" / (name + ".example.yaml"), root / (name + ".yaml")
             )
+        # The starter template intentionally has no subscriptions.
+        cfg = root / "config.yaml"
+        cfg.write_text(
+            cfg.read_text("utf8").replace("chat: []", "chat: [{chat_id: -1001234567}]"),
+            "utf8",
+        )
         for name in ("downloads", "log", "temp"):
             (root / name).mkdir()
         # The container runs with umask 077. Own both bind-mounted output
@@ -229,7 +235,7 @@ def check(image, arch, wheels=None):
     mounts = []
     owned = []
 
-    def launch(*args, ok=True):
+    def launch(*args, ok=True, timeout=240):
         return docker(
             "run",
             "--rm",
@@ -243,6 +249,7 @@ def check(image, arch, wheels=None):
             image,
             *args,
             ok=ok,
+            timeout=timeout,
         )
 
     def probe(expect):
@@ -263,6 +270,17 @@ def check(image, arch, wheels=None):
     if wheels is not None:
         check_candidate(wheels, arch, digest)
     print(platform, "worker SHA-256", digest, flush=True)
+    print(
+        launch(
+            "python",
+            "-c",
+            (ROOT / "ci/web_smoke.py").read_text(encoding="utf-8"),
+            "--script",
+            "/app/media_downloader.py",
+            timeout=420,
+        ),
+        flush=True,
+    )
     launch("python", "-c", RCLONE)
     print(
         platform,

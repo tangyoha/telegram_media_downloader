@@ -37,7 +37,7 @@
 
 ## 3.0.0 release candidate
 
-Run a batch from `config.yaml` or send private commands and links to an optional Bot. Both entry points share one Rust user session over local IPC v2. Python manages filters, naming, progress, cloud uploads and the Web UI. Pyrogram handles the Bot. The [Rust engine](https://github.com/tangyoha/tmd-grammers) is pinned to `tmd-grammers==0.6.1`.
+Start downloads, forward messages or listen for new ones in the Web UI. You can also run channel rules from `config.yaml` or send commands and links to the Bot. All three share one Rust user session. Python handles rules, naming, progress and cloud uploads. Pyrogram handles only the Bot. This candidate requires [tmd-grammers](https://github.com/tangyoha/tmd-grammers) `0.7.0`.
 
 ## Installation
 
@@ -57,12 +57,28 @@ The offline check exercises templates, Web assets, worker, IPC handshake and enc
 
 For a new installation copy the [configuration](examples/config.example.yaml) and [progress](examples/data.example.yaml) templates to `config.yaml` and `data.yaml` in the working directory. The Windows bundle places these in `tdl`. Back up existing settings and progress before upgrading.
 
-This example selects [MiniOS News message 354](https://t.me/minios_news/354). Both endpoints are inclusive. Set `end_message_id: 0` for an open-ended range. Replace 7897 with a reachable local SOCKS5 or mixed port. Use loopback without credentials. The worker does not use system proxy settings.
+### Browser sign-in
+
+Web access is off by default. For a new instance, start with this `config.yaml` and replace the placeholder with a separate random management password of at least 12 characters. An empty `chat` list prevents automatic history downloads.
 
 ```yaml
-telegram_backend: rust_ipc
-telegram_schedule: priority
-enable_web: false
+chat: []
+enable_web: true
+web_login_secret: "REPLACE_WITH_A_RANDOM_PRIVATE_PASSWORD"
+```
+
+1. Run `python media_downloader.py` or `.\tdl.exe` from this directory. For containers see Docker below. Open the [local Web UI](http://127.0.0.1:5000/) and unlock it with your management password.
+2. Enter your [Telegram API ID and API Hash](https://my.telegram.org/apps) in Settings. You can configure the proxy from the sign-in page. Scan the QR code using Telegram on your phone under Settings → Devices → Link Desktop Device. Alternatively, enter your phone number with its country code and check the delivery channel shown for your code. Both paths support Telegram's two-step password.
+3. Create downloads, forwarding jobs or listeners from Tasks. Locking the page ends the browser session only. Restarting the downloader reuses the Telegram authorization. Run one instance per profile. Use the same Windows account or keep the private Unix profile and matching key together.
+4. Settings saves only your edits. Defaults stay in memory. Leave masked fields empty to keep existing secrets. If the file changes on disk, reload before editing. Restart the downloader when prompted. See the [full template](examples/config.full.example.yaml) for additional options.
+
+Plain HTTP is restricted to loopback. For a remote server run `ssh -N -L 5000:127.0.0.1:5000 user@server` on your computer and open the local Web UI. For a TLS reverse proxy, pin `web_public_origin` to an exact origin such as `https://downloads.example.org` and `web_trusted_proxies` to the actual proxy addresses, for example `["127.0.0.1/32"]`. Overwrite `Host` with the public hostname and any non-default port and `X-Forwarded-Proto` with `https`. Keep the HTTP port private.
+
+### Batch downloads and terminal sign-in
+
+This example selects [MiniOS News message 354](https://t.me/minios_news/354). The range includes both endpoints. Set `end_message_id: 0` for an open-ended range. Omit `proxy` for a direct connection.
+
+```yaml
 proxy:
   scheme: socks5
   hostname: 127.0.0.1
@@ -76,12 +92,12 @@ file_formats:
   document: [all]
 ```
 
-Run `python media_downloader.py` in a terminal. The first login prompts for [API credentials](https://my.telegram.org/apps), your phone number, the code and any two-step password. Use `telegram_user_id` to pin an expected account. Run one instance per profile. Windows uses the current user's DPAPI. On Unix back up the private profile and its matching key, stored in `~/.telegram_media_downloader/default` by default.
+With the Web UI off, run `python media_downloader.py` in a terminal. Supply [API credentials](https://my.telegram.org/apps), phone number, code and two-step password when prompted. Use `telegram_user_id` to pin an account. Check existing credentials, keys and processes if the profile is bound, damaged or busy.
 
 - `chat_id` accepts a username, signed numeric ID or `me` for Saved Messages. Use `limit` to bound history and `download_filter` for [filters](https://github.com/tangyoha/telegram_media_downloader/wiki/How-to-use-Filter). Keep the updated cursor and retry lists.
 - For Bot mode set `bot_token`, `api_id` and `api_hash`. Use `chat: []` for Bot-only operation. Only the owner is allowed by default. The Bot has a separate session. On Python 3.15 it uses pure Python encryption.
-- Web access is disabled by default. Set `enable_web: true` and a private `web_login_secret` to sign in as `root` at `http://127.0.0.1:5000`. Keep the interface on loopback.
-- Remove `download_engine` when upgrading. The old Pyrogram user backend and `legacy` scheduler are retired. Choose `priority` (default) or `single`. Stop the app and back it up. Move aside `media_downloader.session` and its SQLite sidecars. Keep the Bot session, journal, progress and downloads.
+- Set `proxy.scheme`, `hostname`, `port` and optional `username` and `password` as on master. SOCKS4 accepts a user ID only. SOCKS5 and HTTP CONNECT also support password authentication. Sign-in, downloads, reconnects and the Bot use this setting. Use `null` or omit it to connect directly. Legacy `py_proxy` is accepted unless the two settings conflict.
+- Recognized older `download_engine` and `telegram_backend` settings are preserved. User operations use Rust. Replace the retired `telegram_schedule: legacy` with `priority` or `single`. Stop the app and back it up. Move aside `media_downloader.session` and its SQLite sidecars. Keep the Bot session, journal, progress and downloads.
 
 ### Upgrade and recovery
 
@@ -92,23 +108,22 @@ Run `python media_downloader.py` in a terminal. The first login prompts for [API
 
 ## Docker
 
-On Linux with Compose v2, prepare both YAML files and the matching manylinux wheel. Run the login step only for a new profile and adjust the proxy port.
+Use Compose v2 on Linux. Prepare both YAML files and the matching manylinux wheel. Enable Web access as above and start the container.
 
 ```console
 docker compose build --build-arg TMD_WHEEL_SOURCE=candidate
 docker compose run --rm --no-deps telegram_media_downloader python media_downloader.py --check-runtime
-docker compose run --rm --no-deps telegram_media_downloader python -m tmd_grammers.login --config config.yaml --proxy-port 7897
 docker compose up -d --no-build --pull never
 ```
 
-Compose uses host networking. The proxy must be reachable on loopback in the same network namespace. Docker Desktop requires host networking support or a proxy in a shared namespace. Authorization, keys and journals persist separately in `/state`, `/keys` and `/app/sessions`. Downloads, logs, temporary files and the YAML files are host mounts. Keep the volumes and back them up before upgrades. After the engine ships, default builds install the pinned release from PyPI.
+For terminal sign-in, disable Web and run `docker compose run --rm --no-deps telegram_media_downloader python -m tmd_grammers.login --config config.yaml` interactively before `up`. Compose uses host networking. Select a proxy reachable in that namespace. Docker Desktop needs host networking enabled. Preserve `/state`, `/keys` and `/app/sessions` volumes. Back up the profile, keys, configuration and progress before upgrades. Once the engine is released, the default build installs the pinned version from PyPI.
 
 Linux first tries an exclusive rename for downloads and checksums. If unavailable, it can publish via a hard link in the same directory. If neither is supported, stop the service, back up and migrate existing files and checkpoints, then use `docker compose -f docker-compose.yaml -f docker-compose.media.yaml` for every Compose command. The optional named volume does not import the old directory. If an interruption leaves multiple links, stop and verify the file identities and hashes before recovery.
 
 ## Additional options
 
 - **media_types** - Type of media to download, you can update which type of media you want to download it can be one or any of the available types.
-- **file_formats** - Supply a nonempty list for each enabled `audio`, `document` and `video` type. Set `[all]` explicitly to allow every format for that type.
+- **file_formats** uses runtime defaults when omitted. Use non-empty lists for enabled types. `[all]` matches every extension.
 - **save_path** - The root directory where you want to store downloaded files.
 - **file_path_prefix** - Store file subfolders, the order of the list is not fixed, can be randomly combined.
   - `chat_title`      - Channel or group title, it will be chat id if not exist title.
@@ -126,7 +141,7 @@ Linux first tries an exclusive rename for downloads and checksums. If unavailabl
   - `file_name` - File name (may be empty)
   - `caption` - The title of the message (may be empty)
 - **file_name_prefix_split** - Custom file name prefix symbol, the default is `-`
-- **max_download_task** - The maximum number of task download tasks, the default is 5.
+- **Concurrency** is automatic. Legacy `max_download_task` and `max_concurrent_transmissions` are optional positive upper bounds. The default `priority` scheduler admits up to four files, `single` admits one. The connection cap is eight. Actual concurrency varies with the workload and network.
 - **hide_file_name** - Whether to hide the web interface file name, default `false`
 - **web_host** - Web host
 - **web_port** - Web port
@@ -141,7 +156,7 @@ Linux first tries an exclusive rename for downloads and checksums. If unavailabl
 <details>
 <summary>Screenshots</summary>
 
-![Web](./screenshot/web_ui.gif)
+React sources live in [frontend](frontend). Run `npm ci --ignore-scripts` and `npm run build` there after edits. Set `Q_BROWSER` to Chrome and `PYTHON` to a Python with the app dependencies. Use `npm test` for isolated browser tests.
 
 ![Bot](./screenshot/bot.gif)
 

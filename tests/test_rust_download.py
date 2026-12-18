@@ -13,24 +13,30 @@ from module.user_client import engine_proxy, RustUserClient
 
 
 class EngineBoundaryTests(unittest.IsolatedAsyncioTestCase):
-    def test_proxy_is_explicit_and_local(self):
-        self.assertEqual(engine_proxy({}), "saved")
-        for scheme in ("http", "socks5"):
+    def test_proxy_is_explicit_matches_master_and_never_reinterprets_http(self):
+        self.assertIsNone(engine_proxy({}))
+        for scheme in ("http", "socks5", "socks4"):
             self.assertEqual(
                 engine_proxy(dict(scheme=scheme, hostname="localhost", port=1234)),
-                "socks5://127.0.0.1:1234",
+                dict(scheme=scheme, hostname="127.0.0.1", port=1234),
             )
-        for host in ("example.com", "0.0.0.0"):
+            self.assertEqual(
+                engine_proxy(dict(scheme=scheme, hostname="proxy.lan", port="1234"))[
+                    "port"
+                ],
+                1234,
+            )
+        for host in ("http://example.com", "wrong@host", "999.0.0.1"):
             with self.assertRaises(ValueError):
                 engine_proxy(dict(hostname=host, scheme="http", port=1234))
 
     def test_reject_ambiguous_proxy_before_login(self):
         base = dict(scheme="socks5", hostname="127.0.0.1", port="1234")
-        self.assertEqual(engine_proxy(base), "socks5://127.0.0.1:1234")
+        self.assertEqual(engine_proxy(base), {**base, "port": 1234})
         for invalid in (True, 0, -1, 65536, 1.9, "+1", " 1", "１２", None, []):
             with (
                 self.subTest(port=invalid),
-                self.assertRaisesRegex(ValueError, "loopback"),
+                self.assertRaisesRegex(ValueError, "proxy"),
             ):
                 engine_proxy({**base, "port": invalid})
         for invalid in (
@@ -38,9 +44,9 @@ class EngineBoundaryTests(unittest.IsolatedAsyncioTestCase):
             [],
             "remote",
             {**base, "password": "private"},
-            {**base, "username": ""},
+            {**base, "username": "private"},
         ):
-            with self.assertRaisesRegex(ValueError, "loopback") as err:
+            with self.assertRaisesRegex(ValueError, "proxy") as err:
                 engine_proxy(invalid)
             self.assertNotIn("private", str(err.exception))
 
@@ -144,8 +150,9 @@ class EngineBoundaryTests(unittest.IsolatedAsyncioTestCase):
         client.drain = AsyncMock(side_effect=lambda: log.append("drained"))
         client.stop = AsyncMock(side_effect=lambda: log.append("stopped"))
         with patch.object(md, "app", NS(bot_token=None)):
-            await md._shutdown(client, [], [task])
-        self.assertEqual(log, ["drained", "worker", "stopped"])
+            controller = NS(close=AsyncMock(side_effect=lambda: log.append("web")))
+            await md._shutdown(client, [], [task], controller)
+        self.assertEqual(log, ["drained", "web", "worker", "stopped"])
 
     async def test_abort_paused_queue_on_restart(self):
         app = NS(
@@ -169,7 +176,6 @@ class ReleaseBoundary(unittest.IsolatedAsyncioTestCase):
             (dict(download_engine="sensitive"), "download_engine"),
             (dict(telegram_backend="sensitive"), "rust_ipc"),
             (dict(telegram_schedule="sensitive"), "priority"),
-            (dict(telegram_backend="pyrogram"), "rust_ipc"),
             (dict(telegram_schedule="legacy"), "single"),
         ]:
             with (
@@ -216,8 +222,9 @@ class ReleaseBoundary(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(chat.ids_to_retry, [17, 19, 20])
                 app.update_config()
                 self.assertNotIn("ids_to_retry", app.config)
-                self.assertNotIn("chat_id", app.config)
-                self.assertNotIn("limit", app.config)
+                self.assertEqual(app.config["chat_id"], -100123)
+                self.assertEqual(app.config["limit"], 7)
+                self.assertNotIn("chat", app.config)
                 self.assertNotIn("ids_to_retry", app.app_data)
 
     def test_ambiguous_legacy_options_never_drop_filter_or_retry_ids(self):
@@ -252,16 +259,22 @@ class ReleaseBoundary(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(app.web_host, "127.0.0.1")
         with self.assertRaisesRegex(ValueError, "web_login_secret"):
             app.assign_config({**cfg, "enable_web": True})
-        with self.assertRaisesRegex(ValueError, "loopback"):
-            app.assign_config(
-                {
-                    **cfg,
-                    "enable_web": True,
-                    "web_login_secret": "example",
-                    "debug_web": True,
-                    "web_host": "0.0.0.0",
-                }
-            )
+        # debug_web survives on disk but has no effect. The web server policy
+        # independently requires a pinned HTTPS reverse proxy off loopback.
+        app.assign_config(
+            {
+                **cfg,
+                "enable_web": True,
+                "web_login_secret": "example",
+                "debug_web": True,
+                "web_host": "0.0.0.0",
+            }
+        )
+        self.assertFalse(app.debug_web)
+        from module.web_security import policy
+
+        with self.assertRaises(ValueError):
+            policy(app)
 
     async def test_text_retries_preserve_utf8_and_reject_other_files(self):
         with tempfile.TemporaryDirectory() as tmp:

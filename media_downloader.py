@@ -4,6 +4,8 @@ import errno
 import logging
 import os
 import shutil
+import signal
+import threading
 import stat
 import sys
 import tempfile
@@ -315,7 +317,13 @@ async def add_download_task(
     if message.empty:
         return False
     node.download_status[message.id] = DownloadStatus.Downloading
-    await queue.put((message, node))
+    transfers = getattr(app, "web_transfers", None)
+    if transfers is not None:
+        if not await transfers.put((message, node)):
+            node.download_status[message.id] = DownloadStatus.FailedDownload
+            return False
+    else:
+        await queue.put((message, node))
     node.total_task += 1
     return True
 
@@ -457,7 +465,7 @@ async def download_task(
             download_status = DownloadStatus.FailedDownload
 
     node.download_status[message.id] = download_status
-    if not node.bot:
+    if not node.bot and node.web_origin != "web":
         app.set_download_id(node, message.id, download_status)
         if download_status == DownloadStatus.FailedDownload:
             app.download_failed = True
@@ -585,7 +593,10 @@ async def download_media(
 
     message_id = message.id
 
+    from module.web_transfers import wait_for_transfer
+
     for retry in range(3):
+        await wait_for_transfer(node)
         if node.is_stop_transmission:
             return DownloadStatus.FailedDownload, None
         try:
@@ -687,24 +698,31 @@ def _check_config() -> bool:
     return True
 
 
+async def consume_download(client, message, node):
+    """Publish exactly one final result, including text and cloud operations."""
+    try:
+        await node.wait_resume()
+        if not app.is_running or node.is_stop_transmission:
+            return
+        await download_task(node.client or client, message, node)
+    except Exception as e:
+        node.download_status[message.id] = DownloadStatus.FailedDownload
+        if not node.bot and node.web_origin != "web":
+            app.download_failed = True
+            app.set_download_id(node, message.id, DownloadStatus.FailedDownload)
+        logger.error("Download task failed ({})", user_problem(e))
+        if app.is_running:
+            await report_bot_download_status(
+                node.bot, node, DownloadStatus.FailedDownload, 0
+            )
+
+
 async def worker(client: pyrogram.client.Client):
     """Acknowledge the item after any forwarding and uploads have completed."""
     while app.is_running:
         message, node = await queue.get()
         try:
-            if not app.is_running or node.is_stop_transmission:
-                continue
-            await download_task(node.client or client, message, node)
-        except Exception as e:
-            node.download_status[message.id] = DownloadStatus.FailedDownload
-            if not node.bot:
-                app.download_failed = True
-                app.set_download_id(node, message.id, DownloadStatus.FailedDownload)
-            logger.error("Download task failed ({})", user_problem(e))
-            if app.is_running:
-                await report_bot_download_status(
-                    node.bot, node, DownloadStatus.FailedDownload, 0
-                )
+            await consume_download(client, message, node)
         finally:
             queue.task_done()
 
@@ -756,6 +774,7 @@ async def download_chat_task(
     # Share only the current album, never a prior task's cached caption.
     album_key = album_row = None
     async for message, retrying in candidates():
+        await node.wait_resume()
         if node.is_stop_transmission or not app.is_running:
             return
         if not retrying and app.need_skip_message(chat_download_config, message.id):
@@ -795,7 +814,7 @@ async def download_chat_task(
             await add_download_task(message, node)
         else:
             node.download_status[message.id] = DownloadStatus.SkipDownload
-            if not node.bot:
+            if not node.bot and node.web_origin != "web":
                 app.set_download_id(node, message.id, DownloadStatus.SkipDownload)
 
     chat_download_config.need_check = True
@@ -804,10 +823,9 @@ async def download_chat_task(
 
 
 async def download_all_chat(client: pyrogram.Client):
-    """Download All chat"""
-    for key, value in app.chat_download_config.items():
-        if not app.is_running:
-            break
+    """Scan in order, allowing another channel to proceed on manual pause."""
+
+    async def scan(key, value):
         value.node = TaskNode(
             chat_id=key,
             upload_telegram_chat_id=value.upload_telegram_chat_id,
@@ -815,20 +833,42 @@ async def download_all_chat(client: pyrogram.Client):
             end_offset_id=value.end_message_id,
             limit=value.limit,
         )
+        if getattr(app, "task_registry", None):
+            app.task_registry.attach(value.node, "config")
         try:
             await download_chat_task(client, value, value.node)
         except Exception as e:
+            if value.node.web_job:
+                value.node.web_job.error = user_problem(e)
             app.download_failed = True
             logger.warning("History task failed ({})", user_problem(e))
         finally:
             value.need_check = True
 
+    async with asyncio.TaskGroup() as group:
+        for key, value in app.chat_download_config.items():
+            if not app.is_running:
+                break
+            if not getattr(app, "task_registry", None):
+                await scan(key, value)
+                continue
+            # Wait for end of scan or a pause. Paused producers do not hold
+            # the shared history scanner or download slots.
+            work = group.create_task(scan(key, value))
+            await asyncio.sleep(0)
+            if not work.done():
+                paused = group.create_task(value.node.paused.wait())
+                await asyncio.wait((paused, work), return_when=asyncio.FIRST_COMPLETED)
+                paused.cancel()
+
 
 async def run_until_all_task_finish():
     """A stopped or failed message must not stall shutdown or lose an upload."""
     while app.is_running and not app.restart_program:
-        if not app.bot_token and all(
-            chat.need_check for chat in app.chat_download_config.values()
+        if (
+            not getattr(app, "enable_web", False)
+            and not app.bot_token
+            and all(chat.need_check for chat in app.chat_download_config.values())
         ):
             try:
                 await asyncio.wait_for(queue.join(), timeout=1)
@@ -866,16 +906,20 @@ async def stop_server(client: pyrogram.Client, workers=()):
     await client.stop()
 
 
-async def _shutdown(client, control_tasks, workers):
+async def _shutdown(client, control_tasks, workers, controller=None):
     try:
         try:
             if app.bot_token:
                 quiesce_bot()
             await client.drain()
         finally:
-            await _cancel_tasks(control_tasks)
-            if app.bot_token:
-                await stop_download_bot()
+            try:
+                if controller:
+                    await controller.close()
+            finally:
+                await _cancel_tasks(control_tasks)
+                if app.bot_token:
+                    await stop_download_bot()
     finally:
         await stop_server(client, workers)
 
@@ -891,16 +935,48 @@ def main():
     workers = []
     client = create_user_client()
     ready = False
+    web = None
+    terminate = False
+
+    def request_stop():
+        nonlocal terminate
+        terminate = True
+        app.is_running = False
+        if web:
+            web.controller.stopping = True
+            web.controller.wake.set()
+
     app.download_failed = False
     try:
-        app.pre_run()
-        try:
-            _run_tracked(start_server(client), control_tasks)
-        except LoginRequired:
-            client.first_login()
-            _run_tracked(start_server(client), control_tasks)
         if app.enable_web:
-            init_web(app)
+            app.pre_run(prepare_cloud=False)
+            web = init_web(app)
+            if (
+                os.name == "posix"
+                and threading.current_thread() is threading.main_thread()
+            ):
+                app.loop.add_signal_handler(signal.SIGTERM, request_stop)
+            _run_tracked(web.controller.connect(client), control_tasks)
+            if terminate:
+                raise asyncio.CancelledError
+            app.pre_run()
+            from module.web_tasks import TaskRegistry
+            from module.web_transfers import WebTransfers
+
+            app.web_transfers = WebTransfers(
+                app.max_download_task,
+                lambda msg, node: consume_download(client, msg, node),
+            )
+            app.task_registry = TaskRegistry(
+                app, client, add_download_task, download_chat_task
+            )
+        else:
+            app.pre_run()
+            try:
+                _run_tracked(start_server(client), control_tasks)
+            except LoginRequired:
+                client.first_login()
+                _run_tracked(start_server(client), control_tasks)
         logger.success(_t("Successfully started (Press Ctrl+C to stop)"))
 
         if app.max_download_task < 1:
@@ -910,20 +986,44 @@ def main():
                 start_download_bot(app, client, add_download_task, download_chat_task),
                 control_tasks,
             )
+        if web:
+            _run_tracked(app.task_registry.start(), control_tasks)
+            web.controller.ready(app.task_registry)
         ready = True
         control_tasks.append(app.loop.create_task(download_all_chat(client)))
-        for _ in range(app.max_download_task):
-            workers.append(app.loop.create_task(worker(client)))
+        if web:
+            workers.append(app.loop.create_task(app.web_transfers.run()))
+        else:
+            for _ in range(app.max_download_task):
+                workers.append(app.loop.create_task(worker(client)))
         _run_tracked(run_until_all_task_finish(), control_tasks)
     except KeyboardInterrupt:
         logger.info(_t("KeyboardInterrupt"))
+    except asyncio.CancelledError:
+        if not terminate:
+            raise
     except Exception as e:
         app.download_failed = True
         logger.error("Startup or control task failed ({})", user_problem(e))
     finally:
         app.is_running = False
+        if web:
+            if (
+                os.name == "posix"
+                and threading.current_thread() is threading.main_thread()
+            ):
+                app.loop.remove_signal_handler(signal.SIGTERM)
+            try:
+                web.close()
+            except (Exception, asyncio.CancelledError) as exc:
+                app.download_failed = True
+                logger.error("Web shutdown failed ({})", type(exc).__name__)
         try:
-            app.loop.run_until_complete(_shutdown(client, control_tasks, workers))
+            app.loop.run_until_complete(
+                _shutdown(
+                    client, control_tasks, workers, web.controller if web else None
+                )
+            )
         except (Exception, asyncio.CancelledError) as exc:
             app.download_failed = True
             logger.error("Shutdown failed ({})", type(exc).__name__)
@@ -938,7 +1038,7 @@ def main():
                 f"{_t('total upload file')} "
                 f"{app.cloud_drive_config.total_upload_success_file_count}"
             )
-    return ready and not app.download_failed
+    return (ready or terminate) and not app.download_failed
 
 
 def cli():

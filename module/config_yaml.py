@@ -21,36 +21,73 @@ ConfigConstructor.add_constructor("tag:yaml.org,2002:int", ConfigConstructor.int
 def config_yaml():
     yaml = YAML()
     yaml.Constructor = ConfigConstructor
+    yaml.preserve_quotes = True
     return yaml
 
 
+MEDIA_TYPES = ("audio", "photo", "video", "document", "voice", "video_note")
+FILE_TYPES = ("audio", "video", "document")
+
+
 def local_proxy(proxy):
-    """Normalize a loopback port for both Bot and Rust before opening a session."""
+    """Normalize master and old Telethon proxy spellings, never a backup route."""
     if proxy is None or (isinstance(proxy, dict) and not proxy):
         return {}
-    error = ConfigError(
-        "Configure a loopback SOCKS5 or mixed proxy in config.yaml, "
-        "without credentials and with a port from 1 to 65535"
-    )
+    error = ConfigError("Invalid proxy scheme, hostname, port or credentials")
     if not isinstance(proxy, dict):
         raise error
-    port = proxy.get("port")
-    if isinstance(port, str) and port.isascii() and port.isdecimal() and len(port) <= 5:
-        port = int(port)
-    if (
-        proxy.get("hostname") not in ("localhost", "127.0.0.1")
-        or proxy.get("scheme") not in ("http", "socks5")
-        or set(proxy) - {"hostname", "port", "scheme"}
-        or type(port) is not int
-        or not 0 < port <= 65535
-    ):
+    data = dict(proxy)
+    for alias, key in (("proxy_type", "scheme"), ("addr", "hostname")):
+        if alias in data:
+            value = data.pop(alias)
+            if key in data and str(value).lower() != str(data[key]).lower():
+                raise ConfigError("Conflicting proxy fields")
+            data[key] = value
+    if "rdns" in data and type(data.pop("rdns")) is not bool:
         raise error
-    return {"scheme": str(proxy["scheme"]), "hostname": "127.0.0.1", "port": port}
+    scheme = data.get("scheme")
+    if type(scheme) is int:
+        scheme = {1: "socks4", 2: "socks5", 3: "http"}.get(scheme)
+    if not isinstance(scheme, str):
+        raise error
+    data["scheme"] = scheme.lower()
+    host = data.get("hostname")
+    if isinstance(host, str):
+        if host.startswith("[") and host.endswith("]") and ":" in host:
+            host = host[1:-1]
+        if host.lower() == "localhost":
+            host = "127.0.0.1"
+        data["hostname"] = host.lower()
+    port = data.get("port")
+    if isinstance(port, str) and port.isascii() and port.isdecimal() and len(port) <= 5:
+        data["port"] = int(port)
+    for key in ("username", "password"):
+        if data.get(key) in (None, ""):
+            data.pop(key, None)
+    try:
+        from tmd_grammers.user import checked_proxy
+
+        return checked_proxy(data)
+    except ImportError:
+        raise ConfigError("Install the matching tmd-grammers wheel first") from None
+    except (ValueError, TypeError):
+        raise error from None
+
+
+def configured_proxy(config):
+    choices = [
+        local_proxy(config[name]) for name in ("proxy", "py_proxy") if name in config
+    ]
+    if len(choices) > 1 and choices[0] != choices[1]:
+        raise ConfigError("Conflicting proxy and py_proxy settings")
+    return choices[0] if choices else {}
 
 
 def checked_media(config):
     """Resolve format rules before starting any workers or advancing cursors."""
-    media = config.get("media_types")
+    # An omitted setting takes its runtime default. An explicit empty or
+    # malformed list for an enabled type must still stop before any download.
+    media = config.get("media_types", list(MEDIA_TYPES))
     if not isinstance(media, list) or any(
         not isinstance(name, str) or not name.strip() for name in media
     ):
@@ -58,12 +95,15 @@ def checked_media(config):
     formats = config.get("file_formats", {})
     if not isinstance(formats, dict):
         raise ConfigError("file_formats must be a mapping of media names to lists")
-    for name in ("audio", "video", "document"):
+    formats = dict(formats)
+    for name in FILE_TYPES:
         if name not in media:
             continue
-        items = formats.get(name)
-        if not isinstance(items, list) or not items or any(
-            not isinstance(item, str) or not item.strip() for item in items
+        items = formats.setdefault(name, ["all"])
+        if (
+            not isinstance(items, list)
+            or not items
+            or any(not isinstance(item, str) or not item.strip() for item in items)
         ):
             raise ConfigError(
                 f"file_formats.{name} must be a non-empty list of formats. "

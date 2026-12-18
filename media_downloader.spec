@@ -5,9 +5,9 @@ from PyInstaller.utils.hooks import copy_metadata, get_package_paths
 root = Path(SPECPATH)
 worker = Path(get_package_paths("tmd_grammers")[1]) / "_bin" / "tdl-rust.exe"
 resources = [
-    (str(root / "module/templates"), "module/templates"),
-    (str(root / "module/static"), "module/static"),
+    (str(root / "module/static/app"), "module/static/app"),
     (str(root / "examples/config.example.yaml"), "examples"),
+    (str(root / "examples/config.full.example.yaml"), "examples"),
     (str(root / "examples/data.example.yaml"), "examples"),
     (str(root / "LICENSE"), "."),
 ]
