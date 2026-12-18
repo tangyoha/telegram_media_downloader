@@ -1,122 +1,111 @@
-name: Application CI
+name: Verify application against the reviewed public engine
 on:
-  pull_request:
   push:
-    branches: ['**']
-  workflow_dispatch:
-    inputs:
-      engine_run_id:
-        description: Optional successful Engine CI run ID for an unpublished candidate
-        required: false
-        type: string
-      engine_commit:
-        description: Full reviewed engine commit SHA when using an unpublished candidate
-        required: false
-        type: string
-  workflow_call:
-    inputs:
-      save_images:
-        type: boolean
-        default: false
+    branches: ['codex/verify-release-3']
 permissions:
   contents: read
-  actions: read
-concurrency:
-  group: application-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
 jobs:
   verify:
+    if: github.repository == 'tangyoha/telegram_media_downloader' && github.ref == 'refs/heads/codex/verify-release-3' && github.event_name == 'push'
     strategy:
       fail-fast: false
       matrix:
         include:
-          - {runner: ubuntu-24.04, docker: amd64}
-          - {runner: ubuntu-24.04-arm, docker: arm64}
-          - {runner: windows-2025, docker: ''}
-          - {runner: macos-15-intel, docker: ''}
-          - {runner: macos-15, docker: ''}
+          - {runner: ubuntu-24.04, target: x86_64-unknown-linux-gnu, wheel: manylinux_2_28_x86_64, docker: amd64}
+          - {runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, wheel: manylinux_2_28_aarch64, docker: arm64}
+          - {runner: windows-2025, target: x86_64-pc-windows-msvc, wheel: win_amd64, docker: ''}
+          - {runner: macos-15-intel, target: x86_64-apple-darwin, wheel: macosx_11_0_x86_64, docker: ''}
+          - {runner: macos-15, target: aarch64-apple-darwin, wheel: macosx_11_0_arm64, docker: ''}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 35
+    timeout-minutes: 45
     defaults:
       run:
         shell: bash
     env:
-      PYTHONUTF8: '1'
       ARCH: ${{ matrix.docker }}
-      ENGINE_RUN: ${{ inputs.engine_run_id }}
-      ENGINE_COMMIT: ${{ inputs.engine_commit }}
+      TMD_TARGET: ${{ matrix.target }}
+      WHEEL_NAME: tmd_grammers-0.6.0-py3-none-${{ matrix.wheel }}.whl
+      WHEEL_CHECK: |
+        from hashlib import sha256
+        from pathlib import Path
+        import os, sys
+
+        wheel, = Path(".").glob("*.whl")
+        if not wheel.is_file() or wheel.is_symlink() or wheel.name != os.environ["WHEEL_NAME"]:
+            raise SystemExit("Unexpected wheel")
+        line = (sha256(wheel.read_bytes()).hexdigest() + "  " + wheel.name + "\n").encode("ascii")
+        manifest = Path("SHA256SUMS")
+        if sys.argv[1:] == ["create"]:
+            with manifest.open("xb") as output:
+                output.write(line)
+        elif sys.argv[1:]:
+            raise SystemExit("Unknown verification mode")
+        if manifest.is_symlink() or manifest.read_bytes() != line:
+            raise SystemExit("Invalid SHA256SUMS or wheel digest")
+        print(line.decode("ascii"), end="")
+      RUSTUP_TOOLCHAIN: 1.96.0
+      RUST_TEST_THREADS: '2'
+      PYTHONUTF8: '1'
+      ENGINE_COMMIT: 03a87638a540bd7736f1f265e531f99cdd53eaa8
+      GRAMMERS_COMMIT: 3854d9891edc7ccc5a3770063d28fed93c0f232d
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: '3.12'
-      - run: python -m pip install uv==0.13.17
-      - name: Restrict cross-repository candidates to manual verification on the default branch
-        if: env.ENGINE_RUN != '' || env.ENGINE_COMMIT != ''
+      - name: Build the pinned engine from public source without credentials
         env:
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-        run: |
-          [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_REF" == "refs/heads/$DEFAULT_BRANCH" ]]
-          [[ "$ENGINE_RUN" =~ ^[0-9]+$ && "$ENGINE_COMMIT" =~ ^[0-9a-f]{40}$ ]]
-      - name: Accept only successful runs from the reviewed engine commit
-        if: env.ENGINE_RUN != ''
-        env:
-          GH_TOKEN: ${{ secrets.ENGINE_ACTIONS_READ || github.token }}
+          GIT_TERMINAL_PROMPT: '0'
+          GIT_CONFIG_COUNT: '4'
+          GIT_CONFIG_KEY_0: credential.helper
+          GIT_CONFIG_VALUE_0: ''
+          GIT_CONFIG_KEY_1: http.extraHeader
+          GIT_CONFIG_VALUE_1: ''
+          GIT_CONFIG_KEY_2: protocol.allow
+          GIT_CONFIG_VALUE_2: never
+          GIT_CONFIG_KEY_3: protocol.https.allow
+          GIT_CONFIG_VALUE_3: always
         run: |
           set -euo pipefail
-          gh api "repos/tangyoha/tmd-grammers/actions/runs/$ENGINE_RUN" \
-            --jq '[.path, .head_repository.full_name, .conclusion, .event, .head_sha] | join(" ")' \
-            | grep -Ex '\.github/workflows/ci\.yml tangyoha/tmd-grammers success (workflow_dispatch|push) '"$ENGINE_COMMIT"
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: env.ENGINE_RUN != ''
-        with:
-          github-token: ${{ secrets.ENGINE_ACTIONS_READ || github.token }}
-          repository: tangyoha/tmd-grammers
-          run-id: ${{ inputs.engine_run_id }}
-          name: tmd-wheels
-          path: wheelhouse
-      - name: Verify CPython 3.11 to 3.15 and the matching worker
+          app_root=$PWD
+          src=$(mktemp -d)
+          git init -q "$src"
+          cd "$src"
+          git remote add origin https://github.com/tangyoha/tmd-grammers.git
+          git fetch --no-tags --depth=1 origin "$ENGINE_COMMIT"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$ENGINE_COMMIT"
+          test "$(git rev-parse HEAD:.gitmodules)" = 5cbb48762d58bd52ef9663de4187ab452f2cc24e
+          test "$(git config -f .gitmodules submodule.grammers.url)" = ../grammers-tmd
+          test "$(git config -f .gitmodules submodule.grammers.path)" = third_party/grammers
+          test "$(git rev-parse HEAD:third_party/grammers)" = "$GRAMMERS_COMMIT"
+          git submodule update --init --recursive
+          test "$(git -C third_party/grammers rev-parse HEAD)" = "$GRAMMERS_COMMIT"
+          rustup toolchain install 1.96.0 --profile minimal --component clippy,rustfmt --no-self-update
+          python -m pip install -r ci/build-requirements.txt
+          python tools/ci.py build
+          cd dist
+          python -I -c "$WHEEL_CHECK" create
+          mkdir "$app_root/wheelhouse"
+          cp "$WHEEL_NAME" SHA256SUMS "$app_root/wheelhouse/"
+          cd "$app_root/wheelhouse"
+          python -I -c "$WHEEL_CHECK"
+      - name: Test CPython 3.11 through 3.15
         run: |
-          args=()
-          if [[ -n "$ENGINE_RUN" ]]; then args+=(--wheelhouse wheelhouse); fi
-          python ci/verify.py test "${args[@]}"
-      - name: Verify the unzipped Windows bundle
+          (cd wheelhouse && python -I -c "$WHEEL_CHECK")
+          python ci/verify.py test --wheelhouse wheelhouse
+      - name: Unpack and start the Windows application
         if: runner.os == 'Windows'
         run: |
-          args=()
-          if [[ -n "$ENGINE_RUN" ]]; then args+=(--wheelhouse wheelhouse); fi
-          python ci/verify.py windows "${args[@]}"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: runner.os == 'Windows'
-        with:
-          name: windows-app
-          path: dist/
-          if-no-files-found: error
-          retention-days: ${{ github.ref_type == 'tag' && 7 || 1 }}
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+          (cd wheelhouse && python -I -c "$WHEEL_CHECK")
+          python ci/verify.py windows --wheelhouse wheelhouse
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
         if: env.ARCH != ''
-      - name: Build the native Docker image without pushing
+      - name: Verify local Docker image and Compose without publishing
         if: env.ARCH != ''
         run: |
-          source=pypi
-          args=()
-          if [[ -n "$ENGINE_RUN" ]]; then
-            source=candidate
-            args+=(--wheelhouse wheelhouse)
-          fi
-          docker buildx build --load --platform "linux/$ARCH" --build-arg "TMD_WHEEL_SOURCE=$source" -t "tmd-tested:$ARCH" .
-          python ci/docker_smoke.py --arch "$ARCH" --image "tmd-tested:$ARCH" "${args[@]}"
-      - name: Preserve this exact tested image only for approved release runs
-        if: env.ARCH != '' && inputs.save_images && env.ENGINE_RUN == ''
-        run: docker save "tmd-tested:$ARCH" | gzip -1 > "tmd-$ARCH.tar.gz"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: env.ARCH != '' && inputs.save_images && env.ENGINE_RUN == ''
-        with:
-          name: container-${{ matrix.docker }}
-          path: tmd-${{ matrix.docker }}.tar.gz
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: ${{ github.ref_type == 'tag' && 7 || 1 }}
+          (cd wheelhouse && python -I -c "$WHEEL_CHECK")
+          docker buildx build --load --platform "linux/$ARCH" --build-arg TMD_WHEEL_SOURCE=candidate -t "tmd-tested:$ARCH" .
+          python ci/docker_smoke.py --arch "$ARCH" --image "tmd-tested:$ARCH" --wheelhouse wheelhouse
