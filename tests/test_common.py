@@ -1,6 +1,7 @@
 import datetime
 import platform
 
+import module.pyrogram_compat  # noqa: F401
 from pyrogram.file_id import PHOTO_TYPES, FileType
 
 
@@ -36,14 +37,14 @@ class MockMessage:
         self.reply_to_message_id = kwargs.get("reply_to_message_id", None)
         self.caption_entities = kwargs.get("caption_entities", None)
 
-        if kwargs.get("dis_chat") == None:
+        if kwargs.get("dis_chat") is None:
             self.chat = Chat(
                 kwargs.get("chat_id", None), kwargs.get("chat_title", None)
             )
         else:
             self.chat = kwargs.get("chat", None)
         self.date: datetime = None
-        if kwargs.get("date") != None:
+        if kwargs.get("date") is not None:
             self.date = kwargs["date"]
 
 

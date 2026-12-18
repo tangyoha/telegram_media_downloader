@@ -1,29 +1,34 @@
-version: "3.3"
-
 services:
   telegram_media_downloader:
-    image: tangyoha/telegram_media_downloader:latest
-    build: .
-    ports:
-      # Here is what you need to edit
-      - "5000:5000"
-    #environment:
-    #  - http_proxy=http://192.168.101.30:10811
-    #  - https_proxy=http://192.168.101.30:10811
+    image: tangyoha/telegram_media_downloader:3.0.0
+    build:
+      context: .
+      args:
+        TMD_WHEEL_SOURCE: ${TMD_WHEEL_SOURCE:-pypi}
+    # A local SOCKS5/mixed port must be available in the same network namespace.
+    network_mode: host
+    init: true
+    stop_grace_period: 60s
     volumes:
-      # Here is what you need to edit
-      - "./downloads/:/app/downloads/"
-
-      # Rclone
-      - "$HOME/.config/rclone/:$HOME/.config/rclone/"
-
-      # The following is what you don't need to edit
-      - "./config.yaml:/app/config.yaml"
-      - "./data.yaml:/app/data.yaml"
-      - "./log/:/app/log/"
-      - "./sessions/:/app/sessions"
-      - "./temp/:/app/temp"
-    #restart: "unless-stopped"
-# volumes:
-#   sessions:
-#   temp:
+      - state:/state
+      - keys:/keys
+      - sessions:/app/sessions
+      - ./downloads:/app/downloads
+      - ./log:/app/log
+      - ./temp:/app/temp
+      - type: bind
+        source: ./config.yaml
+        target: /app/config.yaml
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./data.yaml
+        target: /app/data.yaml
+        bind:
+          create_host_path: false
+      # Optional, only for rclone users. Allow OAuth token refresh.
+      # - ${HOME}/.config/rclone:/root/.config/rclone
+volumes:
+  state:
+  keys:
+  sessions:

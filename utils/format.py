@@ -225,36 +225,74 @@ def extract_info_from_link(link: str) -> Link:
     try:
         u = urlparse(link)
         paths = [p for p in u.path.split("/") if p]
-        query = parse_qs(u.query)
+        query = parse_qs(u.query, keep_blank_values=True)
     except ValueError:
         return Link()
 
     result = Link()
 
+    if (u.scheme or u.netloc) and (
+        u.scheme not in ("https", "http")
+        or u.hostname not in {"t.me", "www.t.me", "telegram.me", "www.telegram.me"}
+        or u.username is not None
+        or ":" in u.netloc
+    ):
+        return Link()
+    if not paths:
+        return result
+    if paths[0] == "c":
+        if len(paths) < 2 or not re.fullmatch(r"[1-9][0-9]{0,12}", paths[1]):
+            return Link()
+        # Grammers PeerId::channel uses the Bot API offset for all widths.
+        internal = int(paths[1])
+        if not (
+            internal <= 997_852_516_352
+            or 1_002_147_483_649 <= internal <= 3_000_000_000_000
+        ):
+            return Link()
+        result.group_id = -(1_000_000_000_000 + internal)
+        rest = paths[2:]
+    else:
+        if not re.fullmatch(
+            r"@?[A-Za-z][A-Za-z0-9_]{0,31}|-?[1-9][0-9]{0,18}", paths[0]
+        ):
+            return Link()
+        result.group_id = paths[0]
+        rest = paths[1:]
+    if len(rest) > 2 or any(
+        not re.fullmatch(r"[1-9][0-9]{0,9}", p) or int(p) >= 2**31 for p in rest
+    ):
+        return Link()
+    # Message links have two equivalent thread forms, in the path or query.
+    # Do not let malformed constraints degrade into a whole-chat link.
+    if len(rest) == 2:
+        result.topic_id = int(rest[0])
+    if "thread" in query:
+        threads = query["thread"]
+        if (
+            not rest
+            or len(threads) != 1
+            or not re.fullmatch(r"[1-9][0-9]{0,9}", threads[0])
+            or int(threads[0]) >= 2**31
+            or result.topic_id not in (None, int(threads[0]))
+        ):
+            return Link()
+        result.topic_id = int(threads[0])
     if "comment" in query:
-        result.group_id = paths[0]
-        result.comment_id = int(query["comment"][0])
-    elif len(paths) == 1 and paths[0] != "c":
-        result.group_id = paths[0]
-    elif len(paths) == 2:
-        if paths[0] == "c":
-            result.group_id = int(f"-100{paths[1]}")
-        else:
-            result.group_id = paths[0]
-            result.post_id = int(paths[1])
-    elif len(paths) == 3:
-        if paths[0] == "c":
-            result.group_id = int(f"-100{paths[1]}")
-            result.post_id = int(paths[2])
-        else:
-            result.group_id = paths[0]
-            result.topic_id = int(paths[1])
-            result.post_id = int(paths[2])
-    elif len(paths) == 4 and paths[0] == "c":
-        result.group_id = int(f"-100{paths[1]}")
-        result.topic_id = int(paths[2])
-        result.post_id = int(paths[3])
-
+        comments = query["comment"]
+        if (
+            not rest
+            or len(comments) != 1
+            or not re.fullmatch(r"[1-9][0-9]{0,9}", comments[0])
+            or int(comments[0]) >= 2**31
+        ):
+            return Link()
+        result.comment_id = int(comments[0])
+        # A comment is addressed in a different chat. Source thread IDs
+        # never select a destination in its linked discussion group.
+        result.topic_id = None
+    elif rest:
+        result.post_id = int(rest[-1])
     return result
 
 

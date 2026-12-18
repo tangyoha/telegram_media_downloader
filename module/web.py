@@ -1,6 +1,7 @@
 """web ui for media download"""
 
 import logging
+import secrets
 import os
 import threading
 
@@ -24,7 +25,7 @@ log.setLevel(logging.ERROR)
 
 _flask_app = Flask(__name__)
 
-_flask_app.secret_key = "tdl"
+_flask_app.secret_key = secrets.token_bytes(32)
 _login_manager = LoginManager()
 _login_manager.login_view = "login"
 _login_manager.init_app(_flask_app)
@@ -82,10 +83,11 @@ def init_web(app: Application):
         None.
     """
     global web_login_users
-    if app.web_login_secret:
-        web_login_users = {"root": app.web_login_secret}
-    else:
-        _flask_app.config["LOGIN_DISABLED"] = True
+    if not app.enable_web:
+        return
+    if not app.web_login_secret:
+        raise ValueError("missing_web_login_secret")
+    web_login_users = {"root": app.web_login_secret}
     if app.debug_web:
         threading.Thread(target=run_web_server, args=(app,)).start()
     else:

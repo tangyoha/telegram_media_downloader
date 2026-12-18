@@ -1,0 +1,167 @@
+name: Publish application from a version tag
+on:
+  push:
+    tags: ['v[0-9]*.[0-9]*.[0-9]*']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: publish-application-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    if: >-
+      github.repository == 'tangyoha/telegram_media_downloader' &&
+      github.event_name == 'push' && github.ref_type == 'tag' &&
+      !github.event.deleted
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      commit: ${{ steps.gate.outputs.commit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Check the new protected tag against the source and version
+        id: gate
+        env:
+          VALID_PUSH: ${{ github.ref_protected && github.event.created && !github.event.deleted && !github.event.forced }}
+          SOURCE_BRANCH: ${{ github.event.repository.default_branch }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          export LC_ALL=C
+          test "$VALID_PUSH" = true
+          test "$SOURCE_BRANCH" = "master"
+          test "$GITHUB_EVENT_NAME" = push
+          test "$GITHUB_REF" = "refs/tags/$GITHUB_REF_NAME"
+          n='(0|[1-9][0-9]*)'
+          version="v$n[.]$n[.]$n"
+          [[ "$GITHUB_REF_NAME" =~ ^${version}(-(alpha|beta|rc)[.]${n})?$ ]]
+          test ! -e .github/workflows/docker-publish.yml
+          test ! -e .github/workflows/docker-publish-release.yaml
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+          commit=$(git rev-parse --verify "$GITHUB_SHA^{commit}")
+          test "$(git rev-parse HEAD)" = "$commit"
+          test "$(git rev-parse --verify "$GITHUB_REF^{commit}")" = "$commit"
+          git show-ref --verify --quiet "refs/remotes/origin/$SOURCE_BRANCH"
+          git merge-base --is-ancestor "$commit" "refs/remotes/origin/$SOURCE_BRANCH"
+          python ci/verify.py check-tag --tag "$GITHUB_REF_NAME"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+  tested:
+    needs: verify
+    uses: ./.github/workflows/ci.yml
+    with:
+      save_images: true
+  dockerhub:
+    needs: [verify, tested]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: dockerhub
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: container-*
+          merge-multiple: true
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          version: v0.39.1
+      - name: Load only images from the tested workflow
+        run: |
+          set -euo pipefail
+          shopt -s nullglob dotglob
+          images=(*.tar.gz)
+          test "${#images[@]}" -eq 2
+          for arch in amd64 arm64; do
+            test -s "tmd-$arch.tar.gz"
+            docker load -i "tmd-$arch.tar.gz"
+            test "$(docker image inspect --format '{{.Architecture}}' "tmd-tested:$arch")" = "$arch"
+          done
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          username: ${{ secrets.DOCKER_HUB_USERNAME }}
+          password: ${{ secrets.DOCKER_HUB_ACCESS_TOKEN }}
+      - name: Publish the tested version and verify its two platforms
+        id: index
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo=tangyoha/telegram_media_downloader
+          version=${GITHUB_REF_NAME#v}
+          for arch in amd64 arm64; do
+            docker tag "tmd-tested:$arch" "$repo:$version-$arch"
+            docker push "$repo:$version-$arch"
+          done
+          docker buildx imagetools create --metadata-file index.json \
+            -t "$repo:$version" "$repo:$version-amd64" "$repo:$version-arm64"
+          digest=$(python3 -I -c 'import json; print(json.load(open("index.json"))["containerimage.descriptor"]["digest"])')
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          docker buildx imagetools inspect "$repo@$digest" --raw > manifest.json
+          python3 -I - <<'PY'
+          import json
+          with open("manifest.json") as stream:
+              platforms = [item["platform"] for item in json.load(stream)["manifests"]]
+          actual = sorted((p["os"], p["architecture"]) for p in platforms)
+          if actual != [("linux", "amd64"), ("linux", "arm64")]:
+              raise SystemExit(f"Unexpected platforms: {actual}")
+          PY
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+      - name: Promote this exact index only if the stable release still matches master
+        if: ${{ !contains(github.ref_name, '-') }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ needs.verify.outputs.commit }}
+          DIGEST: ${{ steps.index.outputs.digest }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF_NAME" =~ ^v(0|[1-9][0-9]*)[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)$ ]]
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          repo=tangyoha/telegram_media_downloader
+          head=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/master" --jq '.object.sha')
+          [[ "$head" =~ ^[0-9a-f]{40}$ ]]
+          if [[ "$head" != "$COMMIT" ]]; then
+            echo "master has moved. Keeping only the versioned image."
+            exit 0
+          fi
+          docker buildx imagetools create --metadata-file latest.json -t "$repo:latest" "$repo@$DIGEST"
+          latest=$(python3 -I -c 'import json; print(json.load(open("latest.json"))["containerimage.descriptor"]["digest"])')
+          test "$latest" = "$DIGEST"
+  release:
+    needs: [verify, dockerhub]
+    environment: release
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-app
+          path: dist
+      - working-directory: dist
+        env:
+          COMMIT: ${{ needs.verify.outputs.commit }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          export LC_ALL=C
+          shopt -s nullglob dotglob
+          files=(*)
+          test "${#files[@]}" -eq 2
+          bundle="telegram-media-downloader-${GITHUB_REF_NAME#v}-windows-x64.zip"
+          sha256sum -- "$bundle" | cmp - SHA256SUMS
+          sha256sum --check --strict SHA256SUMS
+          flags=()
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then
+            flags+=(--prerelease --latest=false)
+          fi
+          head=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/master" --jq '.object.sha')
+          [[ "$head" =~ ^[0-9a-f]{40}$ ]]
+          if [[ "$head" != "$COMMIT" && "$GITHUB_REF_NAME" != *-* ]]; then flags+=(--latest=false); fi
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes "${flags[@]}" "$bundle" SHA256SUMS
