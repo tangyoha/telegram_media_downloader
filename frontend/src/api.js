@@ -84,6 +84,7 @@ export function describe(code) {
   );
 }
 export async function api(path, body, signal) {
+  const requested = performance.now() / 1000;
   let res;
   try {
     res = await fetch('/api/' + path, {
@@ -127,6 +128,9 @@ export async function api(path, body, signal) {
   )
     throw new Error('request_failed');
   if (result.csrf) csrf = result.csrf;
-  if (result.phase) result.received = performance.now() / 1000;
+  if (result.phase) {
+    result.requested = requested;
+    result.received = performance.now() / 1000;
+  }
   return result;
 }

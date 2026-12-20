@@ -10,6 +10,33 @@
   color: var(--muted);
   background: var(--wash);
 }
+.qr-message {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 18px;
+  max-width: 82%;
+  font-size: 0.925rem;
+  line-height: 1.55;
+}
+.qr-code .qr-message svg {
+  width: 1.15rem;
+  height: 1.15rem;
+  background: transparent;
+  stroke-width: 2;
+}
+.qr-code .qr-message > svg {
+  width: 46px;
+  height: 46px;
+  color: var(--primary);
+  stroke-width: 1.7;
+}
+@keyframes qr-spin {
+  to { transform: rotate(360deg); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .qr-loader { animation: qr-spin 1.2s linear infinite; }
+}
 .auth > .auth-next {
   margin-top: 24px;
   width: min(100%, 340px);

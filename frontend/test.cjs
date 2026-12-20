@@ -58,7 +58,7 @@ async function test() {
     });
     page = await context.newPage();
     page.setDefaultTimeout(12000);
-    await page.addInitScript(() => {
+    await context.addInitScript(() => {
       const clock = Date.now;
       Date.now = () => clock() + 120000;
     });
@@ -145,22 +145,176 @@ async function test() {
     const shown = await page.locator('dialog pre').textContent();
     assert.ok(!shown.includes('local-only-secret') && !shown.includes('a'.repeat(32)));
     await page.keyboard.press('Escape');
+    let starts = 0, phones = 0, resends = 0, cancels = 0;
+    context.on('request', (request) => {
+      if (!request.url().endsWith('/api/login') || request.method() !== 'POST') return;
+      const data = request.postDataJSON();
+      if (data.action === 'start' && data.method === 'qr') starts++;
+      if (data.action === 'start' && data.method === 'phone') phones++;
+      if (data.action === 'resend') resends++;
+      if (data.action === 'cancel') cancels++;
+    });
+    const qr = page.locator('.qr-code svg[aria-label="Telegram 登录二维码"]');
+    const manual = () => btn('重新获取二维码');
+    const sample = () => qr.locator('path').last().getAttribute('d');
+    const simulate = (name) => py.stdin.write(name + '\n');
+    const visible = (value) => page.evaluate((show) => {
+      Object.defineProperty(document, 'hidden', { configurable: true, value: !show });
+      document.dispatchEvent(new Event('visibilitychange'));
+    }, value);
     await btn('返回登录');
     await title('通过二维码登录 Telegram');
-    await badResponse('login');
-    await btn('获取登录二维码');
-    await retryHint();
-    await title('通过二维码登录 Telegram');
-    await btn('获取登录二维码');
-    await page.locator('.qr-code svg').waitFor();
+    await qr.waitFor();
+    assert.equal(starts, 1);
     await snap('04-qr');
+    await page.reload();
+    await qr.waitFor();
+    assert.equal(starts, 1, 'reload must reuse the current QR');
+    const beforeQr = await sample();
+    simulate('expire');
+    await text('正在刷新二维码…');
+    assert.equal(await qr.count(), 0);
+    await page.getByText(/等待时间较长/).waitFor({ timeout: 20000 });
+    assert.equal(starts, 1, 'a slow refresh must not create another attempt');
+    simulate('rotate');
+    await qr.waitFor();
+    assert.notEqual(await sample(), beforeQr);
+    assert.equal(starts, 1, 'rotation may not start a new worker');
     await mobile();
     await snap('05-mobile-qr');
-    py.stdin.write('scan\n');
+
+    // A second tab shares the administrator session and must reuse its attempt.
+    const sibling = await context.newPage();
+    await sibling.goto(url);
+    await sibling.locator('.qr-code svg[aria-label]').waitFor();
+    assert.equal(starts, 1);
+    await btn('取消扫码');
+    await get('button', '重新获取二维码').waitFor();
+    await sibling.getByRole('button', { name: '重新获取二维码' }).waitFor();
+    await visible(false);
+    await visible(true);
+    await page.waitForTimeout(1250);
+    assert.equal(starts, 1, 'cancellation must survive visibility changes');
+    await sibling.close();
+    await desktop();
+    await btn('设置');
+    await btn('返回登录');
+    await get('button', '重新获取二维码').waitFor();
+    await btn(/^代理设置/);
+    await page.getByRole('dialog').waitFor();
+    await page.keyboard.press('Escape');
+    await page.reload();
+    await get('button', '重新获取二维码').waitFor();
+    await page.waitForTimeout(1250);
+    assert.equal(starts, 1, 'settings, proxy and reload must respect cancellation');
+    await badResponse('login');
+    await manual();
+    await retryHint();
+    await manual();
+    await qr.waitFor();
+    await btn(/^代理设置/);
+    await page.getByRole('dialog').waitFor();
+    const count = starts;
+    const duringEdit = await context.newPage();
+    await duringEdit.goto(url);
+    await duringEdit.getByText('另一个页面正在修改设置').waitFor();
+    await duringEdit.getByRole('button', { name: /^代理设置/ }).click();
+    await duringEdit.getByRole('dialog').waitFor();
+    await duringEdit.keyboard.press('Escape');
+    await duringEdit.getByText('另一个页面正在修改设置').waitFor();
+    const observer = await context.newPage();
+    await observer.goto(url);
+    await observer.getByText('另一个页面正在修改设置').waitFor();
+    await page.waitForTimeout(1200);
+    assert.equal(starts, count, 'closing a second editor must not clear the first one');
+    await observer.close();
+    await page.keyboard.press('Escape');
+    await qr.waitFor();
+    await duringEdit.locator('.qr-code svg[aria-label]').waitFor();
+    assert.equal(starts, count + 1, 'simultaneous startup must share one attempt');
+    await duringEdit.close();
+    await badResponse('state', { phase: 'cancelling' });
+    await text('正在取消…');
+    simulate('reap');
+    await text('上次扫码已结束');
+    await btn(/^代理设置/);
+    await page.getByRole('dialog').waitFor();
+    await page.keyboard.press('Escape');
+    await text('上次扫码已结束');
+    assert.equal(starts, count + 1, 'unsaved proxy settings must not restart a reaped attempt');
+    for (const [event, message] of [
+      ['qr_expired', '二维码已失效，请重新获取。'],
+      ['login_timeout', '登录已超时，请重新发起。'],
+    ]) {
+      await manual();
+      await qr.waitFor();
+      const total = starts;
+      simulate(event);
+      await text(message);
+      await page.waitForTimeout(1250);
+      assert.equal(starts, total, 'terminal errors require manual retry');
+    }
+    await manual();
+    await qr.waitFor();
+    simulate('throttle');
+    await get('button', '重新获取二维码').waitFor();
+    const limited = starts;
+    await page.waitForFunction(() => !document.querySelector('.qr-message button')?.disabled);
+    await page.waitForTimeout(1200);
+    assert.equal(starts, limited);
+    await manual();
+    await qr.waitFor();
+    await btn('使用手机号登录');
+    await field('手机号码').waitFor();
+    await page.waitForTimeout(1200);
+    assert.equal(starts, limited + 1);
+    await btn('使用二维码登录');
+    await qr.waitFor();
+    // Deliver a pre-scan response after the reactivated tab has entered 2FA.
+    async function delaySnapshot() {
+      let caught, release;
+      const pending = new Promise((resolve) => { caught = resolve; });
+      const hold = new Promise((resolve) => { release = resolve; });
+      await page.route('**/api/state', async (route) => {
+        const response = await route.fetch();
+        caught();
+        await hold;
+        await route.fulfill({ response });
+      }, { times: 1 });
+      await pending;
+      return release;
+    }
+    const release = await delaySnapshot();
+    await visible(false);
+    await qr.waitFor({ state: 'detached' });
+    const scanned = starts;
+    simulate('scan');
+    await visible(true);
     await title('两步验证');
+    release();
+    await page.waitForTimeout(300);
+    await title('两步验证');
+    assert.equal(await qr.count(), 0);
+    assert.equal(starts, scanned);
+    await btn('取消登录');
+    await manual();
+    await qr.waitFor();
+    // The server has accepted a scan while this tab is still rendering QR.
+    const accepted = starts, beforeCancel = cancels;
+    const finish = await delaySnapshot();
+    simulate('scan');
+    await page.waitForFunction(async () =>
+      (await (await fetch('/api/state', { cache: 'no-store' })).json()).phase === 'password');
+    await btn(/^代理设置/);
+    await title('两步验证');
+    finish();
+    assert.equal(cancels, beforeCancel, 'never cancel an unseen 2FA challenge');
+    assert.equal(await page.getByRole('dialog').count(), 0);
+    assert.deepEqual([phones, resends], [0, 0]);
     await btn('取消登录');
     await title('通过二维码登录 Telegram');
     await btn('使用手机号登录');
+    await mobile();
     await field('手机号码').fill('2025550199');
     await get('combobox', '国家或地区').click();
     await page.locator('.choices input').fill('United States');
@@ -183,6 +337,8 @@ async function test() {
     await field('两步验证密码').fill('test-only');
     await btn('登录');
     await title('全部任务');
+    assert.equal(starts, accepted, 'no QR while entering SMS, password or connected');
+    assert.deepEqual([phones, resends], [1, 1], 'phone and resend require explicit actions');
     await desktop();
     await text('channel_archive · #30');
     await btn('新建任务');

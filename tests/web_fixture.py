@@ -166,8 +166,32 @@ async def run(root):
             msg = await asyncio.to_thread(sys.stdin.readline)
             if not msg or msg.strip() == "close":
                 break
-            if msg.strip() == "scan" and controller.attempt:
-                controller.attempt.pipe.events.put_nowait({"event": "password"})
+            attempt = controller.attempt
+            if not attempt:
+                continue
+            command = msg.strip()
+            if command == "scan":
+                attempt.pipe.events.put_nowait({"event": "password"})
+            elif command in ("expire", "rotate"):
+                attempt.pipe.events.put_nowait(
+                    {
+                        "event": "qr",
+                        "token": (
+                            "not-a-real-login"
+                            if command == "expire"
+                            else "rotated-sample"
+                        ),
+                        "expires": int(time.time())
+                        + (-1 if command == "expire" else 60),
+                    }
+                )
+            elif command == "reap":
+                await controller.cancel(attempt.owner)
+            elif command in ("qr_expired", "login_timeout"):
+                await controller.cancel(attempt.owner)
+                controller.error = command
+            elif command == "throttle":
+                attempt.pipe.events.put_nowait({"event": "flood", "seconds": 2})
     finally:
         await controller.close()
         await asyncio.gather(task, return_exceptions=True)

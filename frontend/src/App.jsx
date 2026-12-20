@@ -14,6 +14,7 @@ import { Brand, Modal, Confirm, IconButton, NetworkIcon } from './Controls';
 import { SettingsContent, pages } from './Settings';
 import { ProxyDialog, cleanProxy } from './Proxy';
 import Auth, { Unlock } from './Auth';
+import { useQrLogin } from './useQrLogin';
 import Tasks, { blankFilter } from './Tasks';
 import { kinds } from './JobDialogs';
 import { validate, hasDiff, labelProxy } from './settingsModel';
@@ -133,6 +134,8 @@ function App() {
     [busy, setBusy] = useState(false),
     [mobile, expand] = useState(false),
     [quick, openQuick] = useState(false),
+    [visible, setVisible] = useState(() => !document.hidden),
+    [fresh, setFresh] = useState(false),
     [leave, leaving] = useState(null),
     [exit, exiting] = useState(false),
     [error, showError] = useState(''),
@@ -147,6 +150,12 @@ function App() {
     identity = state?.account,
     dirty = settings && hasDiff(draft, settings),
     feedback = describe(error);
+  const qr = useQrLogin({
+    state, busy, feedback, perform, updateState,
+    enabled: !!settings?.appId && settings.hasApiHash && route.page === 'login' &&
+      visible && fresh && !disconnected && !exit && !quick,
+    editing: !!config && !signed && (quick || route.page === 'settings'),
+  });
   const notify = (msg) => {
     say(msg);
     clearTimeout(timeout.current);
@@ -177,6 +186,7 @@ function App() {
     setConfig(null);
     change(null);
     updateState(null);
+    setFresh(false);
     setJobs({ items: [], samples: [], paused: false });
     setFilter(blankFilter);
     exiting(false);
@@ -228,7 +238,9 @@ function App() {
       setAvailable(false);
       const [s, c] = await Promise.all([api('state'), api('settings')]);
       setAvailable(true);
+      if (password !== undefined) qr.reset();
       updateState(s);
+      setFresh(!document.hidden);
       load(c);
     });
   }
@@ -236,7 +248,16 @@ function App() {
     bootstrap();
   }, []);
   useEffect(() => {
-    if (!config || busy) return;
+    function visibility() {
+      // Never render a pre-suspend QR while the tab rechecks the server.
+      setFresh(false);
+      setVisible(!document.hidden);
+    }
+    document.addEventListener('visibilitychange', visibility);
+    return () => document.removeEventListener('visibilitychange', visibility);
+  }, []);
+  useEffect(() => {
+    if (!config || busy || !visible) return;
     let live = true,
       timer;
     const controller = new AbortController();
@@ -244,11 +265,18 @@ function App() {
     const current = () => live && snapshot === generation.current;
     async function read() {
       if (!current()) return;
+      let delay = route.page === 'settings' ? 3500 : 1000;
       try {
         if (!document.hidden) {
           const s = await api('state', undefined, controller.signal);
           if (!current()) return;
+          if (document.hidden) return;
           updateState(s);
+          setFresh(true);
+          // Only poll the local coordinator more often while the first or
+          // next code is imminent. Rust alone contacts Telegram for renewal.
+          const left = s.expires - s.serverTime;
+          if (s.phase === 'starting' || (s.phase === 'qr' && left < 1 && left > -3)) delay = 250;
           if (s.phase === 'connected' && route.page === 'tasks') {
             const tasks = await api('tasks', undefined, controller.signal);
             if (!current()) return;
@@ -264,7 +292,7 @@ function App() {
         }
         offline(true);
       }
-      if (current()) timer = setTimeout(read, route.page === 'settings' ? 3500 : 1000);
+      if (current()) timer = setTimeout(read, delay);
     }
     read();
     return () => {
@@ -272,7 +300,7 @@ function App() {
       controller.abort();
       clearTimeout(timer);
     };
-  }, [config, busy, route.page]);
+  }, [config, busy, route.page, visible]);
   useEffect(() => {
     if (!config) return;
     if ((signed && route.page === 'login') || (!signed && route.page === 'tasks')) applyNav(parent(), false);
@@ -288,16 +316,15 @@ function App() {
       updateState(await api('login', { ...packet, ...proof }));
     });
   }
-  async function configure(fn) {
-    if (working.current) return;
-    if (state?.attempt && !(await doLogin({ action: 'cancel' }))) return;
-    return fn();
+  function configure(show) {
+    async function open(signal) {
+      load(await api('settings', undefined, signal));
+      show();
+    }
+    return perform(() => signed ? open() : qr.beginEdit(open));
   }
   const refresh = () => perform(async () => load(await api('settings')));
-  const proxyOpen = () =>
-    configure(async () => {
-      if (await refresh()) openQuick(true);
-    });
+  const proxyOpen = () => configure(() => openQuick(true));
   async function nav(next, push = true) {
     if (working.current) return;
     expand(false);
@@ -307,9 +334,7 @@ function App() {
     }
     if (next.page === 'settings' && route.page !== 'settings') {
       if (!push) history.replaceState(null, '', path(route));
-      return configure(async () => {
-        if (await refresh()) applyNav(next, push);
-      });
+      return configure(() => applyNav(next, push));
     }
     applyNav(next, push);
   }
@@ -340,6 +365,7 @@ function App() {
       }
       const saved = await api('settings', { revision: config.revision, patch });
       load(saved);
+      if (!signed && ['proxy', 'appId', 'apiHash'].some((key) => key in patch)) qr.allow();
       notify(saved.restart ? '已保存，请重启下载器以应用更改' : '设置已保存');
     });
   }
@@ -412,7 +438,8 @@ function App() {
     <>
       {route.page === 'login' || (route.page === 'tasks' && !signed) ? (
         <Auth
-          {...{ state, logout, busy, feedback }}
+          {...{ state, logout, busy, feedback, qr }}
+          fresh={visible && fresh && !disconnected}
           clearError={() => showError('')}
           proxy={settings.proxy}
           act={doLogin}

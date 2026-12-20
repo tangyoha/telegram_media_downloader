@@ -11,6 +11,7 @@ import {
   LogOut,
   Settings,
   RefreshCw,
+  LoaderCircle,
 } from 'lucide-react';
 import { Brand, TextField, Secret, Combo, IconButton, ErrorLine, ConfigLink } from './Controls';
 import { ProxyLink } from './Proxy';
@@ -89,16 +90,68 @@ export function Unlock({ unlock, feedback, busy, available, retry }) {
   );
 }
 
-export default function Auth({ state, proxy, openProxy, settings, act, logout, busy, feedback, clearError }) {
-  const [mode, setMode] = useState('qr'),
-    [country, region] = useState('CN'),
+function QrPanel({ state, fresh, qr, clock, wait, hint }) {
+  const [slow, setSlow] = useState(false);
+  // Use the server clock, and bound transit time by the request start.
+  // Date.now() on the browser can be minutes ahead of Telegram.
+  const [elapsed, expire] = useState(null);
+  const codeKey = state.attempt + '/' + state.step;
+  const deadline = (state.requested ?? state.received) + (state.expires - state.serverTime) - 0.15;
+  const valid = fresh && state.phase === 'qr' && !!state.token && elapsed !== codeKey &&
+    Number.isFinite(deadline) && deadline > Math.max(clock, performance.now() / 1000);
+  useEffect(() => {
+    if (!valid) return;
+    const id = setTimeout(() => expire(codeKey), Math.max(0, deadline * 1000 - performance.now()));
+    return () => clearTimeout(id);
+  }, [codeKey, deadline, valid]);
+  const loading = !fresh || qr.loading || !!state.attempt;
+  useEffect(() => {
+    setSlow(false);
+    if (!fresh || valid || !loading) return;
+    const timer = setTimeout(() => setSlow(true), 15000);
+    return () => clearTimeout(timer);
+  }, [valid, loading, fresh]);
+  if (valid) return (
+    <div className="qr-code" aria-label="Telegram 登录二维码" role="img">
+      <QRCodeSVG title="Telegram 登录二维码" aria-label="Telegram 登录二维码"
+        value={'tg://login?token=' + state.token}
+        size={280} level="M" marginSize={4} fgColor="#101921" />
+    </div>
+  );
+  return (
+    <div className="qr-code pending">
+      {loading ? (
+        <div role="status" className="qr-message">
+          <LoaderCircle className="qr-loader" aria-hidden="true" />
+          {slow ? '等待时间较长，请检查代理或取消扫码后重试。' :
+            !fresh ? '正在同步登录状态…' :
+            state.phase === 'qr' ? '正在刷新二维码…' : '正在加载二维码…'}
+        </div>
+      ) : (
+        <div className="qr-message">
+          <QrCode aria-hidden="true" />
+          {qr.waitingForEditor ? <span role="status">另一个页面正在修改设置</span> :
+            qr.ended && !hint ? <span role="status">上次扫码已结束</span> : null}
+          <button className="btn primary" disabled={!qr.canStart || wait > 0}
+            onClick={() => qr.start(true)}>
+            <RefreshCw size={18} />重新获取二维码
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default function Auth({ state, proxy, openProxy, settings, act, logout, busy, feedback, clearError, fresh, qr }) {
+  const { mode, setMode } = qr;
+  const [country, region] = useState('CN'),
     [phone, number] = useState(''),
     [value, input] = useState(''),
     [eyes, show] = useState(false),
     [clock, tick] = useState(() => performance.now() / 1000);
   const now = (state.serverTime || 0) + Math.max(0, clock - state.received);
   const kind = state.phase;
-  const step = kind === 'required' ? mode : kind;
+  const step = kind === 'required' || (kind === 'starting' && mode === 'qr') ? mode : kind;
   const dial = '+' + getCountryCallingCode(country);
   const phoneValue = phone.trim().replace(/[()\s-]/g, '');
   const full = phoneValue.startsWith('+') ? phoneValue : dial + phoneValue;
@@ -127,12 +180,15 @@ export default function Auth({ state, proxy, openProxy, settings, act, logout, b
       input('');
     }
   };
-  function switchMode(next) {
+  async function switchMode(next, resume = false) {
+    if (busy) return;
     clearError();
-    setMode(next);
+    if (!resume) qr.pause();
     input('');
     number('');
-    if (alive) act({ action: 'cancel' });
+    if (alive && !(await act({ action: 'cancel' }))) return;
+    setMode(next);
+    if (resume) await qr.start(true);
   }
   return (
     <div className="login-screen">
@@ -161,23 +217,7 @@ export default function Auth({ state, proxy, openProxy, settings, act, logout, b
         )}
         {step === 'qr' && (
           <>
-            {state.token && state.expires > now ? (
-              <div className="qr-code" aria-label="Telegram 登录二维码" role="img">
-                <QRCodeSVG
-                  title="Telegram 登录二维码"
-                  aria-label="Telegram 登录二维码"
-                  value={'tg://login?token=' + state.token}
-                  size={280}
-                  level="M"
-                  marginSize={4}
-                  fgColor="#101921"
-                />
-              </div>
-            ) : state.token ? (
-              <div className="qr-code pending">正在刷新二维码…</div>
-            ) : (
-              <img className="auth-art" src={logo} alt="" />
-            )}
+            <QrPanel {...{ state, fresh, qr, clock, wait, hint }} />
             <h1>通过二维码登录 Telegram</h1>
             <ol className="steps">
               <li>
@@ -198,16 +238,6 @@ export default function Auth({ state, proxy, openProxy, settings, act, logout, b
                 <span>扫描二维码，确认授权此下载器</span>
               </li>
             </ol>
-            {!state.token && (
-              <button
-                className="btn primary auth-next"
-                onClick={() => act({ action: 'start', method: 'qr' })}
-                disabled={busy || wait > 0}
-              >
-                <QrCode size={20} />
-                获取登录二维码
-              </button>
-            )}
             <button className="auth-switch" disabled={busy} onClick={() => switchMode('phone')}>
               <Smartphone size={19} />
               使用手机号登录
@@ -247,7 +277,7 @@ export default function Auth({ state, proxy, openProxy, settings, act, logout, b
                 发送验证码
               </button>
             </form>
-            <button className="auth-switch" onClick={() => switchMode('qr')} disabled={busy}>
+            <button className="auth-switch" onClick={() => switchMode('qr', true)} disabled={busy}>
               <QrCode size={19} />
               使用二维码登录
             </button>
