@@ -23,7 +23,19 @@ export function duration(seconds) {
         ? Math.floor(n / 60) + ' 分 ' + (n % 60) + ' 秒'
         : Math.max(1, n) + ' 秒';
 }
+// A paused request has no trustworthy byte counts until the worker resumes.
+export function pendingVerification(j) {
+  return (
+    j.kind === 'download' &&
+    j.from === 'web' &&
+    j.state === 'paused' &&
+    j.msg > 0 &&
+    (!j.end || j.end === j.msg) &&
+    !j.total && !j.done && !j.verified && !j.completed
+  );
+}
 export function sizePair(j) {
+  if (pendingVerification(j)) return '继续后核验';
   if (!j.total) return j.files ? j.completed + ' / ' + j.files + ' 个文件' : '等待文件信息';
   const g = j.total >= 2048;
   const fmt = (n) => (g ? (n / 1024).toFixed(2) : n.toFixed(1));

@@ -27,7 +27,7 @@ from module.app import (
 from module.filter import Filter
 from module.language import Language, _t
 from module.state_files import atomic_yaml
-from module.user_client import RustUserClient, operator_can_access, user_problem
+from module.user_client import RustUserClient, delivery_feedback, operator_can_access, user_problem
 from module.user_delivery import batches, forward_batch
 from module.user_listeners import ListenerStore
 from module.topic_scope import batch_link, resolve_topic, scope_label
@@ -1179,7 +1179,7 @@ async def forward_message_impl(
         await client.edit_message_text(
             message.from_user.id,
             node.reply_message_id,
-            f"{_t('Error forwarding message')} ({user_problem(exc)})",
+            f"{_t('Error forwarding message')} {delivery_feedback(exc)}",
         )
     else:
         node.web_done = not node.is_stop_transmission

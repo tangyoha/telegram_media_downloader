@@ -166,10 +166,19 @@ async def run(root):
             msg = await asyncio.to_thread(sys.stdin.readline)
             if not msg or msg.strip() == "close":
                 break
+            command = msg.strip()
+            if command == "feedback" and controller.registry:
+                for n, origin, end in [(1, "web", 1), (2, "web", 2), (3, "web", 4), (4, "config", 4)]:
+                    node = TaskNode("resume_check", start_offset_id=n, end_offset_id=end)
+                    node.pause(True)
+                    node.total_task = int(n != 1)
+                    controller.registry.attach(node, origin)
+                upload = TaskNode("sent_before", upload_telegram_chat_id=-1002233)
+                controller.registry.attach(upload, "config").error = "operation_payload_mismatch"
+                continue
             attempt = controller.attempt
             if not attempt:
                 continue
-            command = msg.strip()
             if command == "scan":
                 attempt.pipe.events.put_nowait({"event": "password"})
             elif command in ("expire", "rotate"):

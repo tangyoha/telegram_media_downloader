@@ -31,7 +31,7 @@ from module.pyrogram_extension import (
     set_meta_data,
     update_cloud_upload_stat,
 )
-from module.user_client import LoginRequired, RustUserClient, user_problem
+from module.user_client import LoginRequired, RustUserClient, delivery_feedback, user_problem
 from module.user_message import UserMessage
 from module.topic_scope import caption_key, eligible
 from module.web import init_web
@@ -853,7 +853,7 @@ async def download_all_chat(client: pyrogram.Client):
             if value.node.web_job:
                 value.node.web_job.error = user_problem(e)
             app.download_failed = True
-            logger.warning("History task failed ({})", user_problem(e))
+            logger.warning("History task failed {}", delivery_feedback(e))
         finally:
             value.need_check = True
 

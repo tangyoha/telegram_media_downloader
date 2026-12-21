@@ -9,6 +9,7 @@ from pathlib import Path
 from loguru import logger
 
 from module.app import DownloadStatus
+from module.language import DELIVERY_CONFLICT, _t
 from module.config_yaml import ConfigError, local_proxy
 from module.engine_contract import ENGINE_VERSION, matches_engine
 from module.download_stat import (
@@ -51,6 +52,14 @@ def user_problem(exc):
     ) and re.fullmatch(r"[a-z][a-z_]{1,55}", str(exc)):
         return str(exc)
     return type(exc).__name__
+
+
+def delivery_feedback(exc):
+    """Add advice to human-facing messages, never to the Web error code."""
+    code = user_problem(exc)
+    if code == "operation_payload_mismatch":
+        return f"({code}) {_t(DELIVERY_CONFLICT)}"
+    return f"({code})"
 
 
 def _sdk():

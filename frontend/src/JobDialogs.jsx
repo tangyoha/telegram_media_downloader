@@ -1,7 +1,7 @@
 import React, { useState, useRef } from 'react';
 import { Download, Forward, Radio, Play, Pause, RotateCw, Trash2, ArrowRight, Square } from 'lucide-react';
 import { Combo, Modal, Confirm, TextField, ErrorLine } from './Controls';
-import { kindName, sourceName, statusText, size, pc, elapsed, when, titleOf } from './jobs';
+import { kindName, sourceName, statusText, size, pc, elapsed, when, titleOf, pendingVerification } from './jobs';
 import { peerOK } from './settingsModel';
 import { describe } from './api';
 
@@ -185,6 +185,7 @@ export function Details({ job: j, close, control, busy, feedback }) {
   const cmd = jobAction(j),
     d = j.kind === 'download',
     live = j.kind === 'listen',
+    pending = pendingVerification(j),
     remove = confirm === 'remove';
   return (
     <Modal
@@ -262,8 +263,8 @@ export function Details({ job: j, close, control, busy, feedback }) {
         {d ? (
           <>
             <Row label="文件总量">{j.total ? size(j.total) : '—'}</Row>
-            <Row label="已下载">{size(j.done)}</Row>
-            <Row label="已验证">{size(j.verified)}</Row>
+            <Row label="已下载">{pending ? '继续后核验' : size(j.done)}</Row>
+            <Row label="已验证">{pending ? '待核验' : size(j.verified)}</Row>
             <Row label="下载速度">{j.state === 'active' ? j.rate.toFixed(2) + ' MiB/s' : '—'}</Row>
             {j.state === 'active' && <Row label="预计剩余">{elapsed(j)}</Row>}
             <Row label="已完成文件">
@@ -274,7 +275,10 @@ export function Details({ job: j, close, control, busy, feedback }) {
         ) : (
           <>
             <Row label="目标频道">{j.dest || '—'}</Row>
-            <Row label="转发方式">{j.mode === 'copy' ? '复制消息' : '原样转发'}</Row>
+            <Row label="投递方式">
+              {j.mode === 'copy' ? '复制消息' : j.mode === 'forward' ? '原样转发'
+                : j.from === 'config' ? '重新上传' : '按配置转发'}
+            </Row>
             {live && <Row label="最近检查到的消息">{j.cursor == null ? '—' : '#' + j.cursor}</Row>}
             <Row label="最近活动">{j.last == null ? '—' : when(j.last)}</Row>
           </>

@@ -23,7 +23,17 @@ def set_language(language: Language):
     _language = language
 
 
+DELIVERY_CONFLICT = (
+    "This item conflicts with an existing delivery record and was not sent again. "
+    "Check the destination and the original delivery method. Do not clear the delivery history."
+)
+
 translations = {
+    DELIVERY_CONFLICT: [
+        "这条消息与已有投递记录冲突，本次未再次发送。请核对目标和原投递方式，勿清空投递记录。",
+        "Это сообщение конфликтует с существующей записью об отправке. Повторной отправки не было. Проверьте получателя и исходный способ отправки. Не очищайте историю отправок.",
+        "Це повідомлення конфліктує з наявним записом про надсилання. Його не надіслано повторно. Перевірте одержувача й початковий спосіб надсилання. Не очищуйте історію надсилань.",
+    ],
     "Source topic": ["来源话题", "Тема источника", "Тема джерела"],
     "Check a filter for one command": [
         "校验单次命令的筛选条件", "Проверить фильтр одной команды", "Перевірити фільтр однієї команди",

@@ -388,7 +388,7 @@ function SettingsBody({ page, s, update, hasError, signed, login, logout, identi
             </>
           )}
         </Section>
-        <Section title="消息转发">
+        <Section title="消息转发" info="同一条消息发往同一目标时，改用另一种方式可能触发防重复投递保护。请先核对目标中的消息。">
           <Combo
             label="默认转发方式"
             options={[

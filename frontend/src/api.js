@@ -64,6 +64,7 @@ const errors = {
   listener_exists: '此监听已存在。',
   listener_cycle: '不能创建会循环转发的监听规则。',
   listener_blocked: '监听已停止，请核对来源和目标。',
+  operation_payload_mismatch: '这条消息与已有投递记录冲突，本次未再次发送。请核对目标和原投递方式，勿清空投递记录。',
   invalid_delivery_peer: '此来源或目标不可用。',
   content_protected: '来源内容受保护，无法转发。',
   permission_denied: '当前账号没有目标频道的发送权限。',

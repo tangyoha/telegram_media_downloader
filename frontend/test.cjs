@@ -352,6 +352,7 @@ async function test() {
     await text('minios-test.iso');
     await btn(/暂停 · minios-test/);
     await get('button', /继续 · minios-test/).waitFor();
+    assert.equal(await page.getByText('继续后核验', { exact: true }).count(), 0);
     await btn(/继续 · minios-test/);
     await get('button', /暂停 · minios-test/).waitFor();
     await btn('暂停下载队列');
@@ -389,6 +390,7 @@ async function test() {
     ]) {
       await btn(name);
       await title(name);
+      if (name === 'Bot 与转发') await text('同一条消息发往同一目标时，改用另一种方式可能触发防重复投递保护。请先核对目标中的消息。');
       assert.ok(await page.locator('.settings-main').isVisible());
     }
     await btn('下载与筛选');
@@ -445,6 +447,18 @@ async function test() {
     await page.reload();
     await title('全部任务');
     await text('minios-test.iso');
+    simulate('feedback');
+    await text('继续后核验');
+    assert.equal(await page.locator('.job-progress').getByText('继续后核验').count(), 2);
+    await btn('任务详情 · 消息 #1');
+    const details = page.getByRole('dialog');
+    await details.getByText('继续后核验', { exact: true }).waitFor();
+    assert.doesNotMatch(await details.innerText(), /0\.0 MiB/);
+    await page.keyboard.press('Escape');
+    await btn(/任务详情 · sent_before/);
+    await text('这条消息与已有投递记录冲突，本次未再次发送。请核对目标和原投递方式，勿清空投递记录。');
+    await details.getByText('重新上传', { exact: true }).waitFor();
+    await page.keyboard.press('Escape');
     assert.equal(await page.locator('select').count(), 0);
     assert.deepEqual(
       await page.evaluate(() => [localStorage.length, sessionStorage.length, document.cookie]),
