@@ -673,7 +673,7 @@ class UserTests(IpcFixture):
                 member["file"]["sha256"], hashlib.sha256(b"test").hexdigest()
             )
         self.assertEqual(request.kwargs["mode"], "upload")
-        self.assertTrue(request.kwargs["cleanup"])
+        self.assertIs(request.kwargs["cleanup"], False)
         self.assertEqual(
             YAML().load(Path(self.app.config_file))["chat"][0]["last_read_message_id"],
             10,
@@ -735,10 +735,12 @@ class UserTests(IpcFixture):
             )
             query = NS(
                 data=f"stop_listen_forward task {resumed.task_id}",
+                answer=AsyncMock(),
                 from_user=NS(id=OWNER),
                 message=NS(id=44, chat=NS(id=OWNER)),
             )
             await bot.on_query_handler(self.bot, query)
+            query.answer.assert_awaited_once_with()
             self.assertFalse(b.listen_forward_chat)
             self.assertEqual(list(b.listeners.restore(b)), [])
 

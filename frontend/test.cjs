@@ -322,7 +322,12 @@ async function test() {
     await snap('06-mobile-phone');
     await btn('发送验证码');
     await title('输入验证码');
+    // A resend replaces the keyed input. The old button may still be visible
+    // while the previous step is being retired.
+    const previousCode = await field('验证码').elementHandle();
     await btn('重新发送验证码');
+    await page.waitForFunction((input) => !input.isConnected, previousCode);
+    await previousCode.dispose();
     await get('button', '重新发送验证码').waitFor();
     await field('验证码').fill('00000');
     await btn('下一步');

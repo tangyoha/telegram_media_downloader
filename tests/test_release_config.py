@@ -25,11 +25,20 @@ class TestReleaseConfig(IpcFixture):
                 path.write_text(base + f"after_upload_telegram_delete: {value}\n", encoding="utf8")
                 with self.assertRaisesRegex(ConfigError, "after_upload_telegram_delete"):
                     self.app.load_config()
-        for value, expected in [("", True), ("true", True), ("false", False)]:
+        for value, expected in [("", False), ("true", True), ("", False), ("false", False)]:
             option = f"after_upload_telegram_delete: {value}\n" if value else ""
             path.write_text(base + option, encoding="utf8")
             self.app.load_config()
             self.assertIs(self.app.after_upload_telegram_delete, expected)
+
+    async def test_confirmed_upload_requests_cleanup_only_when_enabled(self):
+        engine = await self.connected()
+        self.rule(upload_telegram_chat_id=DST)
+        engine.content = [row()]
+        self.app.after_upload_telegram_delete = True
+        await md.download_all_chat(self.client)
+        engine.deliver.assert_awaited_once()
+        self.assertIs(engine.deliver.await_args.kwargs["cleanup"], True)
 
     async def test_runtime_non_boolean_never_requests_cleanup(self):
         engine = await self.connected()

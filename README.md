@@ -74,6 +74,14 @@ web_login_secret: "REPLACE_WITH_A_RANDOM_PRIVATE_PASSWORD"
 
 Plain HTTP is restricted to loopback. For a remote server run `ssh -N -L 5000:127.0.0.1:5000 user@server` on your computer and open the local Web UI. For a TLS reverse proxy, pin `web_public_origin` to an exact origin such as `https://downloads.example.org` and `web_trusted_proxies` to the actual proxy addresses, for example `["127.0.0.1/32"]`. Overwrite `Host` with the public hostname and any non-default port and `X-Forwarded-Proto` with `https`. Keep the HTTP port private.
 
+### Resume a Web download after a restart
+
+Keep the same Telegram account, session directory and download folder. The downloader restores unfinished single-message local downloads created in the Web UI, fetches the message again and lets Rust verify existing parts. For downloads started before this feature, submit the link once more.
+
+- An individual or global pause leaves unfinished Web downloads paused individually after restart. Resume them from Tasks. Completed and stopped jobs stay closed.
+- A changed source, attachment, output folder or naming rule can block automatic recovery. Review the current settings before retrying, or remove the task to leave its files in place.
+- Cloud-enabled downloads and one-time forwards are excluded. Bot and YAML jobs follow their existing workflows. Listener rules are saved separately.
+
 ### Batch downloads and terminal sign-in
 
 This example selects [MiniOS News message 354](https://t.me/minios_news/354). The range includes both endpoints. Set `end_message_id: 0` for an open-ended range. Omit `proxy` for a direct connection.
@@ -101,7 +109,7 @@ With the Web UI off, run `python media_downloader.py` in a terminal. Supply [API
 
 ### Upgrade and recovery
 
-- `after_upload_telegram_delete` requires a YAML boolean. Use unquoted `false` to keep the local copy. The default remains `true`.
+- `after_upload_telegram_delete` accepts YAML booleans only. Telegram reuploads now keep the local copy by default. Earlier versions deleted it when this option was omitted. Set `true` to clean up after a confirmed upload. Existing explicit `true` and `false` values still apply. Cloud uploads use a separate cleanup option.
 - Review existing filters containing dates in filenames. Older versions may have changed a saved expression irreversibly. Restoring operator access pauses rules that form a cycle and retains their cursors. Remove conflicting rules with `/stop` before restarting or registering again.
 - Oversized copies and uploads fail explicitly. Review the original text, entities and suffix. After a title change only a verified, confirmed delivery can be reused. For a legacy record with a conflicting path, verify the receipt and restore the original path. Keep the journal to avoid duplicate sends.
 - Keep hidden `.tdl-*` files with downloads. Older files without an ownership receipt remain on disk after upload. A direct Bot attachment with an existing file of the same size is downloaded into private staging for comparison. Identical bytes are skipped and a content conflict leaves the existing file untouched.

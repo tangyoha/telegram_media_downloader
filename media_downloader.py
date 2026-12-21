@@ -381,7 +381,7 @@ def _same_attachment(target: Path, partial: Path, size: int) -> bool:
 
 
 async def save_msg_to_file(
-    app, chat_id: Union[int, str], message: pyrogram.types.Message
+    app, chat_id: Union[int, str], message: pyrogram.types.Message, *, web_job=None
 ):
     """Write message text into file"""
     dirname = validate_title(
@@ -394,8 +394,10 @@ async def save_msg_to_file(
     # Text output has no transfer receipt. Never overwrite an existing file.
     folder = Path(file_save_path).resolve()
     folder.relative_to(Path(app.save_path).resolve())
-    folder.mkdir(parents=True, exist_ok=True)
     target = folder / f"{message.id}.txt"
+    if web_job:
+        web_job.pin_output(target)
+    folder.mkdir(parents=True, exist_ok=True)
     if target.is_symlink():
         raise ValueError("unsafe_path")
     payload = (message.text or "").encode("utf-8")
@@ -427,7 +429,11 @@ async def download_task(
     )
 
     if app.enable_download_txt and message.text and not message.media:
-        download_status, file_name = await save_msg_to_file(app, node.chat_id, message)
+        download_status, file_name = await save_msg_to_file(
+            app, node.chat_id, message, web_job=node.web_job
+        )
+        if node.web_job and download_status is DownloadStatus.SkipDownload and file_name:
+            node.web_job.verified_skip = True
 
     file_size = os.path.getsize(file_name) if file_name else 0
 
@@ -557,6 +563,8 @@ async def download_media(
                 if media_id is not None:
                     # The wheel owns verification, publication and the retry budget.
                     # Never start a second download after a Rust error.
+                    if node.web_job:
+                        node.web_job.pin_output(file_name)
                     return await rust.download(
                         message,
                         media_id,
@@ -715,6 +723,10 @@ async def consume_download(client, message, node):
             await report_bot_download_status(
                 node.bot, node, DownloadStatus.FailedDownload, 0
             )
+    # Cancellation exits before here. During drain, IPC errors can resemble a
+    # regular failure, so settlement also checks the application lifecycle.
+    if node.web_job and node.web_origin == "web":
+        node.web_job.finish_download()
 
 
 async def worker(client: pyrogram.client.Client):

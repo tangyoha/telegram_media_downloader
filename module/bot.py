@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+import re
 import sqlite3
 from contextlib import closing
 from pathlib import Path
@@ -1389,6 +1390,17 @@ async def stop(client: pyrogram.Client, message: pyrogram.types.Message):
     )
 
 
+CALLBACK_TIMEOUT = 2.0
+
+
+def _can_stop(caller, task_type):
+    return (
+        _bot.is_running
+        and caller in _bot.allowed_user_ids
+        and (not _bot.downloads_only or task_type is TaskType.Download)
+    )
+
+
 async def stop_task(
     client: pyrogram.Client,
     query: pyrogram.types.CallbackQuery,
@@ -1397,7 +1409,7 @@ async def stop_task(
 ):
     """Stop task"""
     caller = query.from_user.id
-    if caller not in _bot.allowed_user_ids:
+    if not _can_stop(caller, task_type):
         return
     choices = {
         key: node
@@ -1483,10 +1495,25 @@ async def on_query_handler(
     ):
         return
     for it in QueryHandler:
-        queryHandler = QueryHandlerStr.get_str(it.value)
-        if query.data == queryHandler or query.data.startswith(queryHandler + " task "):
-            await stop_task(client, query, queryHandler, TaskType(it.value))
+        command = QueryHandlerStr.get_str(it.value)
+        if not re.fullmatch(rf"{command}(?: task (?:all|[0-9]+))?", query.data):
+            continue
+        task_type = TaskType(it.value)
+        if not _can_stop(query.from_user.id, task_type):
             return
+        # Telegram expects a separate callback answer even when we edit the menu.
+        # A stale button can be acknowledged without disclosing any task details.
+        try:
+            async with asyncio.timeout(CALLBACK_TIMEOUT):
+                await query.answer()
+        except Exception as exc:
+            logger.warning("Stop callback answer failed ({})", type(exc).__name__)
+        # Recheck authorization and live ownership after the network await.
+        try:
+            await stop_task(client, query, command, task_type)
+        except pyrogram.errors.MessageNotModified:
+            pass  # Concurrent clicks may have already applied this menu edit.
+        return
 
 
 async def forward_to_comments(client: pyrogram.Client, message: pyrogram.types.Message):

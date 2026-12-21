@@ -460,7 +460,7 @@ class Application:
         self.telegram_forward_mode = "copy"
         self.download_failed = False
         self.language = Language.EN
-        self.after_upload_telegram_delete: bool = True
+        self.after_upload_telegram_delete: bool = False
         self.web_login_secret: str = ""
         self.debug_web: bool = False
         self.log_level: str = "INFO"
@@ -634,13 +634,12 @@ class Application:
         except KeyError:
             pass
 
-        if "after_upload_telegram_delete" in _config:
-            delete = _config["after_upload_telegram_delete"]
-            if type(delete) is not bool:
-                raise ConfigError(
-                    "after_upload_telegram_delete must be true or false without quotes"
-                )
-            self.after_upload_telegram_delete = delete
+        delete = _config.get("after_upload_telegram_delete", False)
+        if type(delete) is not bool:
+            raise ConfigError(
+                "after_upload_telegram_delete must be true or false without quotes"
+            )
+        self.after_upload_telegram_delete = delete
 
         self.web_trusted_proxies = _config.get("web_trusted_proxies", [])
         self.web_public_origin = _config.get("web_public_origin", "")

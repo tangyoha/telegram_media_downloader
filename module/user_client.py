@@ -313,6 +313,8 @@ class RustUserClient:
                 ),
             )
         except (asyncio.CancelledError, DownloadCancelled):
+            if node.web_job and node.web_origin == "web":
+                node.web_job.interrupted = True
             attempt.finish("cancelled")
             raise
         except Exception:

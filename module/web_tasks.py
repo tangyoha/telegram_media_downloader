@@ -1,8 +1,6 @@
 """In-process projection of real TaskNodes. Never infer completion from byte count."""
 
 import asyncio
-import hashlib
-import json
 import re
 import time
 import uuid
@@ -18,6 +16,7 @@ from module.user_client import user_problem, operator_can_access
 from module.user_delivery import batches, forward_batch
 from module.web_login import TRANSIENT, WebError
 from module.web_listeners import WebListeners, check_endpoints
+from module.web_downloads import WebDownloads, digest
 from module.web_settings import peer, integer
 
 
@@ -28,6 +27,7 @@ TYPES = {
     "listen": TaskType.ListenForward,
 }
 TERMINAL = {"done", "stopped", "failure"}
+MAX_WEB_TASKS = 32
 
 
 class Job:
@@ -35,6 +35,9 @@ class Job:
         self.node = node
         self.source = source
         self.request = request
+        self.pending = None
+        self.interrupted = False
+        self.recovered = False
         self.id = uuid.uuid4().hex
         self.created = time.time()
         self.version = 0
@@ -52,6 +55,30 @@ class Job:
         self.last_state = None
         node.web_origin = source
         node.web_job = self
+
+    def pin_output(self, path):
+        if self.pending:
+            try:
+                self.pending.pin_output(path)
+            except WebError as exc:
+                self.error = exc.code
+                raise
+
+    def finish_download(self):
+        """Called by the producer or consumer, independently of UI polling."""
+        if not self.pending or not self.pending.store.running or self.interrupted:
+            return
+        if self.pending.blocked or self.error == "recovery_storage":
+            return
+        try:
+            self.forget_download()
+        except WebError as exc:
+            self.error = exc.code
+
+    def forget_download(self):
+        if self.pending:
+            self.pending.store.remove(self.pending.token)
+            self.pending = None
 
     def track(self, mid, attempt):
         if mid in self.finished:
@@ -215,6 +242,7 @@ class TaskRegistry:
         self.samples = deque(maxlen=60)
         self.background = set()
         self.listeners = WebListeners(client)
+        self.downloads = WebDownloads(app, client)
         self.closing = False
 
     def attach(self, node, source, request=None):
@@ -224,7 +252,7 @@ class TaskRegistry:
         self.jobs[job.id] = job
         if len(self.jobs) > 300:
             for old in list(self.jobs.values()):
-                if "remove" in old.actions(old.state):
+                if not old.pending and "remove" in old.actions(old.state):
                     self.jobs.pop(old.id, None)
                     if len(self.jobs) <= 250:
                         break
@@ -239,11 +267,21 @@ class TaskRegistry:
     async def start(self):
         for node in self.listeners.restore():
             self.attach(node, "web")
+        records, keys = self.downloads.restore(MAX_WEB_TASKS - len(self._active()))
+        recovered = {}
+        for pending in records:
+            job = self._launch(pending.spec, restored=pending)
+            recovered[pending.token] = job
+        for key, token in keys:
+            if token in recovered:
+                job = recovered[token]
+                self.requests[key] = (digest(job.request), job.id)
         self._run(self._monitor())
         self._run(self._sample())
 
     async def close(self):
         self.closing = True
+        self.downloads.closed = True
         tasks = list(self.background)
         for task in tasks:
             task.cancel()
@@ -302,6 +340,9 @@ class TaskRegistry:
         n = job.node
         try:
             n.source_topic_id = spec.get("topic")
+            await n.wait_resume()
+            if n.is_stop_transmission or not self.app.is_running or self.closing:
+                return
             src = await self.client.configured_chat(n.chat_id, "source")
             if (
                 not operator_can_access(src.id, self.client.me.id, self.client.me.id)
@@ -323,8 +364,10 @@ class TaskRegistry:
                     or not in_source(n, message)
                 ):
                     raise ValueError("message_unavailable")
-                if n.is_stop_transmission:
+                if n.is_stop_transmission or self.closing or not self.app.is_running:
                     return
+                if job.pending:
+                    job.pending.pin_source(src.id, message)
                 if not await self.enqueue(message, n):
                     raise ValueError("message_unavailable")
                 n.is_running = True
@@ -362,8 +405,20 @@ class TaskRegistry:
                 raise ValueError("message_unavailable")
             n.web_done = True
         except Exception as exc:
-            if not n.is_stop_transmission:
-                job.error = user_problem(exc)
+            if n.is_stop_transmission or self.closing or not self.app.is_running:
+                return
+            job.error = exc.code if isinstance(exc, WebError) else user_problem(exc)
+            if (
+                job.recovered
+                and job.pending
+                and job.error
+                in {"configured_peer_changed", "wrong_peer", "source_forum_changed"}
+            ):
+                try:
+                    job.pending.block("recovery_changed")
+                except WebError as blocked:
+                    job.error = blocked.code
+            job.finish_download()
 
     @staticmethod
     def _spec(body):
@@ -392,11 +447,11 @@ class TaskRegistry:
                 result = dict(
                     kind=kind,
                     peer=peer(link.group_id),
-                    msg=link.post_id,
-                    end=link.post_id,
+                    msg=integer(link.post_id),
+                    end=integer(link.post_id),
                 )
                 if link.topic_id is not None:
-                    result["topic"] = link.topic_id
+                    result["topic"] = integer(link.topic_id)
                 return result
             result = dict(kind=kind, peer=peer(body.get("peer")), msg=0, end=0)
             if kind != "listen":
@@ -419,38 +474,63 @@ class TaskRegistry:
         except ConfigError:
             raise WebError("invalid_task") from None
 
-    def _create(self, body):
-        spec = self._spec(body)
-        key = body["key"]
-        fingerprint = hashlib.sha256(json.dumps(spec, sort_keys=True).encode()).digest()
-        if key in self.requests:
-            previous, jid = self.requests[key]
-            if previous != fingerprint:
-                raise WebError("idempotency_conflict", 409)
-            return {"id": jid}
-        active = [
+    def _active(self):
+        return [
             j
             for j in self.jobs.values()
             if j.source == "web" and j.state not in TERMINAL
         ]
+
+    def _create(self, body):
+        spec = self._spec(body)
+        key = digest(body["key"])
+        fingerprint = digest(spec)
+        known = self.requests.get(key)
+        if not known and (token := self.downloads.token_for(key)) is not None:
+            for job in self.jobs.values():
+                if job.pending and job.pending.token == token:
+                    known = (digest(job.request), job.id)
+                    break
+            else:
+                raise WebError("task_changed", 409)
+        if known:
+            previous, jid = known
+            if previous != fingerprint:
+                raise WebError("idempotency_conflict", 409)
+            return {"id": jid}
+        active = self._active()
         job = next(
             (
                 j
                 for j in self.jobs.values()
-                if j.request == spec and (j in active or time.time() - j.created < 5)
+                if j.request == spec
+                and (j.pending or j in active or time.time() - j.created < 5)
             ),
             None,
         )
         if job is None:
-            if len(active) >= 32:
+            if len(active) >= MAX_WEB_TASKS:
                 raise WebError("queue_full", 429)
-            job = self._launch(spec)
+            job = self._launch(spec, key=key)
+        elif job.pending:
+            self.downloads.add_key(job.pending.token, key)
         self.requests[key] = (fingerprint, job.id)
         if len(self.requests) > 1024:
             self.requests.popitem(last=False)
         return {"id": job.id}
 
-    def _launch(self, spec):
+    def _launch(self, spec, *, key=None, restored=None, retry=None):
+        tries = retry.tries + 1 if retry else 0
+        pending = restored
+        if spec["kind"] == "download" and not restored:
+            keys = (
+                [k for k, (_, jid) in self.requests.items() if jid == retry.id]
+                if retry
+                else ([key] if key is not None else [])
+            )
+            pending = self.downloads.create(
+                spec, tries, keys, replace=retry.pending if retry else None
+            )
         node = TaskNode(
             chat_id=spec["peer"],
             from_user_id=self.client.me.id,
@@ -460,12 +540,21 @@ class TaskRegistry:
             task_type=TYPES[spec["kind"]],
         )
         job = self.attach(node, "web", spec)
+        job.pending = pending
+        job.recovered = restored is not None
+        job.tries = pending.tries if pending else tries
+        if pending:
+            if pending.blocked:
+                job.error = pending.blocked
+                return job
+            node.pause(pending.paused)
         job.runner = self._run(self._produce(job))
         return job
 
     def control(self, data):
         action = data.get("action")
         if action in ("pause_downloads", "resume_downloads"):
+            self.downloads.pause_all(action == "pause_downloads")
             set_download_state(
                 DownloadState.StopDownload
                 if action == "pause_downloads"
@@ -484,19 +573,25 @@ class TaskRegistry:
             raise WebError("task_changed", 409)
         node = job.node
         if action == "remove":
+            job.forget_download()
             self.jobs.pop(job.id)
+            if job.kind == "download":
+                for key, (_, jid) in list(self.requests.items()):
+                    if jid == job.id:
+                        del self.requests[key]
         elif action == "retry":
-            active = [
-                j
+            active = self._active()
+            if any(
+                j is not job and j.request == job.request and (j.pending or j in active)
                 for j in self.jobs.values()
-                if j.source == "web" and j.state not in TERMINAL
-            ]
-            if any(j.request == job.request for j in active):
+            ):
                 raise WebError("task_changed", 409)
-            if len(active) >= 32:
+            if len(active) >= MAX_WEB_TASKS:
                 raise WebError("queue_full", 429)
-            replacement = self._launch(job.request)
-            replacement.tries = job.tries + 1
+            replacement = self._launch(job.request, retry=job)
+            for key, (fp, jid) in self.requests.items():
+                if jid == job.id:
+                    self.requests[key] = (fp, replacement.id)
             self.jobs.pop(job.id, None)
             return {"id": replacement.id}
         elif action == "stop":
@@ -504,6 +599,7 @@ class TaskRegistry:
                 self.listeners.remove(node)
                 job.error = None
             else:
+                job.forget_download()
                 node.stop_transmission()
             job.error = None
         elif job.kind == "listen" and job.source == "web":
@@ -512,6 +608,8 @@ class TaskRegistry:
             queue = getattr(self.app, "web_transfers", None)
             if action == "pause" and queue and not queue.can_pause(node):
                 raise WebError("queue_full", 409)
+            if job.pending:
+                self.downloads.update(job.pending.token, paused=int(action == "pause"))
             node.pause(action == "pause")
         job.version += 1
         return {"ok": True}

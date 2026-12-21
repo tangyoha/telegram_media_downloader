@@ -1,0 +1,334 @@
+"""Durable intent for local, one-message Web downloads only.
+
+The Rust worker owns part maps and final file verification. This table only
+says what to ask for again, never where to write or how much to trust.
+"""
+
+import hashlib
+import json
+import os
+import sqlite3
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+
+from loguru import logger
+
+from module.config_yaml import ConfigError
+from module.download_stat import DownloadState, get_download_state
+from module.web_login import WebError
+from module.web_settings import peer
+
+
+def digest(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).digest()
+
+
+def _path(name):
+    path = Path(name).absolute()
+    return (os.path.normcase(str(path)), os.path.normcase(str(path.resolve())))
+
+
+def _policy(app):
+    return digest(
+        [
+            _path(getattr(app, "save_path", ".")),
+            *[
+                getattr(app, name, None)
+                for name in (
+                    "file_path_prefix",
+                    "file_name_prefix",
+                    "file_name_prefix_split",
+                    "date_format",
+                    "enable_download_txt",
+                    "media_types",
+                    "file_formats",
+                )
+            ],
+        ]
+    )
+
+
+def _valid_request(spec):
+    fields = {"kind", "peer", "msg", "end"}
+    return (
+        isinstance(spec, dict)
+        and set(spec) in (fields, fields | {"topic"})
+        and spec["kind"] == "download"
+        and peer(spec["peer"]) == spec["peer"]
+        and all(type(spec[k]) is int and 0 < spec[k] < 2**31 for k in ("msg", "end"))
+        and spec["msg"] == spec["end"]
+        and (
+            "topic" not in spec
+            or type(spec["topic"]) is int
+            and 0 < spec["topic"] < 2**31
+        )
+    )
+
+
+@dataclass
+class PendingDownload:
+    store: "WebDownloads"
+    token: int
+    spec: dict
+    tries: int
+    paused: bool
+    source: bytes | None = None
+    output: bytes | None = None
+    blocked: str | None = None
+
+    def pin_source(self, chat_id, message):
+        media = getattr(message, "media_info", None)
+        fingerprint = digest(
+            [
+                chat_id,
+                message.id,
+                getattr(getattr(message, "chat", None), "title", None),
+                getattr(message, "original_text", None),
+                None
+                if media is None
+                else [
+                    media.kind,
+                    media.media_id,
+                    media.file_size,
+                    media.file_name,
+                ],
+            ]
+        )
+        if self.source is None:
+            self.store.update(self.token, source=fingerprint)
+            self.source = fingerprint
+        elif self.source != fingerprint:
+            self.block("recovery_changed")
+
+    def pin_output(self, path):
+        fingerprint = digest(_path(path))
+        if self.output is None:
+            self.store.update(self.token, output=fingerprint)
+            self.output = fingerprint
+        elif self.output != fingerprint:
+            self.block("recovery_changed")
+
+    def block(self, reason):
+        self.store.update(self.token, blocked=reason)
+        self.blocked = reason
+        raise WebError(reason, 409)
+
+
+class WebDownloads:
+    """All writes run on the app loop, without awaiting inside a transaction."""
+
+    def __init__(self, app, client):
+        self.app = app
+        self.owner = client.me.id
+        self.journal = client.journal
+        self.closed = False
+        if not self.journal or self.journal.account != self.owner:
+            raise ValueError("account_mismatch")
+        self.db = self.journal.db
+        with self._write():
+            self.db.execute("""CREATE TABLE IF NOT EXISTS web_downloads(
+                token INTEGER PRIMARY KEY AUTOINCREMENT, owner INTEGER NOT NULL,
+                spec TEXT NOT NULL, fingerprint BLOB NOT NULL, policy BLOB NOT NULL,
+                tries INTEGER NOT NULL, paused INTEGER NOT NULL DEFAULT 0,
+                global_pause INTEGER NOT NULL, source BLOB, output BLOB, blocked TEXT,
+                UNIQUE(owner, fingerprint), UNIQUE(owner, token))""")
+            self.db.execute("""CREATE TABLE IF NOT EXISTS web_download_keys(
+                owner INTEGER NOT NULL, request_key BLOB NOT NULL, token INTEGER NOT NULL,
+                PRIMARY KEY(owner, request_key),
+                FOREIGN KEY(owner, token) REFERENCES web_downloads(owner, token)
+                ON DELETE CASCADE)""")
+
+    @property
+    def local(self):
+        drive = getattr(self.app, "cloud_drive_config", None)
+        return not getattr(drive, "enable_upload_file", False)
+
+    @property
+    def running(self):
+        return self.app.is_running and not self.closed
+
+    @contextmanager
+    def _write(self):
+        if not self.running:
+            raise WebError("not_ready", 503)
+        try:
+            with self.journal.transaction():
+                if self.journal.account != self.owner:
+                    raise WebError("account_mismatch", 409)
+                yield
+        except sqlite3.Error as exc:
+            logger.error("Web download journal write failed ({})", type(exc).__name__)
+            raise WebError("recovery_storage", 503) from None
+
+    def _add_keys(self, token, keys):
+        self.db.executemany(
+            "INSERT INTO web_download_keys(owner,request_key,token) VALUES(?,?,?)",
+            ((self.owner, key, token) for key in keys),
+        )
+        self.db.execute(
+            """DELETE FROM web_download_keys WHERE rowid IN (
+                SELECT rowid FROM web_download_keys WHERE owner=?
+                ORDER BY rowid DESC LIMIT -1 OFFSET 1024)""",
+            (self.owner,),
+        )
+
+    def token_for(self, key):
+        """Other task kinds may evict a key from memory while it is still durable."""
+        try:
+            row = self.db.execute(
+                "SELECT token FROM web_download_keys WHERE owner=? AND request_key=?",
+                (self.owner, key),
+            ).fetchone()
+        except sqlite3.Error as exc:
+            logger.error("Web download journal read failed ({})", type(exc).__name__)
+            raise WebError("recovery_storage", 503) from None
+        return row[0] if row else None
+
+    def add_key(self, token, key):
+        with self._write():
+            self._add_keys(token, (key,))
+
+    def create(self, spec, tries, keys=(), replace=None):
+        if not self.local and not replace:
+            return None
+        with self._write():
+            if not self.local:
+                self._delete(replace.token)
+                return None
+            if replace:
+                # Retry is new consent for the same request; keep its idempotency keys.
+                result = self.db.execute(
+                    """UPDATE web_downloads SET policy=?,tries=?,paused=0,global_pause=?,
+                       source=NULL,output=NULL,blocked=NULL WHERE owner=? AND token=?""",
+                    (
+                        _policy(self.app),
+                        tries,
+                        int(get_download_state() == DownloadState.StopDownload),
+                        self.owner,
+                        replace.token,
+                    ),
+                )
+                if result.rowcount != 1:
+                    raise WebError("task_changed", 409)
+                return PendingDownload(self, replace.token, spec, tries, False)
+            paused = get_download_state() == DownloadState.StopDownload
+            token = self.db.execute(
+                """INSERT INTO web_downloads(
+                   owner,spec,fingerprint,policy,tries,global_pause)
+                   VALUES(?,?,?,?,?,?)""",
+                (
+                    self.owner,
+                    json.dumps(spec, sort_keys=True),
+                    digest(spec),
+                    _policy(self.app),
+                    tries,
+                    int(paused),
+                ),
+            ).lastrowid
+            if keys:
+                self._add_keys(token, keys)
+        return PendingDownload(self, token, spec, tries, False)
+
+    def update(self, token, **values):
+        if not values or not values.keys() <= {"source", "output", "paused", "blocked"}:
+            raise ValueError("invalid_update")
+        columns = ",".join(f"{k}=?" for k in values)
+        with self._write():
+            changed = self.db.execute(
+                f"UPDATE web_downloads SET {columns} WHERE owner=? AND token=?",
+                (*values.values(), self.owner, token),
+            )
+            if changed.rowcount != 1:
+                raise WebError("task_changed", 409)
+
+    def pause_all(self, paused):
+        with self._write():
+            self.db.execute(
+                "UPDATE web_downloads SET global_pause=? WHERE owner=? AND blocked IS NULL",
+                (int(paused), self.owner),
+            )
+
+    def _delete(self, token):
+        self.db.execute(
+            "DELETE FROM web_downloads WHERE owner=? AND token=?", (self.owner, token)
+        )
+
+    def remove(self, token):
+        with self._write():
+            self._delete(token)
+
+    def restore(self, capacity):
+        """Commit local validation and pause state before starting any producers."""
+        policy = _policy(self.app)
+        restored = []
+        with self._write():
+            rows = self.db.execute(
+                """SELECT token,spec,fingerprint,policy,tries,paused,global_pause,
+                          source,output,blocked FROM web_downloads
+                   WHERE owner=? ORDER BY token""",
+                (self.owner,),
+            ).fetchall()
+            for (
+                token,
+                raw,
+                fp,
+                saved,
+                tries,
+                paused,
+                held,
+                source,
+                output,
+                blocked,
+            ) in rows:
+                try:
+                    spec = (
+                        json.loads(raw)
+                        if isinstance(raw, str) and len(raw) <= 512
+                        else None
+                    )
+                    valid = (
+                        _valid_request(spec)
+                        and digest(spec) == fp
+                        and type(tries) is int
+                        and 0 <= tries < 2**31
+                        and paused in (0, 1)
+                        and held in (0, 1)
+                        and blocked in (None, "recovery_changed", "recovery_limit")
+                        and (output is None or source is not None)
+                        and all(
+                            type(v) is bytes and len(v) == 32
+                            for v in (saved, source, output)
+                            if v is not None
+                        )
+                    )
+                except (ValueError, TypeError, ConfigError, RecursionError):
+                    valid = False
+                if not valid:
+                    logger.warning("Ignored invalid local Web download record")
+                    self._delete(token)
+                    continue
+                if not blocked:
+                    if not self.local or saved != policy:
+                        blocked = "recovery_changed"
+                    elif capacity <= 0:
+                        blocked = "recovery_limit"
+                    else:
+                        capacity -= 1
+                # A process-wide pause must not spread to Bot or YAML on restart.
+                paused = bool(paused or held)
+                self.db.execute(
+                    """UPDATE web_downloads SET paused=?,global_pause=0,blocked=?
+                       WHERE owner=? AND token=?""",
+                    (int(paused), blocked, self.owner, token),
+                )
+                restored.append(
+                    PendingDownload(
+                        self, token, spec, tries, paused, source, output, blocked
+                    )
+                )
+            keys = self.db.execute(
+                "SELECT request_key,token FROM web_download_keys WHERE owner=? ORDER BY rowid",
+                (self.owner,),
+            ).fetchall()
+        return restored, keys

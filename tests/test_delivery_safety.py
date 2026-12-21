@@ -82,6 +82,7 @@ class DeliverySafety(unittest.IsolatedAsyncioTestCase):
         query = NS(
             from_user=NS(id=15),
             data="stop_download task all",
+            answer=AsyncMock(),
             message=NS(chat=NS(id=15), id=7),
         )
         with patch.object(bot, "_bot", instance):

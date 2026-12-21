@@ -44,7 +44,7 @@ file_name_prefix_split: " - "
 date_format: "%Y_%m"
 enable_download_txt: false
 drop_no_audio_video: false
-# Choose whether to delete the local file after a confirmed Telegram upload.
+# Keep local files by default. Set true to delete after a confirmed Telegram upload.
 after_upload_telegram_delete: false
 upload_drive:
   enable_upload_file: false

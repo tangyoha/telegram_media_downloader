@@ -399,7 +399,7 @@ function SettingsBody({ page, s, update, hasError, signed, login, logout, identi
           />
           <Toggle
             label="上传至 Telegram 后保留本地文件"
-            description={s.keep ? '下载副本将继续保存在本地。' : '上传成功后将删除本地副本。'}
+            description={s.keep ? '默认保留本地副本，仅适用于重新上传。' : 'Telegram 确认重新上传成功后，将删除本地副本。'}
             {...ctrl('keep')}
           />
         </Section>
