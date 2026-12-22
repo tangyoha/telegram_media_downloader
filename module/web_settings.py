@@ -40,7 +40,6 @@ STRINGS = {
 FLAGS = {
     "txt": "enable_download_txt",
     "web": "enable_web",
-    "dropSilent": "drop_no_audio_video",
 }
 DRIVE = {
     "drive": "enable_upload_file",
@@ -156,7 +155,6 @@ def _view(doc):
         formats={k: ", ".join(app.file_formats.get(k) or ["all"]) for k in FILE_TYPES},
         keep=not app.after_upload_telegram_delete,
         txt=app.enable_download_txt,
-        dropSilent=app.drop_no_audio_video,
         dir=list(app.file_path_prefix),
         name=list(app.file_name_prefix),
         sep=app.file_name_prefix_split,

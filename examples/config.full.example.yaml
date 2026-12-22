@@ -45,7 +45,6 @@ file_name_prefix: [message_id, file_name]
 file_name_prefix_split: " - "
 date_format: "%Y_%m"
 enable_download_txt: false
-drop_no_audio_video: false
 # Keep local files by default. Set true to delete after a confirmed Telegram upload.
 after_upload_telegram_delete: false
 upload_drive:

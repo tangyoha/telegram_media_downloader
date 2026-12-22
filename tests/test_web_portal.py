@@ -37,6 +37,30 @@ class Files:
 
 
 class WebConfigTests(Files, unittest.TestCase):
+    def test_legacy_silent_video_flag_is_preserved_but_not_offered(self):
+        for flag in ("", "true", "false"):
+            with self.subTest(flag=flag):
+                line = f"drop_no_audio_video: {flag}  # legacy\n" if flag else ""
+                app, path = self.make(BASE + line)
+                self.assertEqual(app.drop_no_audio_video, flag == "true")
+                data = settings(app)
+                self.assertNotIn("dropSilent", data["settings"])
+                self.assertNotIn("drop_no_audio_video", data["yaml"])
+                with self.assertRaises(ConfigError):
+                    app.store.change(
+                        path, data["revision"], lambda doc: apply_patch(doc, {"dropSilent": True})
+                    )
+                self.assertEqual(path.read_text(), BASE + line)
+                app.store.change(
+                    path, data["revision"], lambda doc: apply_patch(doc, {"txt": True})
+                )
+                saved = path.read_text()
+                self.assertIn("enable_download_txt: true", saved)
+                self.assertEqual(
+                    [s for s in saved.splitlines() if s.startswith("drop_no_audio_video:")],
+                    line.splitlines(),
+                )
+
     def test_telegram_cleanup_is_opt_in_and_independent_of_cloud(self):
         app, path = self.make()
         doc, _ = app.store.read(path)

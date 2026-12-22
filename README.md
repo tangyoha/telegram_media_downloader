@@ -202,6 +202,7 @@ Set `bot_token`, `api_id` and `api_hash`. Leave `chat: []` for bot-only use. By 
 - A file keeps its turn through retries. A new task waits for that turn to finish. Once a manual pause takes effect, another task can run. Resuming puts the paused task back in line.
 - Copying or forwarding messages directly takes no download turn. For album re-uploads, members take individual download turns and are sent together.
 - Scheduling is automatic. The optional `max_download_task` limits queued files **per task**, excluding the active file. The cap is 4 in `priority` mode and 1 in `single` mode. `max_concurrent_transmissions` caps engine connections at up to 8. Both settings take positive integers.
+- Existing configurations can keep `drop_no_audio_video` for compatibility. Downloads and forwards ignore this setting and still include silent videos.
 
 <details>
 <summary>Paths, file names, media types and cloud storage</summary>
