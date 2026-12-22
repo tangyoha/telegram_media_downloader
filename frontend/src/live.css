@@ -32,10 +32,14 @@
   stroke-width: 1.7;
 }
 @keyframes qr-spin {
-  to { transform: rotate(360deg); }
+  to {
+    transform: rotate(360deg);
+  }
 }
 @media (prefers-reduced-motion: no-preference) {
-  .qr-loader { animation: qr-spin 1.2s linear infinite; }
+  .qr-loader {
+    animation: qr-spin 1.2s linear infinite;
+  }
 }
 .auth > .auth-next {
   margin-top: 24px;
@@ -95,32 +99,6 @@
   left: 50%;
   transform: translateX(-50%);
   z-index: 101;
-}
-.user-link span:last-child {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.job.stopped .job-art,
-.job.stopped .job-status {
-  color: var(--muted);
-  background: var(--wash);
-}
-.job.stopped .job-status {
-  background: none;
-}
-.detail-list {
-  margin: 0;
-}
-.detail-progress > div {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 10px;
-}
-.detail-progress {
-  margin-block: 12px 18px;
 }
 .auth-fields input,
 .auth .combo-open {
@@ -185,4 +163,97 @@
 }
 .auth-unlock .auth-art {
   display: block;
+}
+
+.task-error,
+.empty-chart,
+.queue-sync {
+  font-size: 0.9rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 2rem 1rem;
+  color: var(--muted);
+}
+.task-error {
+  justify-content: space-between;
+  padding-block: 0.6rem;
+  color: var(--danger, #b62d29);
+}
+.menu-name b {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.net-link > svg {
+  margin-right: 4px;
+}
+.workspace button:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
+/* A native modal can outlive or nest inside a Base UI drawer. Each layer
+   releases only its own lock, even on an administrator session timeout. */
+html:has(dialog.modal[open]),
+body:has(dialog.modal[open]) {
+  overflow: hidden;
+}
+
+.login-screen {
+  background: var(--paper);
+  color: var(--ink);
+}
+.login-head .brand img {
+  width: 34px;
+  height: 34px;
+}
+.login-head .brand strong {
+  font-weight: 670;
+}
+.login-head .brand strong span {
+  font-weight: 480;
+  color: var(--muted);
+}
+.login-head .proxy-caption {
+  color: var(--blue);
+  font-weight: 520;
+}
+.auth .auth-art {
+  width: 123px;
+  height: 123px;
+  object-fit: contain;
+}
+.auth .auth-fields .field-in,
+.auth .combo-open {
+  border-radius: 12px;
+}
+@media (max-height: 700px) {
+  .auth {
+    padding-top: 12px;
+  }
+  .auth .auth-art {
+    width: 96px;
+    height: 96px;
+  }
+}
+
+.sheet-message {
+  flex: none;
+  background: #eff7ff;
+  color: #12599e;
+  padding: 9px 20px;
+  font-size: 0.875rem;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  max-height: 22dvh;
+  overflow-y: auto;
+}
+.sheet-message.warning {
+  background: #fff6db;
+  color: #744512;
+}
+body:has(.bottom-dialog) :is(.network-notice, .notice-wrap) {
+  display: none;
 }

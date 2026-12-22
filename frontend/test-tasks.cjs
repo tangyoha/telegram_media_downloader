@@ -1,0 +1,333 @@
+// Deterministic races on a fixture-only browser page. The main test separately
+// exercises real Flask GET/POST handlers, login, settings, CSRF and storage.
+const assert = require('node:assert/strict');
+
+module.exports = async function taskEdges({ page, visible, snap }) {
+  const btn = (name) => page.getByRole('button', { name, exact: typeof name === 'string' });
+  const ui = (selector) => page.locator(selector);
+  const active = {
+    id: 'file',
+    kind: 'download',
+    name: 'image.iso',
+    channel: 'MiniOS',
+    from: 'web',
+    peer: 'minios_news',
+    msg: 354,
+    end: 354,
+    version: 10,
+    state: 'active',
+    done: 2,
+    total: 50,
+    rate: 4.8,
+    verified: 1,
+    files: 1,
+    completed: 0,
+    tries: 0,
+    skipped: 0,
+    failed: 0,
+    age: 1,
+    cursor: null,
+    last: null,
+    dest: '',
+    mode: null,
+    error: null,
+    actions: ['pause', 'stop'],
+  };
+  const listener = {
+    ...active,
+    id: 'live',
+    kind: 'listen',
+    name: '',
+    channel: 'News',
+    msg: 0,
+    end: 0,
+    done: 0,
+    total: 0,
+    rate: 0,
+    dest: 'Archive',
+    cursor: 0,
+    mode: 'copy',
+    error: 'listener_retry',
+    actions: [],
+  };
+  let file = { ...active };
+  let tasks = { paused: false, samples: [], jobs: [file, listener] };
+  const writes = [];
+  let block, reject, failRead, retryId, failOnce;
+  await page.route(/\/api\/tasks(\/control)?$/, async (route) => {
+    const req = route.request();
+    if (req.method() === 'GET') {
+      if (block) await block;
+      if (failRead) return route.fulfill({ status: 503, json: { error: 'service_busy' } });
+      return route.fulfill({ json: tasks });
+    }
+    const data = req.postDataJSON();
+    writes.push(data);
+    if (reject) {
+      if (data.id === listener.id) listener.version++;
+      return route.fulfill({ status: 409, json: { error: 'task_changed' } });
+    }
+    if (failOnce) {
+      failOnce = false;
+      failRead = true;
+    }
+    if (data.kind === 'download') return route.fulfill({ json: { id: file.id } });
+    if (data.action === 'pause_downloads' || data.action === 'resume_downloads')
+      tasks.paused = data.action === 'pause_downloads';
+    if (data.action === 'retry') {
+      tasks.jobs[0] = file = { ...active, id: 'replacement', name: 'again.iso' };
+      return route.fulfill({ json: { id: retryId || file.id } });
+    }
+    if (data.action === 'pause' || data.action === 'resume') {
+      const paused = data.action === 'pause';
+      Object.assign(file, {
+        version: file.version + 2,
+        state: paused ? 'paused' : 'active',
+        actions: [paused ? 'resume' : 'pause', 'stop'],
+      });
+    }
+    return route.fulfill({ json: { ok: true } });
+  });
+  const synced = async () => ui('.create-button:enabled').waitFor();
+  const sync = async () => {
+    await visible(false);
+    await ui('.create-button:disabled').waitFor();
+    await visible(true);
+    await synced();
+  };
+  const hold = () => {
+    let done;
+    block = new Promise((resolve) => {
+      done = resolve;
+    });
+    return () => {
+      block = null;
+      done();
+    };
+  };
+  let release = hold();
+  await page.reload();
+  await ui('.create-button:disabled').waitFor();
+  assert.ok(await btn('暂停下载队列').isDisabled());
+  release();
+  await synced();
+  await ui('.empty-chart').waitFor();
+  await page.keyboard.press('/');
+  await ui('.finder input:focus').waitFor();
+  await page.keyboard.press('Escape');
+  Object.assign(listener, { state: 'waiting', cursor: null, error: null });
+  await sync();
+  assert.match(await ui('.transfer.listen').innerText(), /正在初始化监听/);
+  Object.assign(listener, { state: 'active', cursor: 0, error: 'listener_retry' });
+
+  const slider = page.getByRole('slider');
+  tasks.samples = [[100, 0]];
+  await sync();
+  assert.equal(await slider.getAttribute('aria-valuenow'), '0');
+  assert.equal(await ui('.wave circle').count(), 1);
+  assert.doesNotMatch(await ui('.wave').innerHTML(), /NaN|Infinity/);
+  tasks.samples = [
+    [105, 3],
+    [102, 10],
+    [44, 89],
+    [102, 2],
+    null,
+    [100, 0],
+    [101, 1],
+    [104, -5],
+    [106, 'x'],
+  ];
+  await sync();
+  assert.equal(await slider.getAttribute('aria-valuemax'), '3');
+  assert.equal(await ui('.wave g').count(), 1);
+  assert.equal(await ui('.wave circle').count(), 1);
+  await slider.press('Home');
+  assert.match(await slider.getAttribute('aria-valuetext'), /5 秒前.+0\.0 MiB\/s/);
+  await slider.press('ArrowRight');
+  await slider.press('ArrowRight');
+  assert.match(await slider.getAttribute('aria-valuetext'), /3 秒前.+2\.0 MiB\/s/);
+  await slider.press('Escape');
+  await btn(/任务详情 · News/).click();
+  await ui('.details')
+    .getByText(/暂时无法读取频道/)
+    .waitFor();
+  await ui('.details').getByText('#0', { exact: true }).waitFor();
+  assert.equal(await ui('.details .primary, .details .destructive, .details .link-btn').count(), 0);
+  assert.doesNotMatch(await ui('.transfer.listen').innerText(), /#0|可重试/);
+  Object.assign(listener, {
+    state: 'failure',
+    actions: ['stop'],
+    error: 'listener_blocked',
+    version: 11,
+  });
+  await sync();
+  await btn('停止监听').click();
+  Object.assign(listener, { state: 'stopped', actions: ['remove'], version: 12 });
+  await sync();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByText(/任务状态已改变/).waitFor();
+  assert.ok(await dialog.getByRole('button', { name: '停止监听', exact: true }).isDisabled());
+  assert.equal(writes.length, 0);
+  await dialog.getByText('取消', { exact: true }).click();
+  reject = true;
+  await btn('移除记录').click();
+  await dialog.getByRole('button', { name: '移除记录' }).click();
+  await dialog.getByText(/任务状态已改变，请关闭后重新确认/).waitFor();
+  assert.ok(await dialog.getByRole('button', { name: '移除记录', exact: true }).isDisabled());
+  await dialog.getByText('取消', { exact: true }).click();
+  reject = false;
+  await btn('关闭详情').click();
+  assert.deepEqual(writes.pop(), { id: 'live', version: 12, action: 'remove' });
+  tasks.paused = true;
+  await sync();
+  await btn('暂停 · image.iso').click();
+  const undo = btn('继续刚才暂停的任务');
+  await ui('.paused-alert')
+    .getByText(/下载队列已暂停/)
+    .waitFor();
+  await undo.click();
+  await synced();
+  await page.getByText('任务已恢复，下载队列仍暂停', { exact: true }).waitFor();
+  await btn('任务详情 · image.iso').click();
+  await ui('.details')
+    .getByText(/下载队列已暂停/)
+    .waitFor();
+  await btn('关闭详情').click();
+  assert.deepEqual(writes.splice(0), [
+    { id: 'file', version: 10, action: 'pause' },
+    { id: 'file', version: 12, action: 'resume' },
+  ]);
+  await btn('暂停 · image.iso').click();
+  await undo.waitFor();
+  file.version += 4; // Another tab resumed and paused the same row.
+  await undo.waitFor({ state: 'hidden', timeout: 3000 });
+  await btn('继续 · image.iso').click();
+  await synced();
+  assert.equal(writes.at(-1).version, 20);
+  release = hold();
+  await visible(false);
+  await visible(true);
+  await ui('.create-button:disabled').waitFor();
+  assert.ok(await btn('暂停 · image.iso').isDisabled());
+  assert.ok(await btn('恢复下载队列').isDisabled());
+  release();
+  await synced();
+  tasks.paused = false;
+  let abortOnCommit = true;
+  page.on('request', (request) => {
+    if (abortOnCommit && request.url().endsWith('/tasks/control')) failRead = true;
+  });
+  await btn('暂停 · image.iso').click();
+  await ui('.network-notice').waitFor();
+  await page.getByText('操作已确认，等待同步').waitFor();
+  assert.ok(await btn('暂停 · image.iso').isDisabled());
+  abortOnCommit = failRead = false;
+  await synced();
+  assert.equal(await undo.count(), 0);
+  assert.equal(writes.length, 3);
+  await btn('继续 · image.iso').click();
+  await synced();
+  await btn('暂停 · image.iso').click();
+  await undo.waitFor();
+  await sync();
+  assert.equal(await undo.count(), 0);
+  Object.assign(file, {
+    version: 32,
+    state: 'failure',
+    error: 'operation_payload_mismatch',
+    actions: ['retry', 'remove'],
+  });
+  await sync();
+  await btn('任务详情 · image.iso').click();
+  assert.equal(await btn('检查代理设置').count(), 0);
+  failOnce = true;
+  await btn('重试').click();
+  await ui('.network-notice').filter({ hasText: '操作已确认，等待同步' }).waitFor();
+  failRead = false;
+  await synced();
+  await ui('.details h3').filter({ hasText: 'again.iso' }).waitFor();
+  assert.deepEqual(writes.at(-1), { id: 'file', version: 32, action: 'retry' });
+  Object.assign(file, {
+    version: 34,
+    state: 'failure',
+    error: 'proxy_auth',
+    actions: ['retry', 'remove'],
+  });
+  retryId = 'evicted';
+  await sync();
+  await btn('检查代理设置').waitFor();
+  await btn('重试').click();
+  await page.getByText(/但此任务已不在队列中/).waitFor();
+  assert.equal(await ui('.details').count(), 0);
+  Object.assign(file, { name: '', msg: 0, end: 0, actions: [], total: 0, done: 0, rate: 0, from: 'bot' });
+  await sync();
+  await btn('任务详情 · 频道任务').click();
+  assert.doesNotMatch(await ui('.details').innerText(), /NaN|Infinity|#0|名额已满|校验通过/);
+  assert.equal(await ui('.details .primary, .details .destructive').count(), 0);
+  await btn('关闭详情').click();
+  await ui('.create-button').click();
+  await page.getByLabel('消息链接或频道', { exact: true }).fill('https://t.me/minios_news/354');
+  failOnce = true;
+  await btn('创建任务').click();
+  await ui('.network-notice').filter({ hasText: '操作已确认，等待同步' }).waitFor();
+  failRead = false;
+  await ui('.details').waitFor();
+  assert.equal(writes.filter((d) => d.kind === 'download').length, 1);
+  assert.equal(writes.filter((d) => d.action === 'retry').length, 2);
+  await btn('关闭详情').click();
+  await page.setViewportSize({ width: 360, height: 740 });
+  await btn('按状态筛选').click();
+  const sheet = ui('.info-sheet');
+  const globalPause = sheet.getByRole('button', { name: '暂停下载队列' });
+  reject = true;
+  await globalPause.click();
+  await sheet.getByRole('alert').filter({ hasText: '任务状态已改变' }).waitFor();
+  reject = false;
+  await btn('关闭概览').click();
+  await sheet.waitFor({ state: 'detached' });
+  assert.equal(await ui('.task-error').count(), 0);
+  await btn('按状态筛选').click();
+  await globalPause.click();
+  await sheet.getByRole('status').filter({ hasText: '已暂停下载队列' }).waitFor();
+  assert.ok(await ui('.notice.shown').isHidden());
+  await sheet.getByRole('button', { name: '恢复下载队列' }).click();
+  await sheet.getByRole('status').filter({ hasText: '已恢复下载队列' }).waitFor();
+  failRead = true;
+  await sheet.getByRole('alert').filter({ hasText: '暂时无法连接下载器' }).waitFor();
+  assert.ok(await globalPause.isDisabled());
+  await snap('14-mobile-offline');
+  failRead = false;
+  await sheet.locator('.pause-global:enabled').waitFor();
+  await page.keyboard.press('Escape');
+  await sheet.waitFor({ state: 'detached' });
+  Object.assign(file, { actions: ['pause'], version: 41 });
+  await sync();
+  await btn('任务详情 · 频道任务').click();
+  await ui('.job-sheet').getByRole('button', { name: '暂停', exact: true }).click();
+  await ui('.job-sheet').getByRole('status').filter({ hasText: '已暂停' }).waitFor();
+  await page.keyboard.press('Escape');
+  await ui('.job-sheet').waitFor({ state: 'detached' });
+  await btn(/任务详情 · News/).click();
+  await ui('.job-sheet .details').waitFor();
+  await btn('移除记录').click();
+  await ui('dialog[open]').waitFor();
+  await snap('13-mobile-confirm');
+  await page.keyboard.press('Escape');
+  await ui('dialog[open]').waitFor({ state: 'detached' });
+  assert.ok(await ui('.job-sheet').isVisible());
+  await btn('移除记录').click();
+  await ui('dialog[open]').waitFor();
+  await page.context().clearCookies();
+  await page.getByRole('heading', { name: '解锁下载器' }).waitFor();
+  assert.equal(
+    await ui('.details,.bottom-dialog,dialog,.notice-wrap,.transfer,.account-menu').count(),
+    0,
+  );
+  await page.waitForFunction(
+    () => ![document.body, document.documentElement].some((el) => el.style.overflow === 'hidden'),
+  );
+  assert.equal(await page.evaluate(() => getComputedStyle(document.body).overflowY === 'hidden'), false);
+  console.log(
+    'Task snapshot version, refresh, capabilities, timing, confirmation and lock checks passed',
+  );
+};

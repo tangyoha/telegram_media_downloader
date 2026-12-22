@@ -3,7 +3,7 @@
   min-height: 100dvh;
 }
 .login-head {
-  height: 72px;
+  height: 80px;
   padding-inline: clamp(22px, 3vw, 54px);
   display: flex;
   justify-content: space-between;
@@ -27,18 +27,20 @@
   font-weight: 500;
 }
 .auth {
-  width: min(362px, 100% - 36px);
+  width: min(358px, 100% - 40px);
   margin-inline: auto;
-  padding-block: clamp(18px, calc(13vh - 80px), 68px) 40px;
+  padding-block: clamp(32px, 9vh, 125px) 40px;
   text-align: center;
 }
 .auth h1 {
-  font-size: 1.84rem;
+  font-size: 1.72rem;
+  line-height: 1.39;
+  letter-spacing: -0.022em;
   font-weight: 650;
 }
 .auth-qr {
   width: min(402px, 100% - 30px);
-  padding-top: clamp(8px, calc(15.7vh - 102px), 96px);
+  padding-top: clamp(15px, 6.25vh, 112px);
 }
 .qr-code {
   display: flex;

@@ -1,29 +1,26 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import {
-  ArrowLeft,
-  CheckCircle2,
-  ChevronRight,
-  ListChecks,
-  Menu,
-  Settings as Gear,
-  UserRound,
-  LogOut,
-} from 'lucide-react';
-import { Brand, Modal, Confirm, IconButton, NetworkIcon } from './Controls';
+import { Tooltip } from '@base-ui/react/tooltip';
+import { Mast, PreferencesNav, Feedback, useInputMode } from './Chrome';
+import { Confirm } from './Controls';
+import { useTaskQueue } from './useTaskQueue';
 import { SettingsContent, pages } from './Settings';
 import { ProxyDialog, cleanProxy } from './Proxy';
 import Auth, { Unlock } from './Auth';
 import { useQrLogin } from './useQrLogin';
-import Tasks, { blankFilter } from './Tasks';
-import { kinds } from './JobDialogs';
-import { validate, hasDiff, labelProxy } from './settingsModel';
+import Tasks from './Tasks';
+import { validate, hasDiff } from './settingsModel';
 import { kindName } from './jobs';
 import { api, describe } from './api';
 import './ui.css';
-import './shell.css';
+import './settings-base.css';
+import './theme.css';
 import './auth.css';
+import './details.css';
+import './studio.css';
 import './tasks.css';
+import './mobile.css';
+import './interactions.css';
 import './live.css';
 const appRoot = document.getElementById('app');
 const first = appRoot.dataset.start || 'login';
@@ -37,91 +34,6 @@ const parseRoute = () => {
 };
 const initial = parseRoute();
 const path = (r) => '#' + r.page + (r.child ? '/' + r.child : '');
-function SideNav({ settings, route, go, items, signed, account, logout, back, identity }) {
-  const prefs = route.page === 'settings';
-  return (
-    <div className="sidebar-body">
-      <Brand />
-      <div className="side-scroll">
-        {prefs ? (
-          <>
-            <button className="nav-item rail-back" onClick={back}>
-              <ArrowLeft />
-              {signed ? '返回任务' : '返回登录'}
-            </button>
-            <div className="side-rule" />
-            <nav className="nav-list" aria-label="设置分区">
-              {pages.map(([key, text, I]) => (
-                <button
-                  className="nav-item"
-                  key={key}
-                  aria-current={route.child === key ? 'page' : undefined}
-                  onClick={() => go('settings', key)}
-                >
-                  <I />
-                  {text}
-                </button>
-              ))}
-            </nav>
-          </>
-        ) : (
-          <>
-            <nav className="nav-list" aria-label="任务类型">
-              {[['all', '全部任务', ListChecks], ...kinds].map(([key, text, I]) => (
-                <button
-                  className="nav-item"
-                  key={key}
-                  aria-current={route.child === key ? 'page' : undefined}
-                  onClick={() => go('tasks', key)}
-                >
-                  <I />
-                  {text}
-                  <span className="side-count">
-                    {items.filter((j) => key === 'all' || j.kind === key).length}
-                  </span>
-                </button>
-              ))}
-            </nav>
-            <div className="side-rule" />
-            <button className="nav-item" onClick={() => go('settings', 'account')}>
-              <Gear />
-              设置
-            </button>
-          </>
-        )}
-      </div>
-      <div className="side-bottom">
-        {!prefs && (
-          <button
-            className="connection"
-            onClick={() => go('settings', 'proxy')}
-            aria-label="打开网络代理设置"
-          >
-            <NetworkIcon proxy={settings.proxy} size={18} />
-            <span>
-              {labelProxy(settings.proxy)}
-              {settings.proxy.scheme !== 'direct' && ' · ' + settings.proxy.port}
-            </span>
-            <ChevronRight size={16} />
-          </button>
-        )}
-        <div className="user-block">
-          <button className="user-link" onClick={account}>
-            <span className="avatar">
-              <UserRound size={21} />
-            </span>
-            <span>
-              {signed ? identity?.name : '尚未登录'}
-              <small>{signed ? '已连接' : '待登录'}</small>
-            </span>
-          </button>
-          <IconButton icon={LogOut} label="锁定管理页" onClick={logout} />
-        </div>
-      </div>
-    </div>
-  );
-}
-
 function App() {
   const [route, routeTo] = useState(initial),
     [state, updateState] = useState(null),
@@ -129,11 +41,9 @@ function App() {
     [draft, change] = useState(null),
     [attempted, ask] = useState(false),
     [available, setAvailable] = useState(false),
-    [jobs, setJobs] = useState({ items: [], samples: [], paused: false }),
-    [filter, setFilter] = useState(blankFilter),
     [busy, setBusy] = useState(false),
-    [mobile, expand] = useState(false),
     [quick, openQuick] = useState(false),
+    [wake, setWake] = useState(0),
     [visible, setVisible] = useState(() => !document.hidden),
     [fresh, setFresh] = useState(false),
     [leave, leaving] = useState(null),
@@ -141,8 +51,8 @@ function App() {
     [error, showError] = useState(''),
     [toast, say] = useState(''),
     [disconnected, offline] = useState(false);
-  const timeout = useRef(),
-    lastKind = useRef('all'),
+  useInputMode();
+  const lastKind = useRef('all'),
     generation = useRef(0),
     working = useRef(false);
   const settings = config?.settings,
@@ -151,30 +61,44 @@ function App() {
     dirty = settings && hasDiff(draft, settings),
     feedback = describe(error);
   const qr = useQrLogin({
-    state, busy, feedback, perform, updateState,
-    enabled: !!settings?.appId && settings.hasApiHash && route.page === 'login' &&
-      visible && fresh && !disconnected && !exit && !quick,
+    state,
+    busy,
+    feedback,
+    perform,
+    updateState,
+    enabled:
+      !!settings?.appId &&
+      settings.hasApiHash &&
+      route.page === 'login' &&
+      visible &&
+      fresh &&
+      !disconnected &&
+      !exit &&
+      !quick,
     editing: !!config && !signed && (quick || route.page === 'settings'),
   });
-  const notify = (msg) => {
-    say(msg);
-    clearTimeout(timeout.current);
-    timeout.current = setTimeout(() => say(''), 3000);
-  };
+  const notify = say;
+  const queue = useTaskQueue({
+    enabled: signed && route.page === 'tasks' && visible && !busy && !disconnected && !exit,
+    perform,
+    offline,
+    notify,
+    toast,
+    route,
+    navigate: (next) => applyNav(next, true, true),
+  });
   function load(c) {
     setConfig(c);
     change(c.settings);
     ask(false);
     showError('');
   }
-  function applyNav(next, push = true) {
-    expand(false);
+  function applyNav(next, push = true, fromReceipt = false) {
     openQuick(false);
     showError('');
-    if (next.page === 'tasks') {
-      lastKind.current = next.child;
-      if (route.child !== next.child) setFilter(blankFilter);
-    }
+    if (!fromReceipt && route.page === 'tasks' && path(next) !== path(route))
+      queue.leave(next.page !== 'tasks');
+    if (next.page === 'tasks') lastKind.current = next.child;
     if (next.page !== 'settings') ask(false);
     if (location.hash !== path(next)) history[push ? 'pushState' : 'replaceState'](null, '', path(next));
     routeTo(next);
@@ -187,12 +111,10 @@ function App() {
     change(null);
     updateState(null);
     setFresh(false);
-    setJobs({ items: [], samples: [], paused: false });
-    setFilter(blankFilter);
+    queue.leave(true);
     exiting(false);
     leaving(null);
     offline(false);
-    clearTimeout(timeout.current);
     say('');
     applyNav({ page: 'login' }, false);
     setAvailable(false);
@@ -202,7 +124,7 @@ function App() {
     lock();
     void bootstrap(undefined, e.message);
   }
-  async function perform(fn) {
+  async function perform(fn, clearOffline = true) {
     if (working.current) return false;
     working.current = true;
     const generationId = ++generation.current;
@@ -212,7 +134,7 @@ function App() {
     try {
       await fn();
       if (generationId !== generation.current) return false;
-      offline(false);
+      if (clearOffline) offline(false);
       return true;
     } catch (e) {
       if (denied(e)) expiredError = e;
@@ -251,6 +173,8 @@ function App() {
     function visibility() {
       // Never render a pre-suspend QR while the tab rechecks the server.
       setFresh(false);
+      queue.visibility();
+      setWake((n) => n + 1);
       setVisible(!document.hidden);
     }
     document.addEventListener('visibilitychange', visibility);
@@ -279,8 +203,8 @@ function App() {
           if (s.phase === 'starting' || (s.phase === 'qr' && left < 1 && left > -3)) delay = 250;
           if (s.phase === 'connected' && route.page === 'tasks') {
             const tasks = await api('tasks', undefined, controller.signal);
-            if (!current()) return;
-            setJobs({ ...tasks, items: tasks.jobs });
+            if (!current() || document.hidden) return;
+            queue.accept(tasks);
           }
           offline(false);
         }
@@ -290,20 +214,25 @@ function App() {
           expired(e);
           return;
         }
+        queue.stale();
         offline(true);
       }
       if (current()) timer = setTimeout(read, delay);
     }
-    read();
+    // A successful write has just refreshed this whole queue, even if its
+    // receipt navigated to another type. Resume normal polling one tick later.
+    if (route.page === 'tasks' && queue.ready) timer = setTimeout(read, 1000);
+    else read();
     return () => {
       live = false;
       controller.abort();
       clearTimeout(timer);
     };
-  }, [config, busy, route.page, visible]);
+  }, [config, busy, route.page, route.child, visible, wake]);
   useEffect(() => {
     if (!config) return;
-    if ((signed && route.page === 'login') || (!signed && route.page === 'tasks')) applyNav(parent(), false);
+    if ((signed && route.page === 'login') || (!signed && route.page === 'tasks'))
+      applyNav(parent(), false);
   }, [signed, route.page, !!config]);
   function discard() {
     change(settings);
@@ -321,13 +250,12 @@ function App() {
       load(await api('settings', undefined, signal));
       show();
     }
-    return perform(() => signed ? open() : qr.beginEdit(open));
+    return perform(() => (signed ? open() : qr.beginEdit(open)));
   }
   const refresh = () => perform(async () => load(await api('settings')));
   const proxyOpen = () => configure(() => openQuick(true));
   async function nav(next, push = true) {
     if (working.current) return;
-    expand(false);
     if (next.page !== 'settings' && route.page === 'settings' && dirty) {
       leaving(next);
       return;
@@ -341,7 +269,9 @@ function App() {
   const go = (page, child) => nav({ page, child });
   const back = () => nav(parent());
   const logout = () => {
-    expand(false);
+    if (working.current) return;
+    showError('');
+    notify('');
     exiting(true);
   };
   const logoutDone = () =>
@@ -372,7 +302,8 @@ function App() {
   async function save() {
     if (validateTo()) return false;
     const edited = { ...draft };
-    for (const key of ['remote', 'save']) if (edited[key] !== settings[key]) edited[key] = edited[key].trim();
+    for (const key of ['remote', 'save'])
+      if (edited[key] !== settings[key]) edited[key] = edited[key].trim();
     if (hasDiff(edited.proxy, settings.proxy)) edited.proxy = cleanProxy(edited.proxy);
     const patch = Object.fromEntries(
       Object.entries(edited).filter(
@@ -380,12 +311,6 @@ function App() {
       ),
     );
     return commit(patch);
-  }
-  async function dispatch(data, create = false) {
-    return perform(async () => {
-      await api(create ? 'tasks' : 'tasks/control', data);
-      showError('');
-    });
   }
   useEffect(() => {
     const pop = () => {
@@ -420,20 +345,29 @@ function App() {
   }, [state?.phase, state?.attempt, state?.step, state?.error]);
   useEffect(() => {
     document.title =
-      (!config ? '管理页' : route.page === 'login' ? '登录' : route.page === 'tasks' ? '任务进度' : '设置') +
-      ' · Telegram Media Downloader';
+      (!config
+        ? '管理页'
+        : route.page === 'login'
+          ? '登录'
+          : route.page === 'tasks'
+            ? '任务进度'
+            : '设置') + ' · Telegram Media Downloader';
     window.scrollTo(0, 0);
     if (route.page !== 'login') document.querySelector('main h1')?.focus({ preventScroll: true });
   }, [route.page, route.child, !!config]);
   if (!settings || !state)
     return <Unlock {...{ busy, available, feedback }} retry={() => bootstrap()} unlock={bootstrap} />;
-  const sidebar = (
-    <SideNav
-      {...{ settings, route, go, signed, logout, back, identity }}
-      items={jobs.items}
-      account={() => go('settings', 'account')}
-    />
-  );
+  const prefs = route.page === 'settings';
+  const navProps = {
+    route: prefs ? 'settings/' + route.child : route.child,
+    go: (target) =>
+      target.startsWith('settings/') ? go('settings', target.split('/')[1]) : go('tasks', target),
+    settings,
+    back,
+    fromLogin: !signed,
+    identity,
+    logout,
+  };
   return (
     <>
       {route.page === 'login' || (route.page === 'tasks' && !signed) ? (
@@ -447,80 +381,57 @@ function App() {
           settings={() => go('settings', 'account')}
         />
       ) : (
-        <div className={'workspace ' + route.page + '-space'}>
-          <aside className="sidebar">{sidebar}</aside>
-          <header className="mobile-header">
-            <IconButton icon={Menu} label="打开导航" onClick={() => expand(true)} />
-            <Brand />
-            {route.page === 'tasks' ? (
-              <IconButton label="设置" icon={Gear} onClick={() => go('settings', 'account')} />
-            ) : (
-              <IconButton label={signed ? '返回任务' : '返回登录'} icon={ArrowLeft} onClick={back} />
-            )}
-          </header>
-          {mobile && (
-            <Modal
-              title={route.page === 'tasks' ? '任务导航' : '设置分区'}
-              kind="drawer"
-              onClose={() => expand(false)}
-            >
-              {sidebar}
-            </Modal>
+        <div className={'workspace' + (prefs ? ' settings-page' : ' task-page')}>
+          <Mast {...navProps} />
+          {prefs && <PreferencesNav {...navProps} />}
+          {prefs ? (
+            <main className="settings-space" id="main">
+              <SettingsContent
+                identity={identity}
+                serverYaml={config.yaml}
+                restart={config.restart}
+                busy={busy}
+                feedback={feedback}
+                reload={refresh}
+                page={route.child}
+                s={draft}
+                update={(patch) => {
+                  showError('');
+                  change((d) => ({ ...d, ...patch }));
+                }}
+                signed={signed}
+                login={back}
+                logout={logout}
+                dirty={dirty}
+                save={save}
+                cancel={discard}
+                pageChange={(k) => go('settings', k)}
+                issue={attempted ? validate(draft, settings) : null}
+              />
+            </main>
+          ) : (
+            <Tasks
+              key={route.child}
+              kind={route.child}
+              engine={queue.engine}
+              ready={queue.ready}
+              selection={queue.selection}
+              dispatch={queue.dispatch}
+              {...{ settings, busy, notify, toast }}
+              feedback={exit ? '' : feedback}
+              syncMessage={
+                disconnected
+                  ? queue.delayed
+                    ? '操作已确认，等待同步'
+                    : '暂时无法连接下载器，正在重试…'
+                  : ''
+              }
+              clearError={() => showError('')}
+              goSettings={(k) => go('settings', k)}
+            />
           )}
-          <main className="workspace-main">
-            {route.page === 'tasks' ? (
-              <>
-                <div className="mobile-kinds">
-                  {[['all', '全部'], ...kinds].map(([k, t]) => (
-                    <button key={k} aria-pressed={k === route.child} onClick={() => go('tasks', k)}>
-                      {t}
-                    </button>
-                  ))}
-                </div>
-                <Tasks
-                  kind={route.child}
-                  state={jobs}
-                  dispatch={dispatch}
-                  settings={settings}
-                  filter={filter}
-                  patch={(patch) => setFilter((prev) => ({ ...prev, ...patch }))}
-                  changeKind={(k) => go('tasks', k)}
-                  notify={notify}
-                  busy={busy}
-                  feedback={feedback}
-                  clearError={() => showError('')}
-                />
-              </>
-            ) : (
-              <>
-                <SettingsContent
-                  identity={identity}
-                  serverYaml={config.yaml}
-                  restart={config.restart}
-                  busy={busy}
-                  feedback={feedback}
-                  reload={refresh}
-                  page={route.child}
-                  s={draft}
-                  update={(patch) => {
-                    showError('');
-                    change((d) => ({ ...d, ...patch }));
-                  }}
-                  signed={signed}
-                  login={back}
-                  logout={logout}
-                  dirty={dirty}
-                  save={save}
-                  cancel={discard}
-                  pageChange={(k) => go('settings', k)}
-                  issue={attempted ? validate(draft, settings) : null}
-                />
-              </>
-            )}
-          </main>
         </div>
       )}
-
       {quick && (
         <ProxyDialog
           key={config.revision}
@@ -573,7 +484,9 @@ function App() {
         <Confirm
           title="锁定管理页？"
           label="锁定"
+          disabled={busy}
           close={() => {
+            if (working.current) return;
             exiting(false);
             showError('');
           }}
@@ -586,18 +499,15 @@ function App() {
       )}
       {disconnected && (
         <div className="network-notice" role="alert">
-          暂时无法连接下载器，正在重试…
+          {queue.delayed ? '操作已确认，等待同步' : '暂时无法连接下载器，正在重试…'}
         </div>
       )}
-      <div className={'toast' + (toast ? ' show' : '')} role="status" aria-live="polite">
-        {toast && (
-          <>
-            <CheckCircle2 size={17} />
-            {toast}
-          </>
-        )}
-      </div>
+      <Feedback notice={toast} notify={notify} resume={queue.resume} />
     </>
   );
 }
-createRoot(appRoot).render(<App />);
+createRoot(appRoot).render(
+  <Tooltip.Provider delay={430} closeDelay={0} timeout={300}>
+    <App />
+  </Tooltip.Provider>,
+);

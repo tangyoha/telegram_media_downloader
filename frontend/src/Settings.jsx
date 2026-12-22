@@ -15,6 +15,7 @@ import {
   ArrowRight,
   FilePenLine,
   LogOut,
+  LockKeyhole,
   RadioTower,
   CheckCircle2,
   ArrowUp,
@@ -162,7 +163,7 @@ function Channels({ list, apply }) {
     <>
       <Section
         title="自动下载"
-        info="服务启动时按列表读取历史消息。列表为空时，仅通过 Bot 接收下载任务。"
+        info="服务启动时按列表读取历史消息。列表为空时，仍可从 Web 或 Bot 创建任务。"
         action={
           <button className="btn secondary small" onClick={() => edit(-1)}>
             <Plus size={16} />
@@ -251,18 +252,40 @@ function SettingsBody({ page, s, update, hasError, signed, login, logout, identi
               : '填写 my.telegram.org 提供的 API ID 和 API Hash。在本机保存后即可登录。'
           }
         >
-          <div className="pair">
-            <TextField label="API ID" readOnly={signed} inputMode="numeric" {...bind('appId')} />
-            <Secret label="API Hash" readOnly={signed} {...bind('apiHash')} stored={s.hasApiHash} />
-          </div>
-          <TextField
-            label="绑定用户 ID（可选）"
-            readOnly={signed}
-            placeholder="不限制登录账号"
-            inputMode="numeric"
-            {...bind('bind')}
-            hint="指定后，只接受对应的 Telegram 用户账号。"
-          />
+          {signed ? (
+            <dl className="locked-info">
+              <div>
+                <dt>API ID</dt>
+                <dd>{s.appId}</dd>
+              </div>
+              <div>
+                <dt>API Hash</dt>
+                <dd>
+                  <LockKeyhole size={14} />
+                  {s.hasApiHash ? '已设置' : '未设置'}
+                </dd>
+              </div>
+              <div>
+                <dt>绑定用户 ID</dt>
+                <dd>{s.bind || '未限定'}</dd>
+              </div>
+            </dl>
+          ) : (
+            <>
+              <div className="pair">
+                <TextField label="API ID" readOnly={signed} inputMode="numeric" {...bind('appId')} />
+                <Secret label="API Hash" readOnly={signed} {...bind('apiHash')} stored={s.hasApiHash} />
+              </div>
+              <TextField
+                label="绑定用户 ID（可选）"
+                readOnly={signed}
+                placeholder="不限制登录账号"
+                inputMode="numeric"
+                {...bind('bind')}
+                hint="指定后，只接受对应的 Telegram 用户账号。"
+              />
+            </>
+          )}
         </Section>
         <Section title="通用">
           <Combo label="下载器消息语言" options={languages} {...ctrl('lang')} />

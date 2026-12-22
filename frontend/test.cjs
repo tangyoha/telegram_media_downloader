@@ -9,6 +9,9 @@ const { AxeBuilder } = require('@axe-core/playwright');
 
 const cwd = path.resolve(__dirname, '..');
 async function test() {
+  const notices = fs.readFileSync(path.join(cwd, 'module/static/app/notices.txt'), 'utf8').split('\n');
+  for (const name of ['@base-ui/react','@base-ui/utils','@floating-ui/react-dom','@floating-ui/core','@floating-ui/dom','@floating-ui/utils'])
+    assert.ok(notices.includes(name), 'Missing notice for ' + name);
   const py = spawn(process.env.PYTHON || 'python', ['-u', '-B', '-m', 'tests.web_fixture'], {
     cwd,
     stdio: ['pipe', 'pipe', 'inherit'],
@@ -133,6 +136,14 @@ async function test() {
     await btn('保存');
     await page.getByRole('dialog').waitFor({ state: 'hidden' });
     assert.match(read(), /port: 12345/);
+    await btn('设置应用凭证');
+    await title('账号与通用');
+    await btn('账号菜单');
+    await get('menuitem', '锁定管理页').click();
+    await btn('锁定');
+    await title('解锁下载器');
+    assert.equal(await page.locator('.settings-main,.account-menu').count(), 0);
+    await unlock();
     await btn('设置应用凭证');
     await title('账号与通用');
     await field('API ID').fill('42');
@@ -341,20 +352,32 @@ async function test() {
     await snap('07-mobile-2fa');
     await field('两步验证密码').fill('test-only');
     await btn('登录');
-    await title('全部任务');
+    await title('任务队列');
     assert.equal(starts, accepted, 'no QR while entering SMS, password or connected');
     assert.deepEqual([phones, resends], [1, 1], 'phone and resend require explicit actions');
     await desktop();
-    await text('channel_archive · #30');
+    await page.locator('.byline').filter({ hasText: /channel_archive.*#30/ }).waitFor();
     await btn('新建任务');
     await field('消息链接或频道').fill('https://t.me/minios_news/354');
     await btn('创建任务');
-    await text('minios-test.iso');
+    await get('button', /任务详情 · minios-test/).waitFor();
     await btn(/暂停 · minios-test/);
     await get('button', /继续 · minios-test/).waitFor();
     assert.equal(await page.getByText('继续后核验', { exact: true }).count(), 0);
     await btn(/继续 · minios-test/);
     await get('button', /暂停 · minios-test/).waitFor();
+    await btn('转发');
+    await btn('新建任务');
+    await get('combobox','任务类型').click();
+    await get('option','下载').click();
+    await field('消息链接或频道').fill('https://t.me/minios_news/354');
+    await btn('创建任务');
+    await title('下载任务');
+    await text('这条任务已在队列中');
+    await page.locator('.details h3').filter({hasText:'minios-test.iso'}).waitFor();
+    assert.equal(await page.locator('.transfer-body').filter({hasText:'minios-test.iso'}).count(),1);
+    await btn('关闭详情');
+    await btn('全部任务');
     await btn('暂停下载队列');
     await btn('恢复下载队列');
     await btn('新建任务');
@@ -370,7 +393,7 @@ async function test() {
     await btn(/任务详情 · minios-test/);
     await snap('09-details');
     await page.keyboard.press('Escape');
-    await btn(/^下载\s*2$/);
+    await btn('下载');
     await title('下载任务');
     await mobile();
     await snap('10-mobile-tasks');
@@ -408,11 +431,12 @@ async function test() {
     await text('已与 config.yaml 同步');
     assert.match(read(), /# updated/);
     assert.doesNotMatch(read(), /avi/);
-    await btn('锁定管理页');
+    await btn('账号菜单');
+    await get('menuitem', '锁定管理页').click();
     await btn('锁定');
     await title('解锁下载器');
     await unlock();
-    await title('全部任务');
+    await title('任务队列');
     await btn('设置');
     await title('账号与通用');
     await btn('网络代理');
@@ -420,12 +444,12 @@ async function test() {
     await page.goBack();
     await title('账号与通用');
     await page.goBack();
-    await title('全部任务');
+    await title('任务队列');
     await page.route('**/api/tasks', (route) =>
       route.fulfill({ status: 200, contentType: 'text/html', body: '<html></html>' }),
     );
     await text('暂时无法连接下载器，正在重试…');
-    await title('全部任务');
+    await title('任务队列');
     await page.unroute('**/api/tasks');
     await page.locator('.network-notice').waitFor({ state: 'hidden' });
     const oldHash = new URL(page.url()).hash;
@@ -436,22 +460,22 @@ async function test() {
     });
     await failedRefresh;
     await page.waitForFunction((hash) => location.hash === hash, oldHash);
-    await title('全部任务');
+    await title('任务队列');
     await btn('新建任务');
     await context.clearCookies();
     await title('解锁下载器');
     await get('button', '解锁').waitFor();
     assert.notEqual(await page.evaluate(() => document.body.style.overflow), 'hidden');
     await unlock();
-    await title('全部任务');
+    await title('任务队列');
     await page.reload();
-    await title('全部任务');
-    await text('minios-test.iso');
+    await title('任务队列');
+    await get('button', /任务详情 · minios-test/).waitFor();
     simulate('feedback');
     await text('继续后核验');
-    assert.equal(await page.locator('.job-progress').getByText('继续后核验').count(), 2);
+    assert.equal(await page.locator('.progress-cell').getByText('继续后核验').count(), 2);
     await btn('任务详情 · 消息 #1');
-    const details = page.getByRole('dialog');
+    const details = page.locator('.details');
     await details.getByText('继续后核验', { exact: true }).waitFor();
     assert.doesNotMatch(await details.innerText(), /0\.0 MiB/);
     await page.keyboard.press('Escape');
@@ -464,6 +488,7 @@ async function test() {
       await page.evaluate(() => [localStorage.length, sessionStorage.length, document.cookie]),
       [0, 0, ''],
     );
+    await require('./test-tasks.cjs')({page, visible, snap});
     assert.deepEqual(problems, []);
     assert.deepEqual(violations, []);
     console.log('HTTP, React, mobile, QR, phone, 2FA, tasks, lock, YAML and accessibility passed');

@@ -4,8 +4,8 @@
   --text: #222c37;
   --muted: #5a6979;
   --faint: var(--muted);
-  --blue: #086db8;
-  --primary: #1275ce;
+  --blue: #0969ba;
+  --primary: #1273ca;
   --bright: #2b91e8;
   --hover: #0864b1;
   --paper: #fff;
@@ -21,8 +21,8 @@
   --g: clamp(18px, 2.35vw, 38px);
   --railWidth: 250px;
   font-family:
-    'Segoe UI Variable Text', 'Segoe UI', 'Microsoft YaHei UI', 'Microsoft YaHei', system-ui, 'PingFang SC',
-    sans-serif;
+    'Segoe UI Variable Text', 'Segoe UI', 'Microsoft YaHei UI', 'Microsoft YaHei', system-ui,
+    'PingFang SC', sans-serif;
   color: var(--ink);
   background: var(--paper);
   font-size: 16px;
@@ -181,8 +181,10 @@ small,
   color: white;
   background: var(--primary);
 }
-.primary:enabled:hover {
-  background: var(--hover);
+@media (hover: hover) and (pointer: fine) {
+  .primary:enabled:hover {
+    background: var(--hover);
+  }
 }
 .secondary,
 .link,
@@ -192,25 +194,31 @@ small,
 .secondary {
   background: var(--wash);
 }
-.secondary:enabled:hover {
-  background: #d6ebff;
-  color: #095f9f;
+@media (hover: hover) and (pointer: fine) {
+  .secondary:enabled:hover {
+    background: #d6ebff;
+    color: #095f9f;
+  }
 }
 .plain {
   color: #435367;
 }
-.plain:enabled:hover,
-.bare:enabled:hover,
-.icon-btn:enabled:hover {
-  background: var(--soft);
-  color: var(--ink);
+@media (hover: hover) and (pointer: fine) {
+  .plain:enabled:hover,
+  .bare:enabled:hover,
+  .icon-btn:enabled:hover {
+    background: var(--soft);
+    color: var(--ink);
+  }
 }
 .danger {
   background: var(--danger);
   color: white;
 }
-.danger:enabled:hover {
-  background: #98282c;
+@media (hover: hover) and (pointer: fine) {
+  .danger:enabled:hover {
+    background: #98282c;
+  }
 }
 .bare,
 .link-btn {
@@ -225,9 +233,11 @@ small,
   gap: 5px;
   font-size: 0.86rem;
 }
-.link-btn:enabled:hover,
-.link:enabled:hover {
-  background: var(--wash);
+@media (hover: hover) and (pointer: fine) {
+  .link-btn:enabled:hover,
+  .link:enabled:hover {
+    background: var(--wash);
+  }
 }
 .icon-btn {
   width: 36px;
@@ -317,10 +327,12 @@ small,
 .static-input .icon-btn {
   margin-right: -7px;
 }
-.field-in:hover,
-.combo-open:hover,
-.search-wrap:hover {
-  border-color: #98aabb;
+@media (hover: hover) and (pointer: fine) {
+  .field-in:hover,
+  .combo-open:hover,
+  .search-wrap:hover {
+    border-color: #98aabb;
+  }
 }
 .field-in:focus-within,
 .combo-open[aria-expanded='true'],
@@ -436,8 +448,10 @@ small,
 .choice[aria-selected='true'] svg {
   color: var(--blue);
 }
-.choice:hover {
-  background: #eaf2fa;
+@media (hover: hover) and (pointer: fine) {
+  .choice:hover {
+    background: #eaf2fa;
+  }
 }
 .choice-check {
   visibility: hidden;
@@ -490,8 +504,10 @@ small,
 .tick i svg {
   stroke-width: 3;
 }
-.tick:hover i {
-  border-color: var(--blue);
+@media (hover: hover) and (pointer: fine) {
+  .tick:hover i {
+    border-color: var(--blue);
+  }
 }
 .switch-row,
 .setting-line {
@@ -538,11 +554,15 @@ small,
 .switch-row[aria-checked='true'] .switch span {
   transform: translateX(18px);
 }
-.switch-row:hover .switch {
-  background: #8599b0;
+@media (hover: hover) and (pointer: fine) {
+  .switch-row:hover .switch {
+    background: #8599b0;
+  }
 }
-.switch-row[aria-checked='true']:hover .switch {
-  background: var(--hover);
+@media (hover: hover) and (pointer: fine) {
+  .switch-row[aria-checked='true']:hover .switch {
+    background: var(--hover);
+  }
 }
 .modal {
   position: fixed;
@@ -560,19 +580,6 @@ small,
 }
 .modal::backdrop {
   background: rgba(12, 30, 47, 0.36);
-}
-.modal[open] {
-  animation: appear 0.22s cubic-bezier(0.16, 1, 0.3, 1);
-}
-@keyframes appear {
-  from {
-    opacity: 0.4;
-    transform: translateY(8px);
-  }
-  to {
-    opacity: 1;
-    transform: none;
-  }
 }
 .modal-wrap {
   display: flex;
@@ -619,8 +626,10 @@ small,
 .abandon {
   color: var(--danger);
 }
-.remove-btn:hover {
-  background: var(--warn-bg);
+@media (hover: hover) and (pointer: fine) {
+  .remove-btn:hover {
+    background: var(--warn-bg);
+  }
 }
 .confirm {
   width: min(420px, calc(100vw - 28px));
@@ -652,30 +661,4 @@ small,
   color: var(--muted);
   font-size: 0.9rem;
   line-height: 1.65;
-}
-.toast {
-  pointer-events: none;
-  position: fixed;
-  z-index: 1000;
-  left: 50%;
-  bottom: 28px;
-  transform: translate(-50%, 5px);
-  padding: 11px 18px;
-  border-radius: 12px;
-  background: #20364b;
-  color: white;
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  max-width: calc(100vw - 28px);
-  white-space: nowrap;
-  opacity: 0;
-  transition:
-    transform 0.15s,
-    opacity 0.15s;
-  font-size: 0.875rem;
-}
-.toast.show {
-  opacity: 1;
-  transform: translate(-50%, 0);
 }

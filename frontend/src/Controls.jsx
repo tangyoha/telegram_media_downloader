@@ -17,12 +17,12 @@ const logo = '/assets/art/telegram-logo.svg';
 
 export function Brand() {
   return (
-    <div className="brand">
+    <span className="brand">
       <img alt="" src={logo} />
       <strong>
         Telegram <span>Media Downloader</span>
       </strong>
-    </div>
+    </span>
   );
 }
 export function IconButton({ label, icon: Icon, className = '', size = 19, ...props }) {
@@ -54,6 +54,9 @@ export function TextField({ label, hint, error, after, className = '', ...rest }
 }
 export function Secret({ label, hint, value = '', stored = false, ...props }) {
   const [visible, set] = useState(false);
+  useLayoutEffect(() => {
+    if (!value || props.readOnly) set(false);
+  }, [value, props.readOnly]);
   return (
     <TextField
       {...props}
@@ -64,11 +67,13 @@ export function Secret({ label, hint, value = '', stored = false, ...props }) {
       value={value}
       placeholder={stored ? '已设置，留空不变' : props.placeholder}
       after={
-        <IconButton
-          label={(visible ? '隐藏' : '显示') + label}
-          icon={visible ? EyeOff : Eye}
-          onClick={() => set(!visible)}
-        />
+        value && !props.readOnly ? (
+          <IconButton
+            label={(visible ? '隐藏' : '显示') + label}
+            icon={visible ? EyeOff : Eye}
+            onClick={() => set(!visible)}
+          />
+        ) : null
       }
     />
   );
@@ -200,10 +205,15 @@ export function Combo({
       const w = Math.min(window.innerWidth - 24, Math.max(r.width, compact ? 168 : 218)),
         down = window.innerHeight - r.bottom - 16,
         up = r.top - 16;
-      const above = down < Math.min(280, optionsAll.length * 44 + 18 + (searchable ? 52 : 0)) && up > down;
+      const above =
+        down < Math.min(280, optionsAll.length * 44 + 18 + (searchable ? 52 : 0)) && up > down;
       const maxHeight = Math.min(320, Math.max(106, above ? up : down));
       place({
         left: Math.min(Math.max(12, r.left), window.innerWidth - 12 - w),
+        transformOrigin:
+          Math.max(0, r.left + r.width / 2 - Math.min(Math.max(12, r.left), window.innerWidth - 12 - w)) +
+          'px ' +
+          (above ? 'bottom' : 'top'),
         width: w,
         maxHeight,
         ...(above ? { bottom: window.innerHeight - r.top + 6 } : { top: r.bottom + 6 }),
@@ -312,22 +322,17 @@ export function Combo({
     </div>
   );
 }
-let modalCount = 0,
-  oldOverflow;
 export function Modal({ title, children, onClose, actions, kind = '', back = false }) {
   const ref = useRef(),
     label = useId();
   useLayoutEffect(() => {
     const el = ref.current,
       was = document.activeElement;
-    if (!modalCount++) oldOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
     el.showModal();
     const initial = el.querySelector('[data-initial]') || el.querySelector('h2');
     initial?.focus({ preventScroll: true });
     return () => {
       el.close();
-      if (!--modalCount) document.body.style.overflow = oldOverflow;
       if (was?.isConnected) was.focus({ preventScroll: true });
     };
   }, []);
@@ -337,6 +342,7 @@ export function Modal({ title, children, onClose, actions, kind = '', back = fal
       aria-labelledby={label}
       className={'modal ' + kind}
       onCancel={(e) => {
+        e.stopPropagation();
         e.preventDefault();
         onClose();
       }}
@@ -363,7 +369,16 @@ export function Modal({ title, children, onClose, actions, kind = '', back = fal
     document.body,
   );
 }
-export function Confirm({ title, children, close, confirm, label = '确认', danger = false, extra }) {
+export function Confirm({
+  title,
+  children,
+  close,
+  confirm,
+  label = '确认',
+  danger = false,
+  extra,
+  disabled = false,
+}) {
   return (
     <Modal
       title={title}
@@ -375,7 +390,12 @@ export function Confirm({ title, children, close, confirm, label = '确认', dan
             取消
           </button>
           {extra}
-          <button type="button" className={'btn ' + (danger ? 'danger' : 'primary')} onClick={confirm}>
+          <button
+            type="button"
+            className={'btn ' + (danger ? 'danger' : 'primary')}
+            onClick={confirm}
+            disabled={disabled}
+          >
             {label}
           </button>
         </>
