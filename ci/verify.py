@@ -65,6 +65,23 @@ def prepare(folder, minor, wheels, bundle):
     return python, worker_fingerprint(env, wheels)
 
 
+def check_docker_modules():
+    """Report omissions before spending time building a platform image."""
+    rules = set((ROOT / ".dockerignore").read_text("utf-8").splitlines())
+    missing = []
+    for package in ("module", "utils"):
+        for source in (ROOT / package).rglob("*.py"):
+            if source.name == "parsetab.py" or "__pycache__" in source.parts:
+                continue
+            path = source.relative_to(ROOT).as_posix()
+            if f"!{path}" not in rules:
+                missing.append(path)
+    if missing:
+        raise RuntimeError(
+            "Docker context excludes Python sources: " + ", ".join(sorted(missing))
+        )
+
+
 def stage(folder):
     tree = folder / "app"
     tree.mkdir()
@@ -143,6 +160,7 @@ def source_install(folder, python, tree):
 
 def test(folder, minor, python, lint):
     if lint:
+        check_docker_modules()
         run(
             python,
             "-m",

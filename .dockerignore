@@ -18,6 +18,7 @@
 !module/engine_contract.py
 !module/filter.py
 !module/language.py
+!module/mounted_yaml.py
 !module/pyrogram_compat.py
 !module/pyrogram_extension.py
 !module/runtime_check.py
@@ -42,6 +43,7 @@
 !module/config_store.py
 !module/web_listeners.py
 !module/web_login.py
+!module/web_progress.py
 !module/web_security.py
 !module/web_settings.py
 !module/web_tasks.py
