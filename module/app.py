@@ -392,6 +392,9 @@ def get_config(config, key, default=None, val_type=str, verbose=True):
     return default
 
 
+DEFAULT_WEB_HOST = "0.0.0.0"
+
+
 class Application:
     """Application load config and update config."""
 
@@ -451,7 +454,7 @@ class Application:
         self.caption_entities_dict: dict = {}
         self.max_concurrent_transmissions: int = 8
         self.enable_web = False
-        self.web_host: str = "127.0.0.1"
+        self.web_host: str = DEFAULT_WEB_HOST
         self.web_port: int = 5000
         self.max_download_task: int = 4
         self.telegram_backend = "rust_ipc"
@@ -610,7 +613,7 @@ class Application:
         self.file_name_prefix_split = _config.get(
             "file_name_prefix_split", self.file_name_prefix_split
         )
-        self.web_host = _config.get("web_host", self.web_host)
+        self.web_host = _config.get("web_host", DEFAULT_WEB_HOST)
         self.web_port = _config.get("web_port", self.web_port)
 
         if type(self.web_port) is not int or not 1 <= self.web_port <= 65535:

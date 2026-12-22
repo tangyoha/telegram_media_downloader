@@ -191,9 +191,11 @@ def compose_check(image, platform):
                 CHECK
                 + """
 from module.app import Application
+from module.web_tasks import TaskRegistry
 app = Application("config.yaml","data.yaml","compose-test")
 app.load_config()
 assert not app.bot_token and not app.enable_web
+assert app.web_host == "0.0.0.0" and app.web_port == 5000
 assert app.telegram_backend == "rust_ipc"
 rule = next(iter(app.chat_download_config.values()))
 rule.last_read_message_id=17

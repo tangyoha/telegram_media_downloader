@@ -5,7 +5,8 @@ services:
       context: .
       args:
         TMD_WHEEL_SOURCE: ${TMD_WHEEL_SOURCE:-pypi}
-    # Linux host networking lets a loopback Web UI and an optional local proxy share the host.
+    # With host networking, enabling Web listens on all host IPv4 interfaces
+    # by default. Set web_host: 127.0.0.1 in config.yaml for local access only.
     network_mode: host
     init: true
     stop_grace_period: 60s

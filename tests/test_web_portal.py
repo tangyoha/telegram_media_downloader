@@ -330,8 +330,90 @@ class WebConfigTests(Files, unittest.TestCase):
         save()
         self.assertEqual(config_yaml().load(path)["chat"][0]["ids_to_retry"], [5])
 
-    def test_web_requires_fixed_tls_proxy_boundary_or_loopback(self):
+    def test_default_bind_and_private_http_login(self):
+        app, path = self.make(BASE.replace("web_port: 80\n", ""))
+        self.assertEqual((app.web_host, app.web_port), ("0.0.0.0", 5000))
+        self.assertEqual(settings(app)["settings"]["host"], "0.0.0.0")
+        app.update_config()
+        self.assertNotIn("web_host", path.read_text())
+        http = create_web_app(Controller(app)).test_client()
+        origin = "http://192.168.1.7:5000"
+        lan = dict(base_url=origin, environ_overrides={"REMOTE_ADDR": "192.168.1.20"})
+        self.assertEqual(http.get("/api/tasks", **lan).status_code, 401)
+        start = http.get("/api/session", **lan)
+        self.assertEqual(start.status_code, 200)
+        self.assertIn("HttpOnly", start.headers["Set-Cookie"])
+        self.assertIn("SameSite=Strict", start.headers["Set-Cookie"])
+        headers = {"Origin": origin, "X-CSRF-Token": start.json["csrf"]}
+        for changes, status in (
+            ({"Origin": "http://192.168.1.8:5000"}, 403),
+            ({"X-CSRF-Token": ""}, 403),
+            ({"Sec-Fetch-Site": "cross-site"}, 403),
+            ({}, 200),
+        ):
+            response = http.post(
+                "/api/unlock",
+                headers={**headers, **changes},
+                json={"password": "local-only-secret"},
+                **lan,
+            )
+            self.assertEqual(response.status_code, status)
+        self.assertTrue(http.get("/api/session", **lan).json["authenticated"])
+
+    def test_direct_http_requires_a_known_host_and_peer(self):
         app, _ = self.make(BASE + "web_host: 0.0.0.0\n")
+        http = create_web_app(Controller(app)).test_client()
+        for client, host, status in [
+            ("127.0.0.1", "localhost", 200),
+            ("10.1.2.3", "10.1.2.4", 200),
+            ("172.16.0.1", "172.31.255.254", 200),
+            ("172.32.0.1", "172.31.255.254", 403),
+            ("203.0.113.2", "192.168.1.7", 403),
+            ("10.1.2.3", "localhost", 403),
+            ("10.1.2.3", "127.0.0.1", 403),
+            ("10.1.2.3", "10.1.2.4:5000", 403),
+            ("10.1.2.3", "10.1.2.4.example.com", 403),
+            ("10.1.2.3", "0.0.0.0", 403),
+            ("10.1.2.3", "203.0.113.2", 403),
+            ("10.1.2.3", "169.254.1.1", 403),
+        ]:
+            with self.subTest(client=client, host=host):
+                self.assertEqual(
+                    http.get(
+                        "/api/health",
+                        headers={"Host": host},
+                        environ_overrides={"REMOTE_ADDR": client},
+                    ).status_code,
+                    status,
+                )
+        for name in ["X-Forwarded-Host", "X-Forwarded-For", "Forwarded"]:
+            self.assertEqual(
+                http.get(
+                    "/api/session",
+                    headers={"Host": "192.168.1.7", name: "10.0.0.8"},
+                    environ_overrides={"REMOTE_ADDR": "10.0.0.9"},
+                ).status_code,
+                403,
+            )
+        local, _ = self.make(BASE + "web_host: 127.0.0.1\n")
+        local_http = create_web_app(Controller(local)).test_client()
+        self.assertEqual(local_http.get("/api/health").status_code, 200)
+        self.assertEqual(
+            local_http.get(
+                "/api/session",
+                headers={"Host": "192.168.1.7"},
+                environ_overrides={"REMOTE_ADDR": "192.168.1.8"},
+            ).status_code,
+            403,
+        )
+
+    def test_proxy_configuration_never_falls_back_to_direct_http(self):
+        app, _ = self.make()
+        app.web_public_origin = "https://downloader.test"
+        with self.assertRaises(ConfigError):
+            policy(app)
+        app.web_public_origin = ""
+        app.web_trusted_proxies = ["10.0.0.1"]
         with self.assertRaises(ConfigError):
             policy(app)
         app.web_public_origin = "https://*.downloader.test"
@@ -344,6 +426,15 @@ class WebConfigTests(Files, unittest.TestCase):
             policy(app)
         app.web_trusted_proxies = ["10.0.0.1"]
         http = create_web_app(Controller(app)).test_client()
+
+        self.assertEqual(
+            http.get(
+                "/api/session",
+                headers={"Host": "10.0.0.1"},
+                environ_overrides={"REMOTE_ADDR": "10.0.0.1"},
+            ).status_code,
+            403,
+        )
 
         def get(ip, proto):
             return http.get(

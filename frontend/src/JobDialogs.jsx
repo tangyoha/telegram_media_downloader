@@ -8,7 +8,9 @@ export const kinds = [
   ['forward', '转发', Forward],
   ['listen', '监听转发', Radio],
 ];
-const newId = () => crypto.randomUUID();
+// LAN HTTP lacks randomUUID(). The server accepts an opaque idempotency key.
+const newId = () =>
+  Array.from(crypto.getRandomValues(new Uint8Array(16)), (n) => n.toString(16).padStart(2, '0')).join('');
 const isId = (value) => /^[1-9]\d{0,9}$/.test(value) && Number(value) <= 2147483647;
 export function NewTask({ initial, close, create, settings, busy, feedback, clearError, submitting }) {
   const [kind, pick] = useState(initial === 'all' ? 'download' : initial),

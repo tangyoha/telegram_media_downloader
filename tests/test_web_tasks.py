@@ -559,7 +559,7 @@ class EntrypointTests(unittest.TestCase):
             port = s.getsockname()[1]
         cfg = root / "config.yaml"
         cfg.write_text(
-            f"enable_web: true\nweb_port: {port}\nweb_login_secret: local-only-secret\n",
+            f"enable_web: true\nweb_host: 127.0.0.1\nweb_port: {port}\nweb_login_secret: local-only-secret\n",
             encoding="utf-8",
         )
         original = cfg.read_bytes()

@@ -54,7 +54,7 @@ All three entry points share one Telegram user session. Rust handles user sign-i
 Copy this prompt into an AI assistant with terminal access, such as Codex, Claude Code or Cursor.
 
 ```text
-Please install and start https://github.com/tangyoha/telegram_media_downloader, detect my operating system and CPU architecture, follow the project README to choose the right installation method and install dependencies, preserve my existing configuration and data, enable the web interface on localhost only, run the runtime check, then tell me how to open the web interface and retrieve the admin password locally so I can sign in to Telegram myself.
+Please install and start https://github.com/tangyoha/telegram_media_downloader, detect my operating system and CPU architecture, follow the project README to choose the right installation method and install dependencies, preserve my existing configuration and data, enable the web interface (for a new install use the default 0.0.0.0:5000 binding and generate a random admin password), run the runtime check, then tell me how to open the web interface and retrieve the admin password locally so I can sign in to Telegram myself.
 ```
 
 ## Quick start
@@ -71,7 +71,9 @@ enable_web: true
 web_login_secret: "REPLACE_WITH_A_RANDOM_PRIVATE_PASSWORD"
 ```
 
-The web app is off by default. For terminal use, leave `enable_web: false`, set up [batch downloads](#batch-downloads) and follow the sign-in prompts on startup.
+The web app is off by default. When enabled it listens on all IPv4 interfaces (`0.0.0.0:5000`) unless configured otherwise. Visit [http://127.0.0.1:5000/](http://127.0.0.1:5000/) locally. On a trusted LAN, use the host’s private IPv4 address, for example `http://192.168.1.7:5000/`. **For local access only, add `web_host: 127.0.0.1`.**
+
+For terminal use, leave `enable_web: false`, set up [batch downloads](#batch-downloads) and follow the sign-in prompts on startup.
 
 ### Windows
 
@@ -94,7 +96,7 @@ docker compose run --rm --no-deps telegram_media_downloader python media_downloa
 docker compose up -d --no-build --pull never
 ```
 
-Compose uses host networking. Enable it in Docker Desktop if applicable. Keep the volumes mounted at `/state`, `/keys` and `/app/sessions`, along with both YAML files and `downloads/` on the host. To sign in from another machine, use the [SSH tunnel](#remote-access).
+Compose uses host networking. Enable it in Docker Desktop if applicable. Keep the volumes mounted at `/state`, `/keys` and `/app/sessions`, along with both YAML files and `downloads/` on the host. On a trusted LAN, use the host’s private IPv4 address. For remote access, use an [SSH tunnel or HTTPS reverse proxy](#remote-access).
 
 <details>
 <summary>First sign-in from a container terminal</summary>
@@ -136,13 +138,15 @@ Locking the web app ends the current browser session. The saved Telegram authori
 
 ### Remote access
 
-By default, the HTTP service listens on loopback. If Docker is on a server, open an SSH tunnel on your computer and visit the same local address.
+Direct HTTP access defaults to loopback and private IPv4 networks (`10.0.0.0/8`, `172.16.0.0/12` and `192.168.0.0/16`). Use the host’s numeric private IPv4 address on a LAN. HTTP leaves passwords, verification codes and session cookies unencrypted. Use it only on trusted networks and restrict inbound traffic with a firewall.
+
+For a remote server, set `web_host: 127.0.0.1`, open an SSH tunnel on your computer and visit the local address.
 
 ```sh
 ssh -N -L 5000:127.0.0.1:5000 user@server
 ```
 
-For an HTTPS reverse proxy, set `web_public_origin` to a fixed external address such as `https://downloads.example.org`. Limit `web_trusted_proxies` to the actual proxy addresses, for example `["127.0.0.1/32"]`. Have the proxy overwrite `Host` with the external host and any non-default port, and set `X-Forwarded-Proto` to `https`. Keep the HTTP port off the public internet.
+With an HTTPS reverse proxy configured, the app only accepts requests from trusted proxies. Set `web_public_origin` to a fixed external address such as `https://downloads.example.org`. Limit `web_trusted_proxies` to the actual proxy addresses, for example `["127.0.0.1/32"]`. Have the proxy overwrite `Host` with the external host and any non-default port, and set `X-Forwarded-Proto` to `https`. Keep the HTTP port off the public internet.
 
 ## Batch downloads
 

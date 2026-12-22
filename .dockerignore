@@ -28,6 +28,7 @@
 !module/user_listeners.py
 !module/user_message.py
 !module/web.py
+!module/web_downloads.py
 !utils/__init__.py
 !utils/file_management.py
 !utils/format.py

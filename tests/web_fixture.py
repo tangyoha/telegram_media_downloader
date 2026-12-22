@@ -125,7 +125,7 @@ async def run(root):
         port = sock.getsockname()[1]
     path = root / "config.yaml"
     path.write_text(
-        "# kept\nenable_web: true\nweb_port: "
+        "# kept\nenable_web: true\nweb_host: 127.0.0.1\nweb_port: "
         + str(port)
         + "\nweb_login_secret: local-only-secret\n",
         encoding="utf-8",

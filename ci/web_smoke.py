@@ -137,6 +137,7 @@ def exercise(root, cmd, proxy):
             b.wait(proc, "setup")
             assert initial == cfg.read_bytes()
             current = b.call("/api/settings")
+            assert current["settings"]["host"] == "0.0.0.0"
             saved = b.call(
                 "/api/settings",
                 {

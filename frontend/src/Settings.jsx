@@ -470,6 +470,11 @@ function SettingsBody({ page, s, update, hasError, signed, login, logout, identi
                 <TextField label="监听地址" {...bind('host')} />
                 <TextField label="端口" inputMode="numeric" {...bind('webPort')} />
               </div>
+              {s.host === '0.0.0.0' && (
+                <small className="note">
+                  使用本机或局域网 IP 访问。HTTP 连接未加密，仅在可信网络使用。仅限本机时填写 127.0.0.1。
+                </small>
+              )}
               <Secret
                 label="Web 管理密码"
                 {...bind('webSecret')}

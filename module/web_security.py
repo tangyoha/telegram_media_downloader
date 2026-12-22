@@ -14,6 +14,17 @@ from flask import g, jsonify, request
 from module.config_yaml import ConfigError
 
 
+# ipaddress.is_private also includes link-local and reserved addresses.
+_LAN = tuple(
+    ipaddress.ip_network(block)
+    for block in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
+)
+
+
+def lan_address(address):
+    return any(address in network for network in _LAN)
+
+
 def loopback(host):
     if host == "localhost":
         return True
@@ -38,9 +49,9 @@ def policy(app):
     ):
         raise ConfigError("Invalid Web bind address or port")
     if (
-        loopback(app.web_host)
-        and not app.web_trusted_proxies
-        and not app.web_public_origin
+        (app.web_host == "0.0.0.0" or loopback(app.web_host))
+        and app.web_trusted_proxies == []
+        and app.web_public_origin == ""
     ):
         return None, ()
     try:
@@ -76,7 +87,7 @@ def policy(app):
             raise ValueError()
     except (ValueError, TypeError):
         raise ConfigError(
-            "Use loopback HTTP or configure web_public_origin and narrow web_trusted_proxies for HTTPS"
+            "Use 0.0.0.0 or loopback for direct HTTP, or configure web_public_origin and narrow web_trusted_proxies for HTTPS"
         ) from None
     return app.web_public_origin, networks
 
@@ -92,6 +103,7 @@ class Admin:
         self.origin, self.trusted = policy(app)
         self.password = app.web_login_secret.encode()
         self.port = app.web_port
+        self.allow_lan = app.web_host == "0.0.0.0" and not self.origin
         self.cookie = ("__Host-" if self.origin else "") + f"tmd_admin_{self.port}"
         self.key = secrets.token_bytes(32)
         self.sessions = {}
@@ -104,6 +116,16 @@ class Admin:
     def alive(self, token):
         with self.lock:
             return self.sessions.get(token, 0) > time.monotonic()
+
+    def _direct_allowed(self, remote, host):
+        if loopback(host):
+            return remote.is_loopback
+        # Only numeric LAN hosts. Never use DNS or trust a forwarded client IP.
+        return (
+            self.allow_lan
+            and (remote.is_loopback or lan_address(remote))
+            and lan_address(ipaddress.ip_address(host))
+        )
 
     def _origin(self):
         try:
@@ -129,10 +151,9 @@ class Admin:
                 or host.endswith(":")
                 or dest.port == 0
                 or any(c in host for c in "/?#\\%")
-                or not remote.is_loopback
                 or dest.username is not None
                 or dest.password is not None
-                or not loopback(dest.hostname)
+                or not self._direct_allowed(remote, dest.hostname)
                 or dest.scheme != "http"
                 or (dest.port or 80) != self.port
                 or any(

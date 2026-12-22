@@ -62,6 +62,8 @@ async function test() {
     page = await context.newPage();
     page.setDefaultTimeout(12000);
     await context.addInitScript(() => {
+      // Exercise task creation with the same API availability as plain LAN HTTP.
+      Object.defineProperty(crypto, 'randomUUID', { value: undefined });
       const clock = Date.now;
       Date.now = () => clock() + 120000;
     });

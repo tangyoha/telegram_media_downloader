@@ -1,7 +1,9 @@
 # Reference for tmd-grammers 0.7.0. Copy only the options you actually need.
 # Web is opt-in. Use a generated, private management password.
 enable_web: false
-web_host: 127.0.0.1
+# Direct HTTP accepts localhost and private IPv4 addresses on a trusted LAN.
+# Set 127.0.0.1 for access from this machine only.
+web_host: 0.0.0.0
 web_port: 5000
 # web_login_secret: "REPLACE_WITH_A_RANDOM_PRIVATE_PASSWORD"
 # For a private HTTPS reverse proxy with a fixed upstream address only:

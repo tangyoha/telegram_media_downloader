@@ -54,7 +54,7 @@
 将下面这句话复制给 Codex、Claude Code、Cursor 等支持终端操作的 AI 助手。
 
 ```text
-请帮我安装并启动 https://github.com/tangyoha/telegram_media_downloader，自动识别操作系统和架构，按照项目 README 选择合适的安装方式，安装所需依赖，保留已有配置和数据，启用仅本机可访问的 Web 管理界面，完成运行检查后告诉我访问地址和管理密码的获取方式，Telegram 登录由我自行完成。
+请帮我安装并启动 https://github.com/tangyoha/telegram_media_downloader，自动识别操作系统和架构，按照项目 README 选择合适的安装方式，安装所需依赖，保留已有配置和数据，启用 Web 管理界面（新安装默认监听 0.0.0.0:5000，生成独立的随机管理密码），完成运行检查后告诉我访问地址和管理密码的获取方式，Telegram 登录由我自行完成。
 ```
 
 ## 快速开始
@@ -71,7 +71,9 @@ enable_web: true
 web_login_secret: "REPLACE_WITH_A_RANDOM_PRIVATE_PASSWORD"
 ```
 
-Web 默认关闭。只在终端运行时可保留 `enable_web: false`，按[批量下载](#批量下载)配置频道，启动后根据提示登录。
+Web 默认关闭。启用后默认监听所有 IPv4 网卡（`0.0.0.0:5000`）。本机打开 [http://127.0.0.1:5000/](http://127.0.0.1:5000/)，同一可信局域网的其他设备使用下载器所在主机的内网 IP，例如 `http://192.168.1.7:5000/`。**只允许本机访问时，在配置中增加 `web_host: 127.0.0.1`。**
+
+只在终端运行时可保留 `enable_web: false`，按[批量下载](#批量下载)配置频道，启动后根据提示登录。
 
 ### Windows
 
@@ -94,7 +96,7 @@ docker compose run --rm --no-deps telegram_media_downloader python media_downloa
 docker compose up -d --no-build --pull never
 ```
 
-Compose 使用主机网络，Docker Desktop 需启用此功能。登录后请保留 `/state`、`/keys` 和 `/app/sessions` 对应的卷，以及宿主机上的配置、进度和 `downloads/`。在另一台电脑访问时请用[远程访问](#远程访问)中的隧道。
+Compose 使用主机网络，Docker Desktop 需启用此功能。登录后请保留 `/state`、`/keys` 和 `/app/sessions` 对应的卷，以及宿主机上的配置、进度和 `downloads/`。在可信局域网内可通过宿主机的私有 IPv4 地址访问。跨网络访问请使用 [SSH 隧道或 HTTPS 反向代理](#远程访问)。
 
 <details>
 <summary>容器首次通过终端登录</summary>
@@ -136,13 +138,15 @@ Docker 和源码运行需要与 [`requirements-rust.txt`](./requirements-rust.tx
 
 ### 远程访问
 
-默认仅在本机提供 HTTP 服务。若 Docker 运行在服务器上，可在自己电脑上建立 SSH 隧道，再打开同一个本机地址。
+直接使用 HTTP 时，默认允许本机和私有 IPv4 网段（`10.0.0.0/8`、`172.16.0.0/12`、`192.168.0.0/16`）访问。局域网访问请直接使用主机的私有 IPv4 地址。HTTP 传输未加密，管理密码、验证码和登录会话可能被截获。仅在可信网络使用，并用防火墙限制访问来源。
+
+在服务器上部署时，建议设为 `web_host: 127.0.0.1`，在自己的电脑上建立 SSH 隧道，再打开本机地址。
 
 ```sh
 ssh -N -L 5000:127.0.0.1:5000 user@server
 ```
 
-使用 HTTPS 反向代理时，将 `web_public_origin` 设为固定外部地址，如 `https://downloads.example.org`。将 `web_trusted_proxies` 限制为实际代理的地址，如 `["127.0.0.1/32"]`。代理须覆盖 `Host` 为外部域名及非默认端口，覆盖 `X-Forwarded-Proto` 为 `https`。不要把 HTTP 端口直接暴露到公网。
+使用 HTTPS 反向代理后，管理页仅接受来自已配置代理的请求。将 `web_public_origin` 设为固定外部地址，如 `https://downloads.example.org`。将 `web_trusted_proxies` 限制为实际代理的地址，如 `["127.0.0.1/32"]`。代理须覆盖 `Host` 为外部域名及非默认端口，覆盖 `X-Forwarded-Proto` 为 `https`。不要把 HTTP 端口直接暴露到公网。
 
 ## 批量下载
 

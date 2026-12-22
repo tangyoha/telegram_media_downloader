@@ -256,11 +256,10 @@ class ReleaseBoundary(unittest.IsolatedAsyncioTestCase):
         cfg = dict(media_types=[], file_formats={}, chat=[{"chat_id": "example"}])
         app.assign_config(cfg)
         self.assertFalse(app.enable_web)
-        self.assertEqual(app.web_host, "127.0.0.1")
+        self.assertEqual(app.web_host, "0.0.0.0")
         with self.assertRaisesRegex(ValueError, "web_login_secret"):
             app.assign_config({**cfg, "enable_web": True})
-        # debug_web survives on disk but has no effect. The web server policy
-        # independently requires a pinned HTTPS reverse proxy off loopback.
+        # debug_web survives on disk but has no effect on a wildcard bind.
         app.assign_config(
             {
                 **cfg,
@@ -273,8 +272,7 @@ class ReleaseBoundary(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(app.debug_web)
         from module.web_security import policy
 
-        with self.assertRaises(ValueError):
-            policy(app)
+        self.assertEqual(policy(app), (None, ()))
 
     async def test_text_retries_preserve_utf8_and_reject_other_files(self):
         with tempfile.TemporaryDirectory() as tmp:

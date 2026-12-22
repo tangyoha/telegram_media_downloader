@@ -6,9 +6,12 @@ chat: []
 #     end_message_id: 354
 
 # To sign in through a browser, uncomment BOTH settings and use a private password.
-# The local address is http://127.0.0.1:5000/ by default.
+# Default bind when enabled: 0.0.0.0:5000. Visit http://127.0.0.1:5000/
+# locally or use the host's private IPv4 on a trusted LAN (plain HTTP).
+# Uncomment web_host below to restrict access to this machine.
 # enable_web: true
 # web_login_secret: "REPLACE_WITH_A_RANDOM_PRIVATE_PASSWORD"
+# web_host: 127.0.0.1
 
 # Optional. Configure this here or from the login page.
 # proxy:
