@@ -53,6 +53,83 @@ class WebConfigTests(Files, unittest.TestCase):
         self.assertIs(doc["after_upload_telegram_delete"], False)
         self.assertNotIn("upload_drive", doc)
 
+    def test_cli_login_matches_application_routes(self):
+        import sys
+        from tmd_grammers import login
+
+        _, path = self.make()
+        for proxy in (
+            "py_proxy: {scheme: socks5, hostname: 127.0.0.1, port: 7897}",
+            "proxy: {}",
+            "proxy: {proxy_type: 2, addr: localhost, port: '7897'}",
+            "proxy: null",
+            "proxy: {scheme: http, hostname: '[::1]', port: 80}",
+        ):
+            path.write_text(proxy, encoding="utf-8")
+            route = configured_proxy(config_yaml().load(proxy)) or None
+            with patch.object(sys, "argv", ["login", "--config", str(path)]), patch.object(
+                login, "login"
+            ) as actual, patch("builtins.print"):
+                login.main()
+                actual.assert_called_once_with(None, path, proxy=route)
+        path.write_text(
+            "proxy: {}\npy_proxy: {proxy_type: 2, addr: localhost, port: 1234}",
+            encoding="utf-8",
+        )
+        with patch.object(sys, "argv", ["login", "--config", str(path)]), patch.object(
+            login, "login"
+        ) as actual, self.assertRaises(SystemExit):
+            login.main()
+        actual.assert_not_called()
+
+    @patch("module.web_settings.aligo_available", return_value=False)
+    def test_aligo_unavailable_keeps_existing_settings_repairable(self, _):
+        app, path = self.make()
+        controller = Controller(app)
+        controller.phase = "connected"
+        snapshot = controller.configuration()
+        self.assertFalse(snapshot["settings"]["aligoAvailable"])
+        with self.assertRaisesRegex(ConfigError, "aligo_unavailable"):
+            controller.change(
+                dict(
+                    revision=snapshot["revision"],
+                    patch=dict(drive=True, adapter="aligo", remote="/files"),
+                )
+            )
+        self.assertEqual(path.read_text(), BASE)
+
+        old = BASE + (
+            "upload_drive:\n  upload_adapter: aligo\n  enable_upload_file: true\n"
+            "  remote_dir: /files\n  after_upload_file_delete: true\n"
+        )
+        path.write_text(old, encoding="utf8")
+        app.load_config()
+        doc, _ = app.store.read(path)
+        apply_patch(doc, {"txt": True})
+        self.assertEqual(doc["upload_drive"]["upload_adapter"], "aligo")
+        apply_patch(doc, {"drive": False})
+        with self.assertRaisesRegex(ConfigError, "aligo_unavailable"):
+            apply_patch(doc, {"drive": True})
+        apply_patch(doc, {"drive": True, "adapter": "rclone", "remote": "test:/ok"})
+        self.assertEqual(doc["upload_drive"]["upload_adapter"], "rclone")
+
+    @patch("module.web_settings.aligo_available", return_value=True)
+    def test_installed_aligo_can_be_selected(self, _):
+        doc = {}
+        apply_patch(doc, dict(drive=True, adapter="aligo", remote="/files"))
+        self.assertTrue(doc["upload_drive"]["enable_upload_file"])
+
+    def test_unknown_media_is_rejected_before_a_checkpoint(self):
+        app, path = self.make()
+        raw = "chat: [{chat_id: 123, last_read_message_id: 8}]\nmedia_types: [videos]\n"
+        path.write_text(raw, encoding="utf8")
+        with self.assertRaisesRegex(ConfigError, "media_types"):
+            app.load_config()
+        self.assertEqual(path.read_text(encoding="utf8"), raw)
+        self.assertFalse(Path(app.app_data_file).exists())
+        app.assign_config(dict(chat=[], media_types=[]))
+        self.assertEqual(app.media_types, [])
+
     def test_legacy_and_auto_limits(self):
         for schedule, maximum, wanted in (
             ("priority", None, 4),
@@ -94,6 +171,79 @@ class WebConfigTests(Files, unittest.TestCase):
         ]:
             with self.assertRaises(ConfigError):
                 configured_proxy(bad)
+
+    def test_schedule_shows_lookahead_and_connection_limits(self):
+        for values, expected, automatic in (
+            ("", 4, True),
+            ("telegram_schedule: single\nmax_download_task: 6\n", 1, False),
+            ("max_download_task: 2\n", 2, False),
+        ):
+            app, path = self.make(BASE + values)
+            view = settings(app)["settings"]
+            self.assertEqual(view["autoSchedule"], automatic)
+            self.assertIn("同时下载 1 个文件", view["limits"])
+            self.assertIn(f"最多预取 {expected} 个文件", view["limits"])
+            self.assertIn("连接上限 8", view["limits"])
+            self.assertEqual(path.read_text(encoding="utf-8"), BASE + values)
+
+    def test_cursor_updates_across_source_aliases_and_reopens_with_retries(self):
+        for source, alias in (("@ChannelA", "channela"), ("MiXeD", "@mixed"), ("self", "ME")):
+            for legacy in (False, True):
+                with self.subTest(source=source, legacy=legacy):
+                    prefix, indent = ("", "") if legacy else ("chat:\n- ", "  ")
+                    raw = (
+                        f"{prefix}chat_id: '{source}' # keep spelling\n"
+                        f"{indent}last_read_message_id: 4\n{indent}ids_to_retry: [2]\n"
+                    )
+                    app, path = self.make(raw)
+                    rule = app.chat_download_config[source]
+                    rule.finish_task = 1
+                    for spelling, offset in ((source, 7), (alias, 9)):
+                        if spelling == alias:
+                            path.write_bytes(path.read_bytes().replace(source.encode(), alias.encode()))
+                        rule.last_read_message_id = offset
+                        app.update_config()
+                        doc = config_yaml().load(path)
+                        row = doc if legacy else doc["chat"][0]
+                        self.assertEqual(row["last_read_message_id"], offset + 1)
+                        self.assertIn(f"'{spelling}' # keep spelling", path.read_text())
+                    app.load_config()
+                    self.assertEqual(app.chat_download_config[alias].ids_to_retry, [2])
+                    self.assertEqual(app.chat_download_config[alias].last_read_message_id, 10)
+
+    def test_old_single_chat_retries_survive_manual_rewind_or_scope_change(self):
+        for edit in ("last_read_message_id: 1", "last_read_message_id: 8\nlimit: 5"):
+            with self.subTest(edit=edit):
+                original = "chat_id: '@ChannelA'\nids_to_retry: [2]\nlast_read_message_id: 8\n"
+                app, path = self.make(original)
+                rule = app.chat_download_config["@ChannelA"]
+                rule.finish_task = 1
+                rule.last_read_message_id = 10
+                path.write_text(original.replace("last_read_message_id: 8", edit), encoding="utf8")
+                before = path.read_bytes()
+                app.update_config()
+                self.assertEqual(path.read_bytes(), before)
+
+    def test_channel_alias_edit_keeps_original_yaml_and_retries(self):
+        for source, alias in [("ME", "self"), ("ChannelA", "@channela")]:
+            original = (
+                f"chat:\n- chat_id: '{source}' # keep source\n"
+                "  custom_tag: keep_me # keep field\n  ids_to_retry: [8]\n"
+                "  last_read_message_id: 8\n  end_message_id: 11\n"
+            )
+            app, path = self.make(original)
+            before = settings(app)
+            rows = before["settings"]["chats"]
+            rows[0].update(id=alias, limit="2")
+            app.store.change(path, before["revision"], lambda doc: apply_patch(doc, {"chats": rows}))
+            raw = path.read_text(encoding="utf8")
+            self.assertIn(f"'{source}' # keep source", raw)
+            self.assertIn("custom_tag: keep_me # keep field", raw)
+            stored = config_yaml().load(raw)["chat"][0]
+            self.assertEqual(stored["ids_to_retry"], [8])
+            self.assertEqual(stored["limit"], 2)
+            with self.assertRaisesRegex(ConfigError, "duplicate_channel"):
+                apply_patch(config_yaml().load(raw), {"chats": [*rows, dict(rows[0], id=source)]})
 
     def test_no_changes_no_byte_or_mtime_change_and_only_changed_keys_merged(self):
         app, path = self.make(BASE + "future_key: preserve # untouched\n")
@@ -698,6 +848,21 @@ class LoginTests(Files, unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(WebError, "stale_attempt"):
             await self.c.action("a", self.cmd(first, "code"))
         self.assertIsNone(self.pipe.process)
+
+    async def test_editor_cannot_cancel_a_new_password_step(self):
+        await self.begin()
+        old = await self.event("qr", token="a", expires=time.time() + 30)
+        current = await self.event("password")
+        for command in (
+            self.cmd(old, "cancel"),
+            {**self.cmd(old, "cancel"), "qrOnly": True},
+            {**self.cmd(current, "cancel"), "qrOnly": True},
+        ):
+            with self.assertRaisesRegex(WebError, "stale_attempt"):
+                await self.c.action("a", command)
+            self.assertEqual(self.c.snapshot("a")["phase"], "password")
+        await self.c.action("a", self.cmd(current, "cancel"))
+        self.assertIsNone(self.c.attempt)
 
     async def test_commit_error_survives_safe_reprobe(self):
         self.client.start.side_effect = [LoginRequired()]

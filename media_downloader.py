@@ -331,11 +331,11 @@ async def add_download_task(
     """Add Download task"""
     if message.empty:
         return False
-    node.download_status[message.id] = DownloadStatus.Downloading
+    node.record_download(message.id, DownloadStatus.Downloading)
     transfers = getattr(app, "web_transfers", None)
     if transfers is not None:
         if not await transfers.put((message, node)):
-            node.download_status[message.id] = DownloadStatus.FailedDownload
+            node.record_download(message.id, DownloadStatus.FailedDownload)
             return False
     else:
         await queue.put((message, node))
@@ -478,14 +478,17 @@ async def download_task(
         ui_file_name = file_name
         if app.hide_file_name:
             ui_file_name = f"****{os.path.splitext(file_name)[-1]}"
-        if await app.upload_file(
-            file_name, update_cloud_upload_stat, (node, message.id, ui_file_name)
-        ):
-            node.upload_success_count += 1
-        elif ipc_cloud:
-            download_status = DownloadStatus.FailedDownload
+        try:
+            if await app.upload_file(
+                file_name, update_cloud_upload_stat, (node, message.id, ui_file_name)
+            ):
+                node.upload_success_count += 1
+            elif ipc_cloud:
+                download_status = DownloadStatus.FailedDownload
+        finally:
+            node.cloud_drive_upload_stat_dict.pop(message.id, None)
 
-    node.download_status[message.id] = download_status
+    node.record_download(message.id, download_status)
     if not node.bot and node.web_origin != "web":
         app.set_download_id(node, message.id, download_status)
         if download_status == DownloadStatus.FailedDownload:
@@ -729,7 +732,7 @@ async def consume_download(client, message, node):
             return
         await download_task(node.client or client, message, node)
     except Exception as e:
-        node.download_status[message.id] = DownloadStatus.FailedDownload
+        node.record_download(message.id, DownloadStatus.FailedDownload)
         if not node.bot and node.web_origin != "web":
             app.download_failed = True
             app.set_download_id(node, message.id, DownloadStatus.FailedDownload)
@@ -843,7 +846,7 @@ async def download_chat_task(
             ):
                 return
         else:
-            node.download_status[message.id] = DownloadStatus.SkipDownload
+            node.record_download(message.id, DownloadStatus.SkipDownload)
             if not node.bot and node.web_origin != "web":
                 app.set_download_id(node, message.id, DownloadStatus.SkipDownload)
 

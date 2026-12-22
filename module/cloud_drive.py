@@ -3,6 +3,7 @@
 import asyncio
 import hashlib
 import importlib
+import importlib.util
 import inspect
 import json
 import os
@@ -15,6 +16,14 @@ from loguru import logger
 
 from utils import platform
 from utils.format import format_byte
+
+
+def aligo_available():
+    """Check the optional driver without starting its interactive client."""
+    try:
+        return importlib.util.find_spec("aligo") is not None
+    except (ImportError, ValueError):
+        return False
 
 
 # pylint: disable = R0902
@@ -45,6 +54,9 @@ class CloudDriveConfig:
     def pre_run(self):
         """pre run init aligo"""
         if self.enable_upload_file and self.upload_adapter == "aligo":
+            self.aligo = None
+            if not aligo_available():
+                raise ImportError("aligo_unavailable")
             self.aligo = importlib.import_module("aligo").Aligo()
 
 
@@ -188,6 +200,8 @@ class CloudDrive:
         progress_args: tuple = (),
     ) -> bool:
         if not drive_config.enable_upload_file or not drive_config.remote_dir:
+            return False
+        if drive_config.upload_adapter == "aligo" and drive_config.aligo is None:
             return False
         try:
             source = Path(local_file_path)

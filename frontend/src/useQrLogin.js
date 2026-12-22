@@ -143,13 +143,15 @@ export function useQrLogin({ state, enabled, editing, busy, feedback, perform, u
           throw new Error('login_busy');
         resumeScan.current = false;
         if (latest.attempt) {
-          // A scan may have advanced to 2FA in another tab. Never cancel a
-          // challenge the person opening settings has not seen.
-          if (!['qr', 'starting'].includes(latest.phase) &&
-              (state?.attempt !== latest.attempt || state?.step !== latest.step))
-            throw new Error('stale_attempt');
+          // A password or phone challenge needs explicit cancellation.
+          if (!['qr', 'starting'].includes(latest.phase)) throw new Error('stale_attempt');
           const { attempt, step, phase } = latest;
-          latest = await api('login', { action: 'cancel', attempt, step }, signal);
+          try {
+            latest = await api('login', { action: 'cancel', attempt, step, qrOnly: true }, signal);
+          } catch (error) {
+            if (error.message === 'stale_attempt') updateState(await api('state', undefined, signal));
+            throw error;
+          }
           previous.current = null;
           updateState(latest);
           resumeScan.current = phase === 'qr' || phase === 'starting';

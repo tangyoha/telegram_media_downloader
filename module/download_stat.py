@@ -2,6 +2,7 @@
 
 import asyncio
 import time
+from collections import OrderedDict
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -25,6 +26,9 @@ class DownloadState(Enum):
 _lock = Lock()
 monotonic = time.monotonic
 _download_result: dict = {}
+# One global bound, not one allocation per channel or task.
+MAX_COMPLETED = 512
+_completed = OrderedDict()
 _download_state = DownloadState.Downloading
 _state_listeners = set()
 _generations = count(1)
@@ -81,6 +85,19 @@ class DownloadProgress:
             if status in _COMPLETE:
                 self.down_byte = self.total_size
                 self.reused_bytes = reused_bytes
+            key = (self.chat_id, self.message_id)
+            if _download_result.get(self.chat_id, {}).get(self.message_id) is not self:
+                return
+            _completed[key] = self.generation
+            _completed.move_to_end(key)
+            while len(_completed) > MAX_COMPLETED:
+                (chat, mid), generation = _completed.popitem(last=False)
+                messages = _download_result.get(chat)
+                row = messages.get(mid) if messages else None
+                if row is not None and row.generation == generation:
+                    del messages[mid]
+                    if not messages:
+                        del _download_result[chat]
 
     def snapshot(self, now):
         complete = self.status in _COMPLETE
@@ -108,10 +125,11 @@ def begin_download(node, message_id, file_name, total_size, media_id):
         attempt = DownloadProgress(
             node.chat_id, message_id, node.task_id, file_name, total_size, media_id
         )
-        if node.web_job:
-            node.web_job.track(message_id, attempt)
+        _completed.pop((node.chat_id, message_id), None)
         _download_result.setdefault(node.chat_id, {})[message_id] = attempt
-        return attempt
+    if node.web_job:
+        node.web_job.track(message_id, attempt)
+    return attempt
 
 
 @contextmanager
@@ -130,6 +148,9 @@ def bot_progress(node, message_id):
         attempt.finish("failed")
         raise
     finally:
+        # A filtered attachment may never reserve a global row. Retire its
+        # pending Web attempt as well, without overriding any real receipt.
+        attempt.finish("skipped")
         _bot_attempt.reset(token)
 
 
@@ -143,7 +164,7 @@ def begin_bot_attachment(node, message_id, file_name, size, started):
     return attempt
 
 
-def get_download_result(chat_id=None) -> dict:
+def get_download_result(chat_id=None, *, active_task=None) -> dict:
     """Copy immutable fields under the lock. Format the snapshot after release."""
     with _lock:
         now = monotonic()
@@ -157,6 +178,10 @@ def get_download_result(chat_id=None) -> dict:
                 mid: row.snapshot(now)
                 for mid, row in messages.items()
                 if row.status != "pending"
+                and (
+                    active_task is None
+                    or (row.task_id == active_task and row.status == "downloading")
+                )
             }
             for chat, messages in chats
         }
@@ -246,6 +271,8 @@ def record_download_progress(
     if not 0 <= down_byte <= total_size or not total_size:
         return
     with _lock:
+        if attempt is not None and attempt.status not in ("pending", "downloading"):
+            return
         messages = _download_result.setdefault(node.chat_id, {})
         current = messages.get(message_id)
         if attempt is None:
@@ -286,6 +313,7 @@ def record_download_progress(
             message_id not in messages
             or messages[message_id].generation <= current.generation
         ):
+            _completed.pop((node.chat_id, message_id), None)
             messages[message_id] = current
         current.status = "downloading"
         current.down_byte = down_byte

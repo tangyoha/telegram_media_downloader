@@ -5,6 +5,7 @@ import copy
 import os
 import time
 from asyncio import Lock
+from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime
@@ -30,6 +31,7 @@ from module.config_yaml import (
     checked_rows,
     config_yaml,
     configured_proxy,
+    peer_key,
     retry_ids,
     runtime_peer,
 )
@@ -193,6 +195,7 @@ class TaskNode:
         self.media_group_ids: dict = {}
         self.media_group_ids_lock: Lock = Lock()
         self.download_status: dict = {}
+        self._recent_status = OrderedDict()
         self.upload_status: dict = {}
         self.upload_stat_dict: dict = {}
         self.topic_id = topic_id
@@ -248,6 +251,18 @@ class TaskNode:
         """Stop task"""
         self.is_stop_transmission = True
         self.pause(False)
+
+    def record_download(self, mid: int, status: DownloadStatus):
+        """Only config tasks use this map to checkpoint and rebuild retry lists."""
+        self.download_status[mid] = status
+        if self.web_origin == "config":
+            return
+        self._recent_status.pop(mid, None)
+        if status is not DownloadStatus.Downloading:
+            self._recent_status[mid] = None
+            if len(self._recent_status) > 256:
+                expired, _ = self._recent_status.popitem(last=False)
+                self.download_status.pop(expired, None)
 
     def stat(self, status: DownloadStatus):
         """
@@ -674,7 +689,9 @@ class Application:
             yaml.comments.CommentedSeq,
         )
 
-        self.allowed_user_ids = [runtime_peer(uid) for uid in self.allowed_user_ids]
+        self.allowed_user_ids = yaml.comments.CommentedSeq(
+            [runtime_peer(uid) for uid in self.allowed_user_ids]
+        )
 
         self.date_format = get_config(
             _config,
@@ -756,9 +773,9 @@ class Application:
         old = retry_ids(document.get("ids_to_retry", []))
         if old and len(self.chat_download_config) != 1:
             raise ConfigError("Move top-level ids_to_retry into the matching data.yaml chat entry")
-        pending = {str(row["chat_id"]): retry_ids(row.get("ids_to_retry", [])) for row in rows}
+        pending = {peer_key(row["chat_id"]): retry_ids(row.get("ids_to_retry", [])) for row in rows}
         for peer, rule in self.chat_download_config.items():
-            ids = set(rule.ids_to_retry) | pending.get(str(peer), set()) | old
+            ids = set(rule.ids_to_retry) | pending.get(peer_key(peer), set()) | old
             rule.ids_to_retry = sorted(ids)
             rule.ids_to_retry_dict = dict.fromkeys(ids, True)
 
@@ -907,7 +924,7 @@ class Application:
         # retry state for temporarily disabled chats without restoring stale
         # entries over a newly updated cursor after a reorder.
         persisted = {
-            str(row["chat_id"]): row
+            peer_key(row["chat_id"]): row
             for row in (self.app_data.get("chat") or [])
             if isinstance(row, dict) and row.get("chat_id") is not None
         }
@@ -934,9 +951,9 @@ class Application:
             self.chat_download_config[key].ids_to_retry = sorted(unfinished_ids)
 
             if value.finish_task:
-                cursors[str(key)] = value.last_read_message_id + 1
-            row = persisted.pop(str(key), {})
-            row["chat_id"] = key
+                cursors[peer_key(key)] = value.last_read_message_id + 1
+            row = persisted.pop(peer_key(key), {})
+            row.setdefault("chat_id", key)
             row["ids_to_retry"] = value.ids_to_retry
             active.append(row)
         self.app_data["chat"] = active + list(persisted.values())
@@ -983,7 +1000,17 @@ class Application:
     def pre_run(self, *, prepare_cloud=True):
         """before run application do"""
         if prepare_cloud:
-            self.cloud_drive_config.pre_run()
+            try:
+                self.cloud_drive_config.pre_run()
+            except ImportError:
+                if self.cloud_drive_config.upload_adapter != "aligo":
+                    raise
+                logger.error(
+                    "Aligo unavailable. Install aligo or change upload_drive and restart. "
+                    "Cloud uploads will fail and local files will be retained."
+                )
+                if not self.enable_web:
+                    raise ConfigError("aligo_unavailable") from None
         if not os.path.exists(self.session_file_path):
             os.makedirs(self.session_file_path)
         set_language(self.language)

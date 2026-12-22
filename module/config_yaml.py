@@ -30,57 +30,22 @@ FILE_TYPES = ("audio", "video", "document")
 
 
 def local_proxy(proxy):
-    """Normalize master and old Telethon proxy spellings, never a backup route."""
-    if proxy is None or (isinstance(proxy, dict) and not proxy):
-        return {}
-    error = ConfigError("Invalid proxy scheme, hostname, port or credentials")
-    if not isinstance(proxy, dict):
-        raise error
-    data = dict(proxy)
-    for alias, key in (("proxy_type", "scheme"), ("addr", "hostname")):
-        if alias in data:
-            value = data.pop(alias)
-            if key in data and str(value).lower() != str(data[key]).lower():
-                raise ConfigError("Conflicting proxy fields")
-            data[key] = value
-    if "rdns" in data and type(data.pop("rdns")) is not bool:
-        raise error
-    scheme = data.get("scheme")
-    if type(scheme) is int:
-        scheme = {1: "socks4", 2: "socks5", 3: "http"}.get(scheme)
-    if not isinstance(scheme, str):
-        raise error
-    data["scheme"] = scheme.lower()
-    host = data.get("hostname")
-    if isinstance(host, str):
-        if host.startswith("[") and host.endswith("]") and ":" in host:
-            host = host[1:-1]
-        if host.lower() == "localhost":
-            host = "127.0.0.1"
-        data["hostname"] = host.lower()
-    port = data.get("port")
-    if isinstance(port, str) and port.isascii() and port.isdecimal() and len(port) <= 5:
-        data["port"] = int(port)
-    for key in ("username", "password"):
-        if data.get(key) in (None, ""):
-            data.pop(key, None)
-    try:
-        from tmd_grammers.user import checked_proxy
-
-        return checked_proxy(data)
-    except ImportError:
-        raise ConfigError("Install the matching tmd-grammers wheel first") from None
-    except (ValueError, TypeError):
-        raise error from None
+    return configured_proxy({"proxy": proxy})
 
 
 def configured_proxy(config):
-    choices = [
-        local_proxy(config[name]) for name in ("proxy", "py_proxy") if name in config
-    ]
-    if len(choices) > 1 and choices[0] != choices[1]:
-        raise ConfigError("Conflicting proxy and py_proxy settings")
-    return choices[0] if choices else {}
+    if all(config.get(key) in (None, {}) for key in ("proxy", "py_proxy")):
+        return {}
+    try:
+        from tmd_grammers.user import proxy_from_config
+
+        return proxy_from_config(config) or {}
+    except ImportError:
+        raise ConfigError("Install the matching tmd-grammers wheel first") from None
+    except (ValueError, TypeError) as exc:
+        if str(exc) == "conflicting_proxy":
+            raise ConfigError("Conflicting proxy settings") from None
+        raise ConfigError("Invalid proxy scheme, hostname, port or credentials") from None
 
 
 def checked_media(config):
@@ -92,6 +57,8 @@ def checked_media(config):
         not isinstance(name, str) or not name.strip() for name in media
     ):
         raise ConfigError("media_types must be a list of media names")
+    if any(name not in MEDIA_TYPES for name in media):
+        raise ConfigError("Unsupported media_types entry. Choose from " + ", ".join(MEDIA_TYPES))
     formats = config.get("file_formats", {})
     if not isinstance(formats, dict):
         raise ConfigError("file_formats must be a mapping of media names to lists")
@@ -117,6 +84,16 @@ def runtime_peer(value):
     return str(value) if isinstance(value, str) else value
 
 
+def peer_key(value: str | int) -> str:
+    """Compare Telegram aliases without rewriting the user's source spelling."""
+    key = str(value).casefold()
+    if key in ("self", "me"):
+        return "me"
+    if key in ("@self", "@me"):
+        return key
+    return key.removeprefix("@")
+
+
 def checked_rows(rows):
     """A retry row or a chat rule must identify exactly one configured source."""
     if not isinstance(rows, list):
@@ -129,10 +106,10 @@ def checked_rows(rows):
             or isinstance(peer, bool)
             or not peer
             or not str(peer).strip()
-            or str(peer) in seen
+            or peer_key(peer) in seen
         ):
             raise ConfigError("Each chat requires a unique chat_id")
-        seen.add(str(peer))
+        seen.add(peer_key(peer))
     return rows
 
 

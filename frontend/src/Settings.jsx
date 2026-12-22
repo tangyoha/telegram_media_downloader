@@ -315,12 +315,12 @@ function SettingsBody({ page, s, update, hasError, signed, login, logout, identi
           />
           <div className="setting-line">
             <span className="row-copy">
-              <strong>下载并发</strong>
-              <small>{s.limits || '根据任务和连接状态自动分配'}</small>
+              <strong>下载调度</strong>
+              <small>{s.limits}</small>
             </span>
             <span className="auto-mode">
               <Settings2 size={16} />
-              {s.limits ? '兼容配置' : '自动调度'}
+              {s.autoSchedule ? '自动调度' : '兼容配置'}
             </span>
           </div>
           <Toggle label="保存消息文本" description="将附带的消息文字另存为 TXT 文件" {...ctrl('txt')} />
@@ -432,17 +432,28 @@ function SettingsBody({ page, s, update, hasError, signed, login, logout, identi
     return (
       <>
         <Section title="上传至网盘" info="下载完成后，可以将本地文件投递到指定的远程目录。">
-          <Toggle label="启用网盘上传" description="支持 Rclone 和 Aligo" {...ctrl('drive')} />
+          <Toggle
+            label="启用网盘上传"
+            description={s.aligoAvailable ? '支持 Rclone 和 Aligo' : '未安装 Aligo。安装 aligo 后重启，或使用 Rclone。'}
+            {...ctrl('drive')}
+          />
           {s.drive && (
             <>
               <Combo
                 label="上传工具"
                 options={[
                   { value: 'rclone', label: 'Rclone' },
-                  { value: 'aligo', label: 'Aligo' },
+                  ...(s.aligoAvailable || s.adapter === 'aligo'
+                    ? [{ value: 'aligo', label: s.aligoAvailable ? 'Aligo' : 'Aligo（未安装）' }]
+                    : []),
                 ]}
                 {...ctrl('adapter')}
               />
+              {s.adapter === 'aligo' && !s.aligoAvailable && (
+                <p className="change-notice" role="alert">
+                  当前无法上传到 Aligo。上传会失败，本地文件会保留。请切换工具或关闭网盘上传。
+                </p>
+              )}
               <TextField
                 label="网盘目标目录"
                 placeholder={s.adapter === 'rclone' ? 'remote:telegram' : '/telegram'}

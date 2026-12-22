@@ -2,6 +2,7 @@
 
 import asyncio
 import re
+import sqlite3
 import time
 import uuid
 from collections import OrderedDict, deque
@@ -16,8 +17,9 @@ from module.user_client import user_problem, operator_can_access
 from module.user_delivery import batches, forward_batch
 from module.web_login import TRANSIENT, WebError
 from module.web_listeners import WebListeners, check_endpoints
-from module.web_downloads import WebDownloads, digest
+from module.web_downloads import WebDownloads, digest, task_fingerprint
 from module.web_settings import peer, integer
+from module.web_progress import Contributions
 
 
 MIB = 1024**2
@@ -36,6 +38,7 @@ class Job:
         self._transfers = transfers
         self.source = source
         self.request = request
+        self.fingerprint = task_fingerprint(request) if request else None
         self.pending = None
         self.interrupted = False
         self.recovered = False
@@ -48,7 +51,9 @@ class Job:
         self.channel = ""
         self.activity = None
         self.progress = {}
-        self.finished = {}
+        self.finished = Contributions()
+        self.first_mid = None
+        self.incomplete_stats = False
         self.totals = [0, 0, 0]
         self.last_file = ""
         self.verified_skip = False
@@ -81,11 +86,44 @@ class Job:
             self.pending.store.remove(self.pending.token)
             self.pending = None
 
+    def _settle(self):
+        # Fold receipts on the producer path too: a browser need never connect.
+        for mid, item in list(self.progress.items()):
+            if item.status in ("pending", "downloading"):
+                continue
+            row = item.snapshot(time.monotonic())
+            contribution = (row["total_size"], row["down_byte"], row["verified_bytes"] or 0)
+            self.last_file = row["file_name"] or self.last_file
+            self.verified_skip |= row["status"] == "verified_skip"
+            self.progress.pop(mid)
+            if self.incomplete_stats:
+                continue
+            try:
+                self.finished.put(mid, contribution)
+            except sqlite3.Error:
+                # A full temp volume must not break the real download or
+                # display incorrect totals on a subsequent retry.
+                self._discard_stats()
+            else:
+                self.totals = [a + b for a, b in zip(self.totals, contribution)]
+
+    def _discard_stats(self):
+        self.incomplete_stats = True
+        self.totals = [0, 0, 0]
+        self.finished.close()
+
     def track(self, mid, attempt):
-        if mid in self.finished:
-            self.totals = [
-                v - old for v, old in zip(self.totals, self.finished.pop(mid))
-            ]
+        self._settle()
+        if self.first_mid is None:
+            self.first_mid = mid
+        if not self.incomplete_stats:
+            try:
+                previous = self.finished.take(mid)
+            except sqlite3.Error:
+                self._discard_stats()
+            else:
+                if previous:
+                    self.totals = [v - old for v, old in zip(self.totals, previous)]
         self.progress[mid] = attempt
         self.activity = time.time()
 
@@ -111,11 +149,13 @@ class Job:
             return "stopped"
         if self.error or n.listener_blocked:
             return "failure"
-        if n.is_paused:
+        # A final receipt wins a simultaneous pause. An individual file's
+        # receipt cannot complete a producer that still has more work.
+        finished = n.web_done or (n.task_type == TaskType.Download and n.is_finish())
+        if n.is_paused and not finished:
             return "paused"
         if self.kind == "listen":
             return "active" if n.listener_cursor is not None else "waiting"
-        finished = n.web_done or (n.task_type == TaskType.Download and n.is_finish())
         if finished:
             if n.failed_download_task or n.failed_forward_task:
                 return "failure"
@@ -132,7 +172,7 @@ class Job:
             return "active" if self._transfers.owns_turn(n) else "waiting"
         if (
             self.progress
-            or self.finished
+            or self.first_mid is not None
             or n.total_forward_task
             or n.total_download_task
             or self.kind == "forward"
@@ -162,6 +202,7 @@ class Job:
         return actions
 
     def snapshot(self):
+        self._settle()
         n = self.node
         state = self.state
         now = time.monotonic()
@@ -173,26 +214,14 @@ class Job:
         current = ""
         total, done, verified = self.totals
         rate = 0
-        for mid, item in list(self.progress.items()):
+        for item in self.progress.values():
             row = item.snapshot(now)
-            contribution = (
-                row["total_size"],
-                row["down_byte"],
-                row["verified_bytes"] or 0,
-            )
-            total += contribution[0]
-            done += contribution[1]
-            verified += contribution[2]
-            if row["status"] in ("pending", "downloading"):
-                if state == "active":
-                    rate += row["download_speed"]
-                current = row["file_name"]
-            else:
-                self.last_file = row["file_name"]
-                self.verified_skip |= row["status"] == "verified_skip"
-                self.finished[mid] = contribution
-                self.totals = [a + b for a, b in zip(self.totals, contribution)]
-                self.progress.pop(mid)
+            if not self.incomplete_stats:
+                total += row["total_size"]
+                done += row["down_byte"]
+            if state == "active":
+                rate += row["download_speed"]
+            current = row["file_name"]
         total, done, rate = total / MIB, done / MIB, rate / MIB
         if self.kind != "download":
             done = n.success_forward_task
@@ -210,12 +239,12 @@ class Job:
             kind=self.kind,
             state=state,
             actions=self.actions(state),
-            error=failure or self.notice,
+            error=failure or self.notice or ("stats_unavailable" if self.incomplete_stats else None),
             from_=self.source,
             peer=str(n.chat_id),
             channel=self.channel or str(n.chat_id),
             msg=n.start_offset_id
-            or next(iter(self.progress), next(iter(self.finished), 0)),
+            or next(iter(self.progress), self.first_mid or 0),
             end=n.end_offset_id,
             dest=str(n.upload_telegram_chat_id or ""),
             mode=n.listener_mode,
@@ -258,6 +287,7 @@ class TaskRegistry:
         if len(self.jobs) > 300:
             for old in list(self.jobs.values()):
                 if not old.pending and "remove" in old.actions(old.state):
+                    old.finished.close()
                     self.jobs.pop(old.id, None)
                     if len(self.jobs) <= 250:
                         break
@@ -280,7 +310,7 @@ class TaskRegistry:
         for key, token in keys:
             if token in recovered:
                 job = recovered[token]
-                self.requests[key] = (digest(job.request), job.id)
+                self.requests[key] = (job.fingerprint, job.id)
         self._run(self._monitor())
         self._run(self._sample())
 
@@ -292,6 +322,8 @@ class TaskRegistry:
             task.cancel()
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
+        for job in self.jobs.values():
+            job.finished.close()
 
     async def _sample(self):
         while not self.closing:
@@ -492,12 +524,12 @@ class TaskRegistry:
     def _create(self, body):
         spec = self._spec(body)
         key = digest(body["key"])
-        fingerprint = digest(spec)
+        fingerprint = task_fingerprint(spec)
         known = self.requests.get(key)
         if not known and (token := self.downloads.token_for(key)) is not None:
             for job in self.jobs.values():
                 if job.pending and job.pending.token == token:
-                    known = (digest(job.request), job.id)
+                    known = (job.fingerprint, job.id)
                     break
             else:
                 raise WebError("task_changed", 409)
@@ -511,7 +543,7 @@ class TaskRegistry:
             (
                 j
                 for j in self.jobs.values()
-                if j.request == spec
+                if j.fingerprint == fingerprint
                 and (j.pending or j in active or time.time() - j.created < 5)
             ),
             None,
@@ -582,6 +614,7 @@ class TaskRegistry:
         node = job.node
         if action == "remove":
             job.forget_download()
+            job.finished.close()
             self.jobs.pop(job.id)
             if job.kind == "download":
                 for key, (_, jid) in list(self.requests.items()):
@@ -590,7 +623,7 @@ class TaskRegistry:
         elif action == "retry":
             active = self._active()
             if any(
-                j is not job and j.request == job.request and (j.pending or j in active)
+                j is not job and j.fingerprint == job.fingerprint and (j.pending or j in active)
                 for j in self.jobs.values()
             ):
                 raise WebError("task_changed", 409)
@@ -600,6 +633,7 @@ class TaskRegistry:
             for key, (fp, jid) in self.requests.items():
                 if jid == job.id:
                     self.requests[key] = (fp, replacement.id)
+            job.finished.close()
             self.jobs.pop(job.id, None)
             return {"id": replacement.id}
         elif action == "stop":

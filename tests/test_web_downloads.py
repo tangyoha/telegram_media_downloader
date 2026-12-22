@@ -85,6 +85,54 @@ class TestDownloadRecovery(unittest.IsolatedAsyncioTestCase):
     def count(self):
         return self.db.execute("SELECT count(*) FROM web_downloads").fetchone()[0]
 
+    async def test_aliases_share_one_intent_even_after_reopen(self):
+        original = request()
+        job = self.submit(original)
+        for name in ("MiniOS_News", "@minios_news", "@MINIOS_NEWS"):
+            self.assertIs(job, self.submit({**request(), "peer": name}))
+        self.assertIs(job, self.submit({**original, "peer": "@MiniOS_News"}))
+        await job.runner
+        self.assertEqual(self.count(), 1)
+        (restored,) = await self.restart()
+        self.assertIs(restored, self.submit({**original, "peer": "MiniOS_News"}))
+        self.assertIs(restored, self.submit({**request(), "peer": "@MINIOS_NEWS"}))
+
+    async def test_old_duplicate_records_do_not_replay_and_keep_pause_and_keys(self):
+        first, alias = request(), request()
+        self.submit(first)
+        self.submit({**alias, "msg": 355})
+        for i, name in enumerate(("MiniOS_News", "@minios_news"), 1):
+            spec = dict(kind="download", peer=name, msg=354, end=354)
+            self.db.execute(
+                "UPDATE web_downloads SET spec=?, fingerprint=?, paused=? WHERE token=?",
+                (json.dumps(spec), digest(spec), int(i == 2), i),
+            )
+        (job,) = await self.restart()
+        self.assertEqual(job.state, "paused")
+        self.assertEqual(self.count(), 1)
+        self.assertIs(job, self.submit(first))
+        self.assertIs(job, self.submit(alias))
+        self.client.get_messages.assert_not_awaited()
+        self.control(job, "resume")
+        await job.runner
+        self.client.get_messages.assert_awaited_once()
+        self.queue.assert_awaited_once()
+
+    async def test_alias_merge_does_not_hide_output_change_behind_capacity(self):
+        for i, (name, reason) in enumerate(
+            (("MiniOS_News", "recovery_limit"), ("@minios_news", "recovery_changed")), 1
+        ):
+            self.submit(request(100 + i))
+            spec = dict(kind="download", peer=name, msg=354, end=354)
+            self.db.execute(
+                "UPDATE web_downloads SET spec=?, fingerprint=?, blocked=? WHERE token=?",
+                (json.dumps(spec), digest(spec), reason, i),
+            )
+        (job,) = await self.restart()
+        self.assertEqual(job.error, "recovery_changed")
+        self.assertEqual(self.count(), 1)
+        self.client.get_messages.assert_not_awaited()
+
     async def test_reopen_active_identity_keys_and_old_controls(self):
         a = request()
         original = self.submit(a)

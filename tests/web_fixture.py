@@ -32,7 +32,9 @@ class Client:
         return await self.get_chat(peer)
 
     async def get_chat(self, peer):
-        pid = {"minios_news": -1001122, "archive": -1002233}.get(str(peer), peer)
+        pid = {"minios_news": -1001122, "archive": -1002233}.get(
+            str(peer).removeprefix("@").lower(), peer
+        )
         pid = int(pid)
         return NS(
             id=pid,
@@ -211,5 +213,10 @@ async def run(root):
 
 
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory() as folder:
+    from unittest.mock import patch
+
+    with (
+        tempfile.TemporaryDirectory() as folder,
+        patch("module.web_settings.aligo_available", return_value=False),
+    ):
         asyncio.run(run(Path(folder)))

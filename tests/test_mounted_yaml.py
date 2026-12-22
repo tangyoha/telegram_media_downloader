@@ -46,6 +46,31 @@ class MountedYamlTests(unittest.TestCase):
         self.assertEqual(recovery.read_yaml_bytes(self.path), self.new)
         self.assertFalse(self.marker.exists())
 
+    def test_recovery_conflict_is_visible_without_revealing_private_bytes(self):
+        from module.user_client import user_problem
+        from module.web_login import Controller, WebError
+
+        self.tear(7)
+        self.path.write_bytes(b"private: value")
+        with self.assertRaises(recovery.RecoveryError) as raised:
+            recovery.read_yaml_bytes(self.path)
+        problem = user_problem(raised.exception)
+        self.assertIn("refusing to overwrite", problem)
+        self.assertNotIn("private", problem)
+        self.assertEqual(user_problem(OSError("private: value")), "OSError")
+        controller = Controller(
+            SimpleNamespace(
+                config_file=str(self.path),
+                store=SimpleNamespace(read=lambda path: recovery.read_yaml_bytes(path)),
+            )
+        )
+        with patch.object(controller, "alive", return_value=True):
+            with self.assertRaisesRegex(WebError, "yaml_recovery_required"):
+                import asyncio
+
+                asyncio.run(controller.dispatch("settings", "owner", {}))
+        self.assertTrue(self.marker.exists())
+
     def test_conflict_corrupt_record_and_rollback_failure_stay_recoverable(self):
         self.tear(7)
         original = self.marker.read_bytes()
@@ -63,9 +88,45 @@ class MountedYamlTests(unittest.TestCase):
         with patch.object(recovery.os, "fsync", side_effect=OSError("disk error")):
             with self.assertRaises(OSError):
                 recovery.read_yaml_bytes(self.path)
-        self.assertTrue(self.marker.exists())
+        self.assertTrue(recovery._pending(self.marker))
         self.assertEqual(recovery.read_yaml_bytes(self.path), self.old)
         self.assertFalse(self.marker.exists())
+
+    def test_interruption_during_rollback_is_safe_to_retry(self):
+        self.new = b"X" * 105
+        for cut, restored in ((9, 3), (81, 7), (81, len(self.old))):
+            with self.subTest(cut=cut, restored=restored):
+                self.tear(cut)
+                torn = self.path.read_bytes()
+                middle = self.old[:restored] + torn[restored:]
+                self.path.write_bytes(middle)
+                with self.assertRaisesRegex(OSError, "edited"):
+                    recovery.read_yaml_bytes(self.path)
+                self.path.write_bytes(torn)
+
+                def crash(file, data):
+                    os.write(file.fileno(), data[:restored])
+                    raise OSError("interrupted rollback")
+
+                with patch.object(recovery._MountedFile, "write", crash):
+                    with self.assertRaisesRegex(OSError, "interrupted rollback"):
+                        recovery.read_yaml_bytes(self.path)
+                self.assertEqual(self.path.read_bytes(), middle)
+                self.assertTrue(recovery._rollback(self.marker).exists())
+                self.assertEqual(recovery.read_yaml_bytes(self.path), self.old)
+                self.assertFalse(recovery._pending(self.marker))
+
+    def test_short_writes_do_not_drop_bytes(self):
+        output = bytearray()
+
+        def short(data):
+            output.extend(data[:3])
+            return min(len(data), 3)
+
+        self.assertEqual(recovery._write_all(short, self.new), len(self.new))
+        self.assertEqual(output, self.new)
+        with self.assertRaisesRegex(OSError, "no progress"):
+            recovery._write_all(lambda data: 0, self.new)
 
     @unittest.skipUnless(os.name == "posix", "POSIX file locks")
     def test_live_writer_is_not_a_crash(self):

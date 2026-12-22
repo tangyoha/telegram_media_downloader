@@ -5,7 +5,7 @@ import hashlib
 import threading
 from pathlib import Path
 
-from module.config_yaml import ConfigError, chat_rules, config_yaml
+from module.config_yaml import ConfigError, chat_rules, config_yaml, peer_key
 from module.mounted_yaml import read_yaml_bytes
 from module.state_files import atomic_yaml
 
@@ -21,8 +21,8 @@ def _revision(raw):
 def _rows(doc):
     rules = chat_rules(doc)
     if doc.get("chat_id") is not None:
-        return {str(doc["chat_id"]): doc}
-    return {str(row["chat_id"]): row for row in rules}
+        return {peer_key(doc["chat_id"]): doc}
+    return {peer_key(row["chat_id"]): row for row in rules}
 
 
 def _scope(row):
@@ -118,7 +118,10 @@ class ConfigStore:
                 cleared.append(old)
                 dirty = True
         if (
-            "ids_to_retry" in doc
+            # A legacy single-chat document is itself the scoped row above.
+            # Never clear its retries when the cursor or scope was edited.
+            doc.get("chat_id") is None
+            and "ids_to_retry" in doc
             and doc["ids_to_retry"] == baseline.get("ids_to_retry")
             and set(source) == set(rows)
         ):

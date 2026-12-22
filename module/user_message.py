@@ -10,9 +10,10 @@ from types import SimpleNamespace
 from typing import Optional
 
 import module.pyrogram_compat  # noqa: F401
+from module.config_yaml import MEDIA_TYPES
 from pyrogram import enums, types
 
-SUPPORTED = {"photo", "video", "audio", "document", "video_note", "voice"}
+SUPPORTED = frozenset(MEDIA_TYPES)
 EXTENSIONS = {
     "photo": "jpg",
     "video": "mp4",

@@ -2,6 +2,7 @@
 
 import asyncio
 import socket
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -10,7 +11,7 @@ from unittest.mock import AsyncMock, patch
 import uuid
 
 import media_downloader as md
-from module.app import Application, TaskNode, DownloadStatus
+from module.app import Application, TaskNode, DownloadStatus, TaskType
 from module.download_stat import DownloadProgress, update_download_status
 from module.user_delivery import DeliveryNotStarted
 from module.web_login import WebError
@@ -45,6 +46,82 @@ class TaskTests(unittest.IsolatedAsyncioTestCase):
                 version=job.snapshot()["version"] if revision is None else revision,
                 action=action,
             )
+        )
+
+    def test_unattended_history_retries_keep_exact_totals_until_removal(self):
+        node = TaskNode(-101)
+        job = self.registry.attach(node, "config")
+        for mid in range(1, 20_001):
+            row = DownloadProgress(node.chat_id, mid, 1, total_size=1024)
+            job.track(mid, row)
+            row.finish("completed", 0)
+        self.assertEqual(len(job.progress), 1)
+        self.assertLessEqual(len(job.finished.recent), job.finished.LIMIT)
+        self.assertEqual(job.snapshot()["verified"], 20_000 / 1024)
+        self.assertFalse(job.progress)
+        # A very old, evicted entry must not be counted a second time.
+        for mid in (7, 20_000, 7):
+            row = DownloadProgress(node.chat_id, mid, 1, total_size=2048)
+            job.track(mid, row)
+            row.finish("completed", 0)
+        self.assertEqual(job.snapshot()["verified"], 20_002 / 1024)
+        other = self.registry.attach(TaskNode(-101), "config")
+        self.assertEqual(other.snapshot()["verified"], 0)
+        db = job.finished.db
+        node.web_done = True
+        self.control(job, "remove")
+        self.assertNotIn(job.id, self.registry.jobs)
+        with self.assertRaises(sqlite3.ProgrammingError):
+            db.execute("SELECT 1")
+
+    def test_stats_failure_does_not_interrupt_download_or_claim_a_retry_twice(self):
+        node = TaskNode(-101)
+        job = self.registry.attach(node, "config")
+        with patch.object(job.finished, "put", side_effect=sqlite3.OperationalError):
+            for i in range(3):
+                item = DownloadProgress(-101, i, 1, total_size=5)
+                job.track(i, item)
+                item.finish("completed", 0)
+        current = DownloadProgress(-101, 3, 1, total_size=5, down_byte=2)
+        job.track(3, current)
+        self.assertEqual(job.snapshot()["error"], "stats_unavailable")
+        for key in ("total", "done", "verified"):
+            self.assertEqual(job.snapshot()[key], 0)
+
+    def test_pause_cannot_hide_final_failure_but_partial_work_and_listeners_stay_paused(self):
+        node = TaskNode(-101)
+        node.is_running = True
+        node.total_task = 2
+        job = self.registry.attach(node, "config")
+        node.pause(True)
+        node.stat(DownloadStatus.SuccessDownload)
+        self.assertEqual(job.state, "paused")
+        node.stat(DownloadStatus.FailedDownload)
+        self.assertEqual(job.state, "failure")
+        self.assertNotIn("resume", job.snapshot()["actions"])
+        listening = TaskNode(-101, task_type=TaskType.ListenForward)
+        listening.listener_cursor = 10
+        listening.is_running = True
+        listening.pause(True)
+        self.assertEqual(self.registry.attach(listening, "bot").state, "paused")
+
+    async def test_delivery_aliases_respect_destination_topic_method_and_range(self):
+        create = self.registry._create
+        for kind in ("listen", "forward"):
+            base = dict(
+                peer="minios_news", dest="Archive", mode="copy", confirm=True,
+                msg=7, end=9,
+            )
+            original = create(request(kind, **base))
+            same = dict(base, peer="@MiniOS_News", dest="@archive")
+            self.assertEqual(create(request(kind, **same)), original)
+            for changes in (dict(dest="OtherChat"), dict(mode="forward")):
+                self.assertNotEqual(create(request(kind, **(same | changes))), original)
+            if kind == "forward":
+                self.assertNotEqual(create(request(kind, **(same | {"end": 10}))), original)
+        link = "https://t.me/minios_news/"
+        self.assertNotEqual(
+            create(request(link=link + "77/99")), create(request(link=link + "78/99"))
         )
 
     async def test_idempotent_create_stale_controls_and_no_file_deletion(self):
@@ -533,6 +610,8 @@ class TaskTests(unittest.IsolatedAsyncioTestCase):
             node.total_task = 1
             node.is_running = True
             job = self.registry.attach(node, "web")
+            if cloud:
+                node.cloud_drive_upload_stat_dict[msg.id] = object()
             with (
                 patch.object(md, "app", self.app),
                 patch.object(
@@ -549,6 +628,7 @@ class TaskTests(unittest.IsolatedAsyncioTestCase):
                 await md.consume_download(client, msg, node)
             self.assertEqual(node.total_download_task, 1)
             self.assertEqual(job.state, "failure" if cloud else "done")
+            self.assertFalse(node.cloud_drive_upload_stat_dict)
 
 
 class EntrypointTests(unittest.TestCase):

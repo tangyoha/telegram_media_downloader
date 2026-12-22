@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 
 from module.config_store import Conflict
 from module.config_yaml import ConfigError
+from module.mounted_yaml import RecoveryError
 from module.user_client import LoginRequired, engine_proxy, user_problem
 from module import web_settings
 
@@ -231,12 +232,20 @@ class Controller:
                 or a.cancelled
             ):
                 raise WebError("stale_attempt", 409)
+            phase = a.prompt["phase"]
+            step = packet.get("step")
+            # Explicit cancellation can overlap the acknowledgement of the
+            # user's own code/resend. Never carry it into another challenge.
+            submitting = action == "cancel" and phase == "checking" and not packet.get("qrOnly")
+            if type(step) is not int or (
+                step != a.step and not (submitting and step == a.step - 1)
+            ):
+                raise WebError("stale_attempt", 409)
             if action == "cancel":
+                if packet.get("qrOnly") and phase not in ("starting", "qr"):
+                    raise WebError("stale_attempt", 409)
                 await self.cancel(owner)
                 return self.snapshot(owner)
-            if type(packet.get("step")) is not int or a.step != packet["step"]:
-                raise WebError("stale_attempt", 409)
-            phase = a.prompt["phase"]
             if action == "resend" and phase == "code":
                 if a.resend_at is None or time.monotonic() < a.resend_at:
                     raise WebError("resend_unavailable", 409)
@@ -408,8 +417,10 @@ class Controller:
                 return self.configuration()
             if operation == "save":
                 return self.change(data)
-        except Conflict:
+        except (Conflict, BlockingIOError):
             raise WebError("config_conflict", 409) from None
+        except RecoveryError:
+            raise WebError("yaml_recovery_required", 409) from None
         except ConfigError as exc:
             reason = str(exc)
             if not re.fullmatch(r"[a-z_]{1,60}", reason):

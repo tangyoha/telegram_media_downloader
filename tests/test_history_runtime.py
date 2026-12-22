@@ -3,7 +3,7 @@
 import asyncio
 from pathlib import Path
 from types import SimpleNamespace as NS
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 from tmd_grammers.user import UserClient
 import media_downloader as md
@@ -11,6 +11,7 @@ from module import bot
 from module.app import TaskNode, TaskType
 from module.config_yaml import config_yaml
 from module.web_login import Controller
+from module.web_tasks import TaskRegistry
 from tests.test_file_turns import schedule
 from tests.test_user_ipc import DISC, DST, OWNER, SRC, IpcFixture, peer, row
 
@@ -159,3 +160,112 @@ class HistoryTests(IpcFixture):
         finally:
             worker.cancel()
             await asyncio.gather(worker, return_exceptions=True)
+
+    async def test_final_download_receipt_beats_a_simultaneous_pause(self):
+        engine = await self.connected()
+        queue = self.app.web_transfers = schedule(
+            self, lambda msg, n: md.consume_download(self.client, msg, n)
+        )
+        reg = TaskRegistry(
+            self.app, self.client, md.add_download_task, md.download_chat_task
+        )
+        self.addAsyncCleanup(reg.close)
+        armed, release = asyncio.Event(), asyncio.Event()
+
+        async def save(*args, **kwargs):
+            armed.set()
+            await release.wait()
+            kwargs["cancelled"]()
+            return await engine.save(*args, **kwargs)
+
+        engine.download.side_effect = save
+        entry = reg._create(dict(key="D" * 20, kind="download", peer=SRC, msg=8))
+        job = reg.jobs[entry["id"]]
+        await asyncio.wait_for(armed.wait(), 5)
+        reg.control(dict(id=job.id, version=job.snapshot()["version"], action="pause"))
+        self.assertEqual(job.state, "paused")
+        release.set()
+        await asyncio.wait_for(queue.join(), 5)
+        view = job.snapshot()
+        self.assertEqual((view["state"], view["completed"]), ("done", 1))
+        self.assertNotIn("resume", view["actions"])
+        self.assertIsNone(job.pending)
+        self.assertEqual(
+            self.client.journal.db.execute(
+                "SELECT count(*) FROM web_downloads"
+            ).fetchone()[0],
+            0,
+        )
+        engine.download.assert_awaited_once()
+
+    async def test_bot_monitor_rechecks_pause_and_waits_for_replaced_poll_cleanup(self):
+        await self.connected()
+        owner = self.attach_bot()
+        first, replacement, other = TaskNode(SRC), TaskNode(SRC), TaskNode(DISC)
+        for node in (first, replacement, other):
+            node.is_running = True
+        owner.listen_forward_chat = {SRC: first}
+        tick, ready = asyncio.Queue(), asyncio.Queue()
+        started, closing, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        calls = []
+        sleep = asyncio.sleep
+
+        async def advance(_seconds):
+            ready.put_nowait(True)
+            await tick.get()
+
+        async def check(client, chat, node):
+            calls.append(node)
+            if node is first:
+                started.set()
+                try:
+                    await asyncio.Event().wait()
+                finally:
+                    closing.set()
+                    await release.wait()
+
+        real_task = asyncio.create_task
+
+        def pause_on_create(coro):
+            first.pause(True)
+            return real_task(coro)
+
+        async def cycle():
+            tick.put_nowait(True)
+            await ready.get()
+            await sleep(0)
+
+        self.enterContext(patch.object(bot, "check_new_messages", check))
+        self.enterContext(
+            patch.object(
+                bot,
+                "asyncio",
+                NS(sleep=advance, create_task=real_task, gather=asyncio.gather),
+            )
+        )
+        async with asyncio.timeout(5):
+            worker = real_task(bot.start_message_monitor())
+            try:
+                bot.asyncio.create_task = pause_on_create
+                await ready.get()
+                await sleep(0)
+                self.assertEqual(calls, [])
+                bot.asyncio.create_task = real_task
+                first.pause(False)
+                await cycle()
+                await started.wait()
+                first.stop_transmission()
+                owner.listen_forward_chat = {SRC: replacement, DISC: other}
+                await cycle()
+                await closing.wait()
+                self.assertIn(other, calls)
+                self.assertNotIn(replacement, calls)
+                release.set()
+                await sleep(0)
+                await cycle()
+                self.assertEqual(calls.count(first), 1)
+                self.assertEqual(calls.count(replacement), 1)
+            finally:
+                release.set()
+                worker.cancel()
+                await asyncio.gather(worker, return_exceptions=True)

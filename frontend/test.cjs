@@ -415,6 +415,10 @@ async function test() {
     ]) {
       await btn(name);
       await title(name);
+      if (name === '网盘上传') {
+        await text('未安装 Aligo。安装 aligo 后重启，或使用 Rclone。');
+        await snap('11b-cloud');
+      }
       if (name === 'Bot 与转发') await text('同一条消息发往同一目标时，改用另一种方式可能触发防重复投递保护。请先核对目标中的消息。');
       assert.ok(await page.locator('.settings-main').isVisible());
     }

@@ -1273,30 +1273,41 @@ async def check_new_messages(
 async def start_message_monitor():
     """Poll independently. A paused or slow listener still owns its cursor."""
     owner = _bot
-    pending: dict[TaskNode, asyncio.Task] = {}
+    pending = {}
 
-    async def poll(node: TaskNode) -> None:
+    def ready(key, node):
+        return (
+            owner.is_running
+            and owner.listen_forward_chat.get(key) is node
+            and node.is_running
+            and not node.is_stop_transmission
+            and not node.is_paused
+        )
+
+    async def poll(key, node: TaskNode) -> None:
         try:
-            if owner.is_running and not node.is_stop_transmission:
+            # A pause or replacement can race the first event-loop turn.
+            if ready(key, node):
                 await check_new_messages(owner.client, node.chat_id, node)
         except Exception as exc:
             logger.warning("Listener poll failed ({})", user_problem(exc))
-        finally:
-            pending.pop(node, None)
 
     try:
         while owner.is_running:
-            for node in list(owner.listen_forward_chat.values()):
-                if (
-                    node not in pending
-                    and node.is_running
-                    and not node.is_stop_transmission
-                    and not node.is_paused
-                ):
-                    pending[node] = asyncio.create_task(poll(node))
+            for key, (node, task) in list(pending.items()):
+                if task.done():
+                    del pending[key]
+                elif node.is_stop_transmission or owner.listen_forward_chat.get(key) is not node:
+                    # Keep the slot until the old poll has really exited. Never
+                    # await a single listener's cleanup in the scheduler.
+                    if not task.cancelling():
+                        task.cancel()
+            for key, node in list(owner.listen_forward_chat.items()):
+                if key not in pending and ready(key, node):
+                    pending[key] = (node, asyncio.create_task(poll(key, node)))
             await asyncio.sleep(60)
     finally:
-        tasks = list(pending.values())
+        tasks = [task for _, task in pending.values()]
         for task in tasks:
             task.cancel()
         if tasks:

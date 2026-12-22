@@ -8,6 +8,7 @@ from pathlib import PurePosixPath, PureWindowsPath
 from ruamel.yaml.comments import CommentedSeq
 
 from module.app import Application
+from module.cloud_drive import aligo_available
 from module.config_yaml import (
     FILE_TYPES,
     MEDIA_TYPES,
@@ -16,6 +17,7 @@ from module.config_yaml import (
     config_yaml,
     configured_proxy,
     local_proxy,
+    peer_key,
 )
 
 DIRECT = {"scheme": "direct", "hostname": "", "port": "", "auth": False}
@@ -139,15 +141,14 @@ def _view(doc):
         )
     view = dict(
         lang=app.language.name,
+        aligoAvailable=aligo_available(),
         limits=(
-            f"最多 {app.max_download_task} 个任务，连接上限 {app.max_concurrent_transmissions}"
-            if {
-                "max_concurrent_transmissions",
-                "max_download_task",
-                "telegram_schedule",
-            }
+            f"同时下载 1 个文件，每个任务最多预取 {app.max_download_task} 个文件，"
+            f"连接上限 {app.max_concurrent_transmissions}"
+        ),
+        autoSchedule=not bool(
+            {"max_concurrent_transmissions", "max_download_task", "telegram_schedule"}
             & set(doc)
-            else ""
         ),
         proxy=p,
         save=doc.get("save_path") or "./downloads",
@@ -282,16 +283,16 @@ def _proxy(doc, p):
 
 def _channels(doc, rows):
     require(isinstance(rows, list) and len(rows) <= 500)
-    old = {str(c["chat_id"]): c for c in chat_rules(doc)}
+    old = {peer_key(c["chat_id"]): c for c in chat_rules(doc)}
     seen = set()
     result = []
     for edit in rows:
         require(isinstance(edit, dict) and set(edit) == set(COLUMNS))
         key = peer(edit["id"])
-        norm = str(key).lstrip("@").lower()
+        norm = peer_key(key)
         require(norm not in seen, "duplicate_channel")
         seen.add(norm)
-        row = copy.deepcopy(old.get(str(key), {"chat_id": key}))
+        row = copy.deepcopy(old.get(norm, {"chat_id": key}))
         before = _channel(row)
         for name, field in COLUMNS.items():
             v = edit[name]
@@ -303,7 +304,7 @@ def _channels(doc, rows):
                 row[field] = text(v, 2048)
             elif name == "dest":
                 row[field] = peer(v)
-                require(str(row[field]).lstrip("@").lower() != norm)
+                require(peer_key(row[field]) != norm)
             else:
                 row[field] = integer(v, minimum=0)
         require(
@@ -314,7 +315,7 @@ def _channels(doc, rows):
         )
         result.append(row)
     if doc.get("chat_id") is not None:
-        if len(result) == 1 and str(doc["chat_id"]) == str(result[0]["chat_id"]):
+        if len(result) == 1 and peer_key(doc["chat_id"]) == peer_key(result[0]["chat_id"]):
             for k in COLUMNS.values():
                 if k in result[0]:
                     doc[k] = result[0][k]
@@ -324,20 +325,20 @@ def _channels(doc, rows):
         for k in COLUMNS.values():
             doc.pop(k, None)
     if doc.get("ids_to_retry"):
-        require(list(old) == [str(c["chat_id"]) for c in result], "pending_retries")
+        require(list(old) == [peer_key(c["chat_id"]) for c in result], "pending_retries")
     for key, info in old.items():
         if info.get("ids_to_retry"):
-            require(any(str(c["chat_id"]) == key for c in result), "pending_retries")
+            require(any(peer_key(c["chat_id"]) == key for c in result), "pending_retries")
     if isinstance(doc.get("chat"), CommentedSeq):
         current = doc["chat"]
         comments = {
-            str(row["chat_id"]): current.ca.items.get(i)
+            peer_key(row["chat_id"]): current.ca.items.get(i)
             for i, row in enumerate(current)
         }
         current[:] = result
         current.ca.items.clear()
         for i, row in enumerate(result):
-            if (comment := comments.get(str(row["chat_id"]))) is not None:
+            if (comment := comments.get(peer_key(row["chat_id"]))) is not None:
                 current.ca.items[i] = comment
     else:
         doc["chat"] = result
@@ -495,6 +496,10 @@ def apply_patch(doc, changes, *, effective=None):
     if "chats" in patch:
         _channels(doc, patch["chats"])
     if set(DRIVE) & set(patch):
+        if patch.get("adapter", before["adapter"]) == "aligo" and (
+            "adapter" in patch or patch.get("drive")
+        ):
+            require(before["aligoAvailable"], "aligo_unavailable")
         drive = doc.get("upload_drive") or {}
         for k, name in DRIVE.items():
             if k in patch:

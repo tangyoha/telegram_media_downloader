@@ -27,6 +27,29 @@ class CloudStorageTests(unittest.IsolatedAsyncioTestCase):
             self.cfg, str(self.root / "downloads"), str(self.path)
         )
 
+    async def test_missing_aligo_does_not_disable_web_or_delete_the_file(self):
+        from module.config_yaml import ConfigError
+
+        app = Application("", "", runtime=False)
+        app.session_file_path = str(self.root / "sessions")
+        app.cloud_drive_config = self.cfg
+        self.cfg.upload_adapter = "aligo"
+        self.cfg.after_upload_file_delete = True
+        self.cfg.before_upload_file_zip = True
+        app.enable_web = True
+        with (
+            patch("module.cloud_drive.aligo_available", return_value=False),
+            patch("module.cloud_drive._compress") as compress,
+        ):
+            app.pre_run()
+            self.assertFalse(await self.upload())
+            self.assertEqual(self.path.read_bytes(), b"safe")
+            self.assertEqual(self.cfg.total_upload_success_file_count, 0)
+            compress.assert_not_called()
+            app.enable_web = False
+            with self.assertRaisesRegex(ConfigError, "aligo_unavailable"):
+                app.pre_run()
+
     @staticmethod
     def finished(exit_code):
         stream = asyncio.StreamReader()

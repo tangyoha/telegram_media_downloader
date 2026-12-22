@@ -14,7 +14,7 @@ from pathlib import Path
 
 from loguru import logger
 
-from module.config_yaml import ConfigError
+from module.config_yaml import ConfigError, peer_key
 from module.download_stat import DownloadState, get_download_state
 from module.web_login import WebError
 from module.web_settings import peer
@@ -22,6 +22,15 @@ from module.web_settings import peer
 
 def digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).digest()
+
+
+def task_fingerprint(spec: dict) -> bytes:
+    """Normalize only the route. Topic, range, method and request kind stay distinct."""
+    values = dict(spec)
+    for key in ("peer", "dest"):
+        if key in values:
+            values[key] = peer_key(values[key])
+    return digest(values)
 
 
 def _path(name):
@@ -220,7 +229,7 @@ class WebDownloads:
                 (
                     self.owner,
                     json.dumps(spec, sort_keys=True),
-                    digest(spec),
+                    task_fingerprint(spec),
                     _policy(self.app),
                     tries,
                     int(paused),
@@ -261,7 +270,7 @@ class WebDownloads:
     def restore(self, capacity):
         """Commit local validation and pause state before starting any producers."""
         policy = _policy(self.app)
-        restored = []
+        restored = {}
         with self._write():
             rows = self.db.execute(
                 """SELECT token,spec,fingerprint,policy,tries,paused,global_pause,
@@ -289,7 +298,7 @@ class WebDownloads:
                     )
                     valid = (
                         _valid_request(spec)
-                        and digest(spec) == fp
+                        and fp in (digest(spec), task_fingerprint(spec))
                         and type(tries) is int
                         and 0 <= tries < 2**31
                         and paused in (0, 1)
@@ -308,27 +317,43 @@ class WebDownloads:
                     logger.warning("Ignored invalid local Web download record")
                     self._delete(token)
                     continue
-                if not blocked:
-                    if not self.local or saved != policy:
-                        blocked = "recovery_changed"
-                    elif capacity <= 0:
-                        blocked = "recovery_limit"
+                fingerprint = task_fingerprint(spec)
+                if not self.local or saved != policy:
+                    blocked = "recovery_changed"
+                # Older workers could persist several spellings of one route.
+                # Coalesce before starting producers or updating the unique index.
+                previous = restored.get(fingerprint)
+                if previous:
+                    previous.paused |= bool(paused or held)
+                    previous.tries = max(previous.tries, tries)
+                    if (previous.source, previous.output) != (source, output):
+                        previous.blocked = "recovery_changed"
+                    elif blocked == "recovery_changed" or not previous.blocked:
+                        previous.blocked = blocked
+                    self.db.execute(
+                        "UPDATE web_download_keys SET token=? WHERE owner=? AND token=?",
+                        (previous.token, self.owner, token),
+                    )
+                    self._delete(token)
+                    continue
+                restored[fingerprint] = PendingDownload(
+                    self, token, spec, tries, bool(paused or held), source, output, blocked
+                )
+
+            for fingerprint, pending in restored.items():
+                if not pending.blocked:
+                    if capacity <= 0:
+                        pending.blocked = "recovery_limit"
                     else:
                         capacity -= 1
-                # A process-wide pause must not spread to Bot or YAML on restart.
-                paused = bool(paused or held)
                 self.db.execute(
-                    """UPDATE web_downloads SET paused=?,global_pause=0,blocked=?
-                       WHERE owner=? AND token=?""",
-                    (int(paused), blocked, self.owner, token),
-                )
-                restored.append(
-                    PendingDownload(
-                        self, token, spec, tries, paused, source, output, blocked
-                    )
+                    """UPDATE web_downloads SET fingerprint=?,paused=?,global_pause=0,
+                       blocked=?,tries=? WHERE owner=? AND token=?""",
+                    (fingerprint, int(pending.paused), pending.blocked, pending.tries,
+                     self.owner, pending.token),
                 )
             keys = self.db.execute(
                 "SELECT request_key,token FROM web_download_keys WHERE owner=? ORDER BY rowid",
                 (self.owner,),
             ).fetchall()
-        return restored, keys
+        return list(restored.values()), keys

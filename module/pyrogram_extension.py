@@ -242,14 +242,10 @@ async def _report_bot_status(
             )
 
         download_result_str = ""
-        download_result = get_download_result(node.chat_id)
+        download_result = get_download_result(node.chat_id, active_task=node.task_id)
         if node.chat_id in download_result:
             messages = download_result[node.chat_id]
             for idx, value in messages.items():
-                task_id = value["task_id"]
-                if task_id != node.task_id or value["status"] != "downloading":
-                    continue
-
                 temp_file_name = truncate_filename(
                     os.path.basename(value["file_name"]), 10
                 )

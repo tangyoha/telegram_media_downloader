@@ -1,6 +1,7 @@
 """Offline regression checks at the SDK, Bot and dashboard boundaries."""
 
 import asyncio
+from collections import OrderedDict
 import json
 import tempfile
 import threading
@@ -21,6 +22,7 @@ MIB = 1024**2
 class DownloadProgressTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.enterContext(patch.object(stats, "_download_result", {}))
+        self.enterContext(patch.object(stats, "_completed", OrderedDict()))
         self.enterContext(
             patch.object(stats, "_download_state", stats.DownloadState.Downloading)
         )
@@ -330,6 +332,47 @@ class DownloadProgressTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(output.exists())
                 self.assertEqual(self.rows()[0]["status"], "cancelled")
                 self.assertEqual(self.rows(True), [])
+
+    def test_twenty_thousand_receipts_retain_active_rows_and_recent_details_only(self):
+        other = TaskNode(chat_id=3, task_id=1)
+        stats.begin_download(other, 8, "old", 4, None).finish("failed")
+        original = stats.begin_download(self.node, 7, "old", 4, None)
+        active = stats.begin_download(self.node, 7, "current", 4, None)
+        stats.record_download_progress(2, 4, 7, "current", 0, self.node, active)
+        original.finish("completed", 0)
+        pending = stats.begin_download(self.node, 6, "waiting", 10, None)
+        for mid in range(10, 20_010):
+            stats.begin_download(self.node, mid, "file", 8, None).finish("completed", 0)
+        self.assertEqual(set(stats._download_result), {self.node.chat_id})
+        rows = stats._download_result[self.node.chat_id]
+        self.assertEqual(len(rows), stats.MAX_COMPLETED + 2)
+        self.assertEqual(len(stats._completed), stats.MAX_COMPLETED)
+        self.assertIs(rows[6], pending)
+        self.assertIs(rows[7], active)
+        self.assertIn(20_009, rows)
+        with patch.object(rows[20_009], "snapshot", side_effect=AssertionError):
+            current = stats.get_download_result(-123, active_task=1)
+            self.assertEqual(list(current[-123]), [7])
+            self.assertFalse(stats.get_download_result(-123, active_task=2)[-123])
+        # A stale callback must not re-create an evicted empty channel.
+        late = stats.begin_download(other, 22, "old", 4, None)
+        late.finish("failed")
+        for mid in range(1000, 1000 + stats.MAX_COMPLETED):
+            stats.begin_download(self.node, mid, "new", 5, None).finish("completed", 0)
+        stats.record_download_progress(1, 4, 22, "old", 0, other, late)
+        self.assertNotIn(other.chat_id, stats._download_result)
+
+    def test_only_config_keeps_terminal_status_until_its_checkpoint(self):
+        for origin in ("bot", "web", "config"):
+            node = TaskNode(-123)
+            node.web_origin = origin
+            node.record_download(3, DownloadStatus.FailedDownload)
+            node.record_download(3, DownloadStatus.Downloading)
+            for mid in range(5, 1005):
+                node.record_download(mid, DownloadStatus.FailedDownload)
+            self.assertIs(node.download_status[3], DownloadStatus.Downloading)
+            self.assertIn(1004, node.download_status)
+            self.assertEqual(len(node.download_status), 1001 if origin == "config" else 257)
 
     def test_snapshot_survives_concurrent_add_and_unusual_filename(self):
         def add(mid, name):

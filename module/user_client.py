@@ -9,6 +9,7 @@ from pathlib import Path
 from loguru import logger
 
 from module.app import DownloadStatus
+from module.mounted_yaml import RecoveryError
 from module.language import DELIVERY_CONFLICT, _t
 from module.config_yaml import ConfigError, local_proxy, runtime_peer
 from module.engine_contract import ENGINE_VERSION, matches_engine
@@ -45,7 +46,7 @@ def operator_can_access(peer_id, caller, owner):
 
 def user_problem(exc):
     """Do not format library exceptions that may contain private data."""
-    if isinstance(exc, (StartupError, ConfigError)):
+    if isinstance(exc, (StartupError, ConfigError, RecoveryError)):
         return str(exc)
     if (
         type(exc).__module__.startswith("tmd_grammers.") or type(exc) is ValueError
