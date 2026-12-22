@@ -5,10 +5,11 @@ import logging
 import os
 import threading
 from concurrent.futures import CancelledError
+from socketserver import TCPServer
 
 from flask import Flask, jsonify, request, g
 from werkzeug.exceptions import HTTPException
-from werkzeug.serving import make_server
+from werkzeug.serving import ThreadedWSGIServer
 
 import utils
 from module.config_yaml import ConfigError
@@ -103,12 +104,22 @@ def create_web_app(controller):
     return server
 
 
+class _WebHTTPServer(ThreadedWSGIServer):
+    def server_bind(self):
+        if self.host != "0.0.0.0":
+            return super().server_bind()
+        # HTTPServer asks DNS for the machine name on a wildcard bind. This can
+        # block startup on macOS. Werkzeug uses the bound address for WSGI.
+        TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+
 class WebServer:
     def __init__(self, app):
         self.controller = Controller(app)
         flask = create_web_app(self.controller)
         try:
-            self.http = make_server(app.web_host, app.web_port, flask, threaded=True)
+            self.http = _WebHTTPServer(app.web_host, app.web_port, flask)
         except (OSError, SystemExit):
             raise ConfigError("Unable to bind web_host and web_port") from None
         self.thread = threading.Thread(

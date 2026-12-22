@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import patch, AsyncMock
 
 from module.app import Application
-from module.web import create_web_app
+from module.web import _WebHTTPServer, create_web_app
 from module.web_login import Controller, WebError
 from module.web_security import policy
 from module.web_settings import apply_patch, settings
@@ -329,6 +329,17 @@ class WebConfigTests(Files, unittest.TestCase):
         config_yaml().dump(doc, path)
         save()
         self.assertEqual(config_yaml().load(path)["chat"][0]["ids_to_retry"], [5])
+
+    def test_default_web_server_starts_without_reverse_dns(self):
+        app, _ = self.make()
+        flask = create_web_app(Controller(app))
+        with (
+            patch("socket.getfqdn", side_effect=AssertionError("reverse DNS")),
+            _WebHTTPServer(app.web_host, 0, flask) as server,
+        ):
+            self.assertEqual(server.server_name, "0.0.0.0")
+            self.assertGreater(server.server_port, 0)
+            self.assertEqual(server.server_address, ("0.0.0.0", server.server_port))
 
     def test_default_bind_and_private_http_login(self):
         app, path = self.make(BASE.replace("web_port: 80\n", ""))

@@ -91,6 +91,8 @@ class Browser:
             except OSError:
                 pass
             time.sleep(0.15)
+        if phase is None:
+            raise RuntimeError(f"/api/health did not respond within {seconds}s")
         raise RuntimeError(
             f"expected {phase}, observed {state.get('phase')}, error {state.get('error')}"
         )
@@ -128,7 +130,9 @@ def exercise(root, cmd, proxy):
             cmd, cwd=root, stdin=subprocess.DEVNULL, stdout=out, stderr=out, env=env
         )
         try:
+            started = time.monotonic()
             b.wait(proc)
+            print(f"Web ready in {time.monotonic() - started:.2f}s", flush=True)
             assert b"/assets/app.js" in b.call("/")
             assert len(b.call("/assets/app.js")) > 10000
             assert b.call("/api/state", expected=401)["error"] == "unlock_required"
