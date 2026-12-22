@@ -74,14 +74,15 @@ asyncio.run(smoke())
 """
 
 
-def docker(*args, ok=True, timeout=240):
+def docker(*args, expected=0, timeout=240):
     p = subprocess.run(
         ["docker", *args], text=True, capture_output=True, timeout=timeout, cwd=ROOT
     )
-    if (p.returncode == 0) != ok:
+    if p.returncode != expected:
         # This process runs only offline diagnostic commands on test volumes.
         raise RuntimeError(
-            f"Docker {args[0]} failed validation: {p.stdout[-900:]} {p.stderr[-900:]}"
+            f"Docker {args[0]} exited {p.returncode}, expected {expected}. "
+            f"{p.stdout[-900:]} {p.stderr[-900:]}"
         )
     return p.stdout.strip()
 
@@ -210,6 +211,8 @@ assert rule.last_read_message_id==18 and rule.ids_to_retry==[9]
             # Exit during the real EBUSY fallback. A fresh --rm container must
             # recover from the state volume, not from its predecessor's /app.
             before = cfg.read_bytes()
+            if before.startswith(b"web_port:"):
+                raise RuntimeError("The crash probe must change the first nine bytes")
             docker(
                 *run, "-c", """
 import os
@@ -218,15 +221,15 @@ from module.config_yaml import config_yaml
 from module.mounted_yaml import _marker
 from pathlib import Path
 def crash(src, dst):
+    marker = _marker(Path("config.yaml").resolve())
+    assert marker.is_file() and marker.stat().st_mode & 0o077 == 0
     dst.write(src.read(9))
     dst.flush()
     os.fsync(dst.fileno())
-    marker = _marker(Path("config.yaml").resolve())
-    assert marker.is_file() and marker.stat().st_mode & 0o077 == 0
     os._exit(47)
 state_files.shutil.copyfileobj = crash
 state_files.atomic_yaml(config_yaml(), {"web_port": 6000, "chat": []}, "config.yaml")
-""", ok=False,
+""", expected=47,
             )
             if cfg.read_bytes() != b"web_port:" + before[9:]:
                 raise RuntimeError("Did not reach the interrupted bind write")
@@ -273,7 +276,7 @@ def check(image, arch, wheels=None):
     mounts = []
     owned = []
 
-    def launch(*args, ok=True, timeout=240):
+    def launch(*args, timeout=240):
         return docker(
             "run",
             "--rm",
@@ -286,7 +289,6 @@ def check(image, arch, wheels=None):
             *mounts,
             image,
             *args,
-            ok=ok,
             timeout=timeout,
         )
 
