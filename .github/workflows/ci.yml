@@ -16,7 +16,25 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  engine:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      source: ${{ steps.select.outputs.source }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Test partial releases and source selection
+        run: python -m unittest discover -s ci -p test_engine_wheel.py -v
+      - name: Select one engine source for all five targets
+        id: select
+        run: python -I ci/engine_wheel.py --select
   verify:
+    needs: engine
     strategy:
       fail-fast: false
       matrix:
@@ -34,6 +52,7 @@ jobs:
     env:
       PYTHONUTF8: '1'
       ARCH: ${{ matrix.docker }}
+      ENGINE_SOURCE: ${{ needs.engine.outputs.source }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -42,8 +61,7 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install uv==0.13.17
-      - name: Build the pinned public engine for a PR only if the version is unpublished
-        if: github.event_name == 'pull_request'
+      - name: Require PyPI or build the approved PR candidate
         env:
           RUSTUP_TOOLCHAIN: 1.96.0
           RUST_TEST_THREADS: '2'
@@ -70,7 +88,7 @@ jobs:
       - name: Verify CPython 3.11 to 3.15 and the matching worker
         run: |
           args=()
-          if [[ -n "${ENGINE_SHA256:-}" ]]; then
+          if [[ "$ENGINE_SOURCE" == candidate ]]; then
             python -I ci/engine_wheel.py --check
             args+=(--wheelhouse wheelhouse)
           fi
@@ -79,7 +97,7 @@ jobs:
         if: runner.os == 'Windows'
         run: |
           args=()
-          if [[ -n "${ENGINE_SHA256:-}" ]]; then
+          if [[ "$ENGINE_SOURCE" == candidate ]]; then
             python -I ci/engine_wheel.py --check
             args+=(--wheelhouse wheelhouse)
           fi
@@ -99,16 +117,14 @@ jobs:
         if: env.ARCH != ''
         run: |
           docker buildx imagetools create --help | grep -F -- "--metadata-file"
-          source=pypi
           args=()
-          if [[ -n "${ENGINE_SHA256:-}" ]]; then
+          if [[ "$ENGINE_SOURCE" == candidate ]]; then
             python -I ci/engine_wheel.py --check
-            source=candidate
             args+=(--wheelhouse wheelhouse)
           fi
           # Keep one runnable image per saved archive, with no extra attestation manifests.
           docker buildx build --load --provenance=false --sbom=false --platform "linux/$ARCH" \
-            --build-arg "TMD_WHEEL_SOURCE=$source" -t "tmd-tested:$ARCH" .
+            --build-arg "TMD_WHEEL_SOURCE=$ENGINE_SOURCE" -t "tmd-tested:$ARCH" .
           python ci/docker_smoke.py --arch "$ARCH" --image "tmd-tested:$ARCH" "${args[@]}"
       - name: Preserve this exact tested image for the tag release
         if: env.ARCH != '' && inputs.save_images && github.ref_type == 'tag'
