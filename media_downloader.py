@@ -35,6 +35,7 @@ from module.user_client import LoginRequired, RustUserClient, delivery_feedback,
 from module.user_message import UserMessage
 from module.topic_scope import caption_key, eligible
 from module.web import init_web
+from module.web_transfers import WebTransfers
 from utils.format import truncate_filename, validate_title
 from utils.log import LogFilter
 from utils.meta import print_meta
@@ -823,7 +824,10 @@ async def download_chat_task(
             set_meta_data(meta_data, message, caption)
             allowed = app.exec_filter(chat_download_config, meta_data)
         if allowed:
-            await add_download_task(message, node)
+            if not await add_download_task(message, node) and (
+                node.is_stop_transmission or not app.is_running
+            ):
+                return
         else:
             node.download_status[message.id] = DownloadStatus.SkipDownload
             if not node.bot and node.web_origin != "web":
@@ -835,19 +839,12 @@ async def download_chat_task(
 
 
 async def download_all_chat(client: pyrogram.Client):
-    """Scan in order, allowing another channel to proceed on manual pause."""
+    """Each rule can discover its next file while other rules download or send."""
 
-    async def scan(key, value):
-        value.node = TaskNode(
-            chat_id=key,
-            upload_telegram_chat_id=value.upload_telegram_chat_id,
-            start_offset_id=value.last_read_message_id,
-            end_offset_id=value.end_message_id,
-            limit=value.limit,
-        )
-        if getattr(app, "task_registry", None):
-            app.task_registry.attach(value.node, "config")
+    async def scan(value):
         try:
+            if getattr(app, "task_registry", None):
+                app.task_registry.attach(value.node, "config")
             await download_chat_task(client, value, value.node)
         except Exception as e:
             if value.node.web_job:
@@ -861,17 +858,15 @@ async def download_all_chat(client: pyrogram.Client):
         for key, value in app.chat_download_config.items():
             if not app.is_running:
                 break
-            if not getattr(app, "task_registry", None):
-                await scan(key, value)
-                continue
-            # Wait for end of scan or a pause. Paused producers do not hold
-            # the shared history scanner or download slots.
-            work = group.create_task(scan(key, value))
-            await asyncio.sleep(0)
-            if not work.done():
-                paused = group.create_task(value.node.paused.wait())
-                await asyncio.wait((paused, work), return_when=asyncio.FIRST_COMPLETED)
-                paused.cancel()
+            value.need_check = False
+            value.node = TaskNode(
+                chat_id=key,
+                upload_telegram_chat_id=value.upload_telegram_chat_id,
+                start_offset_id=value.last_read_message_id,
+                end_offset_id=value.end_message_id,
+                limit=value.limit,
+            )
+            group.create_task(scan(value))
 
 
 async def run_until_all_task_finish():
@@ -883,7 +878,8 @@ async def run_until_all_task_finish():
             and all(chat.need_check for chat in app.chat_download_config.values())
         ):
             try:
-                await asyncio.wait_for(queue.join(), timeout=1)
+                transfers = getattr(app, "web_transfers", None) or queue
+                await asyncio.wait_for(transfers.join(), timeout=1)
             except asyncio.TimeoutError:
                 # A paused queue may stay nonempty until the requested restart.
                 continue
@@ -945,6 +941,7 @@ def main():
     """Main function of the downloader."""
     control_tasks = []
     workers = []
+    transfers = None
     client = create_user_client()
     ready = False
     web = None
@@ -972,16 +969,6 @@ def main():
             if terminate:
                 raise asyncio.CancelledError
             app.pre_run()
-            from module.web_tasks import TaskRegistry
-            from module.web_transfers import WebTransfers
-
-            app.web_transfers = WebTransfers(
-                app.max_download_task,
-                lambda msg, node: consume_download(client, msg, node),
-            )
-            app.task_registry = TaskRegistry(
-                app, client, add_download_task, download_chat_task
-            )
         else:
             app.pre_run()
             try:
@@ -993,6 +980,18 @@ def main():
 
         if app.max_download_task < 1:
             raise ValueError("max_download_task must be positive")
+        transfers = app.web_transfers = WebTransfers(
+            app.max_download_task,
+            lambda msg, node: consume_download(client, msg, node),
+            running=lambda: app.is_running,
+        )
+        workers.append(app.loop.create_task(transfers.run()))
+        if web:
+            from module.web_tasks import TaskRegistry
+
+            app.task_registry = TaskRegistry(
+                app, client, add_download_task, download_chat_task
+            )
         if app.bot_token:
             _run_tracked(
                 start_download_bot(app, client, add_download_task, download_chat_task),
@@ -1003,11 +1002,6 @@ def main():
             web.controller.ready(app.task_registry)
         ready = True
         control_tasks.append(app.loop.create_task(download_all_chat(client)))
-        if web:
-            workers.append(app.loop.create_task(app.web_transfers.run()))
-        else:
-            for _ in range(app.max_download_task):
-                workers.append(app.loop.create_task(worker(client)))
         _run_tracked(run_until_all_task_finish(), control_tasks)
     except KeyboardInterrupt:
         logger.info(_t("KeyboardInterrupt"))
@@ -1019,6 +1013,8 @@ def main():
         logger.error("Startup or control task failed ({})", user_problem(e))
     finally:
         app.is_running = False
+        if transfers is not None:
+            transfers.close()
         if web:
             if (
                 os.name == "posix"

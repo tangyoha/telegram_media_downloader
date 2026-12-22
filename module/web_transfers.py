@@ -1,133 +1,326 @@
-"""Bounded Web download admission on the application event loop.
+"""One foreground download, round-robin between ready TaskNodes.
 
-The SDK releases its transfer slot on pause. A paused Python caller can then
-wait without holding an admission slot. Re-admit it before starting new work.
+All mutations run on the application loop. A turn spans a whole file, including
+SDK retries. Only an acknowledged manual pause can park it mid-transfer.
 """
 
 import asyncio
+import os
+from collections import deque
+from contextlib import asynccontextmanager, nullcontext
 from contextvars import ContextVar
+from functools import partial
+
+from loguru import logger
+
+from module.download_stat import DownloadState, get_download_state, watch_download_state
 
 
-_gate = ContextVar("tmd_transfer_gate", default=None)
+_current = ContextVar("tmd_file_turn", default=None)
+
+
+class _File:
+    def __init__(self, node, start, *, reply=False):
+        self.node = node
+        self.start = start
+        loop = asyncio.get_running_loop()
+        self.accepted = loop.create_future()
+        self.result = loop.create_future() if reply else None
+        self.task = None
+        self.gate = asyncio.Event()
+        self.blocked = frozenset()
+
+    def discard(self):
+        if not self.accepted.done():
+            self.accepted.set_result(False)
+        if self.result is not None and not self.result.done():
+            self.result.set_result(None)
 
 
 def current_gate():
-    return _gate.get()
+    active = _current.get()
+    return active[1].gate if active else None
 
 
 async def wait_for_transfer(node):
-    gate = current_gate()
-    while not node.is_stop_transmission:
+    active = _current.get()
+    if active and active[1].node is node:
+        queue, work = active
+        while not work.gate.is_set() and not node.is_stop_transmission:
+            await queue.park(work)
+    else:
         await node.wait_resume()
-        if not gate or gate.is_set() or node.is_stop_transmission:
-            return
-        await gate.wait()
 
 
 class WebTransfers:
-    def __init__(self, slots, consume, capacity=100):
-        self.slots = slots
+    """Shared by config, Bot and Web. Slots bound per-task read-ahead only."""
+
+    def __init__(self, slots, consume, capacity=100, *, running=lambda: True):
+        self.slots = max(1, slots)
         self.consume = consume
         self.capacity = capacity
-        self.pending = []
-        self.running = {}
-        self.changed = asyncio.Event()
-        self.space = asyncio.Event()
+        self.running = running
         self.closed = False
+        self._waiting = {}  # insertion order, at most one blocked put per producer
+        self._pending = {}  # node -> FIFO of admitted files
+        self._count = 0
+        self._ready = {}  # ordered set; exclude the current owner until it finishes
+        self._active = {}  # foreground plus parked files, one per node
+        self._owner = None
+        self._changed = asyncio.Event()
+        self._idle = asyncio.Event()
+        self._idle.set()
+        self._outputs = set()
+        self._released = asyncio.Event()
+
+    async def join(self):
+        while self._waiting or self._count or self._active:
+            await self._idle.wait()
+
+    def _schedule(self, node):
+        if node.is_paused or node.is_stop_transmission or node is self._owner:
+            self._ready.pop(node, None)
+        elif node in self._active or node in self._pending:
+            self._ready[node] = None
+        else:
+            self._ready.pop(node, None)
+
+    def _admit(self):
+        # Older eligible producers get first refusal on newly available space.
+        for work in list(self._waiting):
+            node = work.node
+            if self.closed or node.is_stop_transmission or work.accepted.cancelled():
+                del self._waiting[work]
+                work.discard()
+            elif (
+                self._count < self.capacity
+                and not node.is_paused
+                and len(self._pending.get(node, ())) < self.slots
+            ):
+                del self._waiting[work]
+                self._pending.setdefault(node, deque()).append(work)
+                self._count += 1
+                self._schedule(node)
+                work.accepted.set_result(True)
+        if not (self._waiting or self._count or self._active):
+            self._idle.set()
+        self._changed.set()
+
+    async def _enqueue(self, work):
+        if self.closed or not self.running() or work.node.is_stop_transmission:
+            return False
+        work.node.on_pause = self.wake
+        self._idle.clear()
+        self._waiting[work] = None
+        self._admit()
+        try:
+            return await work.accepted
+        except asyncio.CancelledError:
+            await self._withdraw(work)
+            raise
 
     async def put(self, item):
-        _, node = item
-        node.on_pause = self.wake
-        while not self.closed and not node.is_stop_transmission:
-            # Reserve space for unrelated work. A paused producer cannot
-            # continue filling the queue.
-            self.space.clear()
-            if (
-                not node.is_paused
-                and len(self.pending) < self.capacity
-                and sum(n is node for _, n in self.pending) < max(1, self.slots)
-            ):
-                self.pending.append(item)
-                self.changed.set()
-                return True
-            await self.space.wait()
-        return False
+        message, node = item
+        return await self._enqueue(_File(node, partial(self.consume, message, node)))
+
+    async def submit(self, node, start):
+        """Return the local receipt to the producer. Sending uses no turn."""
+        work = _File(node, start, reply=True)
+        if not await self._enqueue(work):
+            return None
+        try:
+            return await work.result
+        except asyncio.CancelledError:
+            await self._withdraw(work)
+            raise
+
+    async def _withdraw(self, work):
+        node = work.node
+        if work.task is not None:
+            if not work.task.done():
+                work.task.cancel()
+            await asyncio.gather(work.task, return_exceptions=True)
+            if work.result is not None and work.result.done() and not work.result.cancelled():
+                work.result.exception()  # The producer was cancelled at admission.
+            return
+        self._waiting.pop(work, None)
+        if work in self._pending.get(node, ()):
+            self._pending[node].remove(work)
+            self._count -= 1
+            if not self._pending[node]:
+                del self._pending[node]
+        work.discard()
+        self._schedule(node)
+        self._admit()
+
+    def owns_turn(self, node):
+        """A resumed file may have progress but still be waiting its turn."""
+        return self._owner is node
 
     def can_pause(self, node):
-        """Leave room for a runnable source, including when several are paused."""
-
-        def reserved(owner):
-            return owner is node or owner.is_paused
-
-        reserve = min(self.slots, self.capacity)
+        """Keep space for at least one other runnable source."""
         return (
-            sum(reserved(n) for _, n in self.pending) <= self.capacity - reserve
-            and sum(reserved(n) for n, _ in self.running.values())
-            <= self.capacity - reserve
+            sum(len(q) for n, q in self._pending.items() if n is node or n.is_paused)
+            < self.capacity
+            and sum(
+                n is node or n.is_paused or bool(work.blocked & self._outputs)
+                for n, work in self._active.items()
+            ) < self.capacity
         )
 
-    def wake(self, node):
-        # Pause takes effect synchronously even if pause/resume requests race.
-        for owner, gate in self.running.values():
-            if node is owner:
-                if node.is_stop_transmission:
-                    gate.set()
-                elif node.is_paused:
-                    gate.clear()
-        self.changed.set()
-        self.space.set()
+    def wake(self, node=None):
+        if node is not None:
+            # An uploader can be paused while waiting for the same output.
+            self._released.set()
+            work = self._active.get(node)
+            if node.is_stop_transmission:
+                for pending in self._pending.pop(node, ()):
+                    self._count -= 1
+                    pending.discard()
+                if work:
+                    work.gate.set()
+            elif node.is_paused and work:
+                # The SDK may still be draining. Do not release the owner yet.
+                work.gate.clear()
+            self._schedule(node)
+        self._admit()
 
-    async def _consume(self, item, gate):
-        token = _gate.set(gate)
+    async def park(self, work):
+        """Called by the file itself only after leaving the active SDK call."""
+        if self.closed or not self.running():
+            raise asyncio.CancelledError
+        work.gate.clear()
+        self._owner = None
+        self._schedule(work.node)
+        self._changed.set()
+        await work.gate.wait()
+        if self.closed or not self.running():
+            raise asyncio.CancelledError
+
+    def _dispatch(self):
+        if (
+            self._owner is not None
+            or not self.running()
+            or get_download_state() == DownloadState.StopDownload
+        ):
+            return
+        for node in tuple(self._ready):
+            work = self._active.get(node)
+            if work and work.blocked & self._outputs:
+                continue
+            if not work and len(self._active) >= self.capacity:
+                continue
+            del self._ready[node]
+            self._owner = node
+            if not work:
+                work = self._pending[node].popleft()
+                self._count -= 1
+                if not self._pending[node]:
+                    del self._pending[node]
+                self._active[node] = work
+                work.task = asyncio.create_task(self._execute(work))
+                work.task.add_done_callback(partial(self._done, work))
+                self._admit()
+            work.gate.set()
+            return
+
+    async def _execute(self, work):
+        token = _current.set((self, work))
         try:
-            await wait_for_transfer(item[1])
-            if not item[1].is_stop_transmission:
-                await self.consume(*item)
+            await wait_for_transfer(work.node)
+            if not self.closed and self.running() and not work.node.is_stop_transmission:
+                return await work.start()
         finally:
-            _gate.reset(token)
-            self.changed.set()
+            _current.reset(token)
+
+    def _done(self, work, task):
+        # A task can be cancelled before its coroutine ever executes.
+        del self._active[work.node]
+        if self._owner is work.node:
+            self._owner = None
+        self._schedule(work.node)
+        self._admit()
+        result = work.result
+        if task.cancelled():
+            if self.closed or work.node.is_stop_transmission:
+                work.discard()
+            elif result is not None and not result.done():
+                result.cancel()
+        elif task.exception() is not None:
+            if result is not None and not result.done():
+                result.set_exception(task.exception())
+            else:
+                logger.error("Download consumer failed ({})", type(task.exception()).__name__)
+        elif result is not None and not result.done():
+            result.set_result(task.result())
+
+    def close(self):
+        """Stop dispatch before draining the engine. Its callers are cancelled last."""
+        self.closed = True
+        for queue in self._pending.values():
+            for work in queue:
+                work.discard()
+        self._pending.clear()
+        self._count = 0
+        self._ready.clear()
+        for node, work in self._active.items():
+            if node is not self._owner:
+                work.gate.set()
+        self._released.set()
+        self._admit()
 
     async def run(self):
         try:
-            while True:
-                self.changed.clear()
-                for task in list(self.running):
-                    if task.done():
-                        del self.running[task]
-                        if not task.cancelled():
-                            task.result()
-                free = self.slots - sum(g.is_set() for _, g in self.running.values())
-                for node, gate in self.running.values():
-                    if free > 0 and not gate.is_set() and not node.is_paused:
-                        gate.set()
-                        free -= 1
-                kept = []
-                for item in self.pending:
-                    _, node = item
-                    if node.is_stop_transmission:
-                        self.space.set()
-                    elif (
-                        not node.is_paused
-                        and free > 0
-                        and len(self.running) < self.capacity
-                    ):
-                        gate = asyncio.Event()
-                        gate.set()
-                        self.running[asyncio.create_task(self._consume(item, gate))] = (
-                            node,
-                            gate,
-                        )
-                        self.space.set()
-                        free -= 1
-                    else:
-                        kept.append(item)
-                self.pending = kept
-                await self.changed.wait()
+            with watch_download_state(self._changed.set):
+                while True:
+                    self._changed.clear()
+                    if not self.closed:
+                        self._dispatch()
+                    await self._changed.wait()
         finally:
-            self.closed = True
-            self.space.set()
-            for task in self.running:
+            self.close()
+            tasks = [w.task for w in self._active.values()]
+            for task in tasks:
                 task.cancel()
-            await asyncio.gather(*self.running, return_exceptions=True)
-            self.running.clear()
-            self.pending.clear()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    @asynccontextmanager
+    async def reserve(self, node, paths):
+        """Serialize cleanup and downloads of the same output, never an album scan."""
+        keys = {os.path.normcase(os.path.abspath(p)) for p in paths}
+        active = _current.get()
+        node.on_pause = self.wake
+        while self._outputs & keys or node.is_paused:
+            if self.closed or node.is_stop_transmission or not self.running():
+                break
+            if active and active[0] is self and active[1].node is node:
+                # Wait for the output without blocking other downloads.
+                work = active[1]
+                work.blocked = keys
+                work.gate.clear()
+                await wait_for_transfer(node)
+                work.blocked = frozenset()
+            else:
+                self._released.clear()
+                # Pause, resume, stop, path release and close all signal this
+                # event. Waiting on node.wait_resume() would miss close.
+                await self._released.wait()
+        if self.closed or not self.running():
+            raise asyncio.CancelledError
+        if node.is_stop_transmission:
+            yield
+            return
+        self._outputs.update(keys)
+        try:
+            yield
+        finally:
+            self._outputs.difference_update(keys)
+            self._released.set()
+            self._changed.set()
+
+
+def reserve_outputs(app, node, paths):
+    queue = getattr(app, "web_transfers", None)
+    if paths and queue is not None and getattr(app, "after_upload_telegram_delete", False) is True:
+        return queue.reserve(node, paths)
+    return nullcontext()

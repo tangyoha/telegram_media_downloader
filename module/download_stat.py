@@ -26,6 +26,7 @@ _lock = Lock()
 monotonic = time.monotonic
 _download_result: dict = {}
 _download_state = DownloadState.Downloading
+_state_listeners = set()
 _generations = count(1)
 _bot_attempt = ContextVar("bot_download", default=None)
 _COMPLETE = ("completed", "verified_skip")
@@ -177,11 +178,26 @@ def get_download_state() -> DownloadState:
         return _download_state
 
 
+@contextmanager
+def watch_download_state(wake):
+    """Wake each running scheduler on its own loop, regardless of the caller."""
+    listener = (asyncio.get_running_loop(), wake)
+    with _lock:
+        _state_listeners.add(listener)
+    try:
+        yield
+    finally:
+        with _lock:
+            _state_listeners.discard(listener)
+
+
 def set_download_state(state: DownloadState):
     """Set the desired state even when a control request is replayed."""
     global _download_state
     with _lock:
         _download_state = state
+        for loop, wake in _state_listeners:
+            loop.call_soon_threadsafe(wake)
 
 
 async def update_download_status(

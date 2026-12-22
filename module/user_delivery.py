@@ -1,6 +1,7 @@
 """Python selects source rows. Only the owning Rust user may send them."""
 
 import time
+from functools import partial
 from html.parser import HTMLParser
 from itertools import groupby
 from pathlib import Path
@@ -12,6 +13,7 @@ from module.pyrogram_extension import set_meta_data
 from module.topic_scope import caption_key, eligible, in_source
 from module.user_client import RustUserClient, operator_can_access
 from module.user_message import UserMessage
+from module.web_transfers import reserve_outputs
 from utils.meta_data import MetaData
 
 
@@ -286,10 +288,6 @@ async def send_selected(client, app, node, rows, mode):
         await node.wait_resume()
         await app.forward_limit_call.wait(node)
         await node.wait_resume()
-        if stopped():
-            if index == 0:
-                raise DeliveryNotStarted("cancelled")
-            raise ValueError("cancelled")
         start = time.time()
         names = {r.id: Path(r.receipt.path).name for r in group if r.receipt}
 
@@ -308,22 +306,29 @@ async def send_selected(client, app, node, rows, mode):
                 count / max(now - start, 0.1),
             )
 
+        cleanup = mode == "upload" and app.after_upload_telegram_delete is True
+        paths = [r.receipt.path for r in group] if cleanup else []
         try:
-            if node.before_delivery:
-                node.before_delivery(node)
-            receipt = await client.engine.deliver(
-                client.journal,
-                source,
-                target,
-                requests,
-                mode=mode,
-                reply=reply.id if reply else None,
-                topic=node.topic_id or None,
-                source_topic=node.source_topic_id,
-                progress=progress,
-                cancelled=stopped,
-                cleanup=mode == "upload" and app.after_upload_telegram_delete is True,
-            )
+            async with reserve_outputs(app, node, paths):
+                if stopped():
+                    if index == 0:
+                        raise DeliveryNotStarted("cancelled")
+                    raise ValueError("cancelled")
+                if node.before_delivery:
+                    node.before_delivery(node)
+                receipt = await client.engine.deliver(
+                    client.journal,
+                    source,
+                    target,
+                    requests,
+                    mode=mode,
+                    reply=reply.id if reply else None,
+                    topic=node.topic_id or None,
+                    source_topic=node.source_topic_id,
+                    progress=progress,
+                    cancelled=stopped,
+                    cleanup=cleanup,
+                )
             if receipt["retained"]:
                 logger.warning(
                     "Retained {} local files after confirmed delivery",
@@ -335,6 +340,8 @@ async def send_selected(client, app, node, rows, mode):
                 else ForwardStatus.SuccessForward,
                 len(group),
             )
+        except DeliveryNotStarted:
+            raise
         except Exception:
             node.stat_forward(ForwardStatus.FailedForward, len(group))
             raise
@@ -375,6 +382,11 @@ async def run_upload_history(client, app, node, rule, download, save_text):
     node.upload_telegram_chat_id = dest.id
     node.download_filter = rule.download_filter
     rule.node = node
+    transfers = getattr(app, "web_transfers", None)
+
+    async def stopped():
+        await node.wait_resume()
+        return node.is_stop_transmission or not app.is_running
 
     async def retry_rows():
         ids = sorted(i for i in set(rule.ids_to_retry) if i < node.start_offset_id)
@@ -403,10 +415,22 @@ async def run_upload_history(client, app, node, rule, download, save_text):
             states = {row.id: DownloadStatus.SkipDownload for row in rows}
             ready = []
             for row in chosen:
-                state, _ = await download(
-                    client, row, app.media_types, app.file_formats, node
-                )
-                if row.text and not row.media and app.enable_download_txt:
+                if await stopped():
+                    return
+                state = DownloadStatus.SkipDownload
+                if row.media:
+                    start = partial(
+                        download, client, row, app.media_types, app.file_formats, node
+                    )
+                    result = (
+                        await transfers.submit(node, start)
+                        if transfers is not None
+                        else await start()
+                    )
+                    if result is None or await stopped():
+                        return
+                    state, _ = result
+                elif row.text and app.enable_download_txt:
                     state, _ = await save_text(app, node.chat_id, row)
                 if state not in (
                     DownloadStatus.SuccessDownload,
@@ -416,10 +440,15 @@ async def run_upload_history(client, app, node, rule, download, save_text):
                 states[row.id] = state
                 if row.receipt or not row.media:
                     ready.append(row)
+            if await stopped():
+                return
             if ready:
-                await send_selected(
-                    client, app, node, ready, "upload" if ready[0].media else "copy"
-                )
+                try:
+                    await send_selected(
+                        client, app, node, ready, "upload" if ready[0].media else "copy"
+                    )
+                except DeliveryNotStarted:
+                    return
             for row in rows:
                 node.download_status[row.id] = states[row.id]
                 app.set_download_id(node, row.id, states[row.id])

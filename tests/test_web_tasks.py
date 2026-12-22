@@ -203,6 +203,82 @@ class TaskTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(job.state, "stopped")
         self.assertEqual(list(self.registry.listeners.restore()), [])
 
+    async def test_stopping_during_backpressure_does_not_report_missing_message(self):
+        waiting = asyncio.Event()
+
+        q = self.app.web_transfers = WebTransfers(1, enqueue, capacity=1)
+        await q.put((None, TaskNode(1)))
+
+        async def enqueue_or_stop(message, node):
+            waiting.set()
+            return await q.put((message, node))
+
+        self.registry.enqueue = enqueue_or_stop
+        body = request(link="https://t.me/minios_news/354")
+        job = self.registry.jobs[(await self.registry.dispatch("create", body))["id"]]
+        await asyncio.wait_for(waiting.wait(), 1)
+        self.control(job, "stop")
+        await asyncio.wait_for(job.runner, 1)
+        self.assertEqual(job.state, "stopped")
+        self.assertIsNone(job.error)
+        q.close()
+
+    async def test_resumed_download_with_previous_progress_waits_for_its_turn(self):
+        a, b = TaskNode(1), TaskNode(2)
+        entered = asyncio.Queue()
+        park, finish_b, finish_a = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+        async def consume(mid, node):
+            node.web_job.track(mid, DownloadProgress(node.chat_id, mid, 1, total_size=8))
+            entered.put_nowait(mid)
+            if node is a:
+                await park.wait()
+                await wait_for_transfer(a)
+                entered.put_nowait("resumed")
+                await finish_a.wait()
+            else:
+                await finish_b.wait()
+            node.stat(DownloadStatus.SuccessDownload)
+
+        q = self.app.web_transfers = WebTransfers(4, consume)
+        first, second = (self.registry.attach(n, "config") for n in (a, b))
+
+        def check(left, right):
+            x, y = first.snapshot(), second.snapshot()
+            self.assertEqual((x["state"], y["state"]), (left, right))
+            self.assertLessEqual(sum(s["state"] == "active" for s in (x, y)), 1)
+            return x
+
+        runner = asyncio.create_task(q.run())
+        try:
+            async with asyncio.timeout(4):
+                for node in (a, b):
+                    node.is_running = True
+                    node.total_task = 1
+                    await q.put((node.chat_id, node))
+                self.assertEqual(await entered.get(), 1)
+                check("active", "waiting")
+                self.control(first, "pause")
+                park.set()
+                self.assertEqual(await entered.get(), 2)
+                paused = check("paused", "active")
+                self.assertIn("resume", paused["actions"])
+                self.control(first, "resume")
+                waiting = check("waiting", "active")
+                self.assertGreater(waiting["version"], paused["version"])
+                self.assertIn("pause", waiting["actions"])
+                self.assertEqual(waiting["rate"], 0)
+                finish_b.set()
+                self.assertEqual(await entered.get(), "resumed")
+                active = check("active", "done")
+                self.assertGreater(active["version"], waiting["version"])
+                finish_a.set()
+                await q.join()
+                check("done", "done")
+        finally:
+            runner.cancel()
+            await asyncio.gather(runner, return_exceptions=True)
+
     async def test_paused_inflight_download_releases_single_slot(self):
         first, second = TaskNode(11), TaskNode(22)
         events = asyncio.Queue()

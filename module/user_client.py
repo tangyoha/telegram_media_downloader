@@ -296,7 +296,7 @@ class RustUserClient:
             raise ValueError("invalid_user_download")
         import asyncio
         from tmd_grammers import DownloadCancelled
-        from module.web_transfers import current_gate
+        from module.web_transfers import current_gate, reserve_outputs, wait_for_transfer
 
         gate = current_gate()
 
@@ -306,21 +306,44 @@ class RustUserClient:
         def progress(current, total):
             record_download_progress(current, total, message.id, ui_name, started, node, attempt)
 
-        try:
-            result = await self.engine.download(
-                message.chat.id,
-                message.id,
-                media_id,
-                size,
-                path,
-                progress=progress,
-                cancelled=lambda: node.is_stop_transmission or not self.app.is_running,
-                paused=lambda: (
-                    node.is_paused
-                    or (gate is not None and not gate.is_set())
-                    or get_download_state() == DownloadState.StopDownload
-                ),
+        def cancelled():
+            nonlocal pausing
+            if node.is_stop_transmission or not self.app.is_running:
+                return True
+            if gate is not None and not gate.is_set():
+                pausing = True
+            return pausing
+
+        def paused():
+            return (
+                (gate is None and node.is_paused)
+                or get_download_state() == DownloadState.StopDownload
             )
+
+        try:
+            while True:
+                pausing = False
+                try:
+                    async with reserve_outputs(self.app, node, [path]):
+                        result = await self.engine.download(
+                            message.chat.id,
+                            message.id,
+                            media_id,
+                            size,
+                            path,
+                            progress=progress,
+                            cancelled=cancelled,
+                            paused=paused,
+                        )
+                    break
+                except DownloadCancelled:
+                    if not pausing or node.is_stop_transmission or not self.app.is_running:
+                        raise
+                    # The SDK has drained this request and released the output.
+                    # Resume the same attempt only when this node wins a turn.
+                    await wait_for_transfer(node)
+                    if node.is_stop_transmission or not self.app.is_running:
+                        raise
         except (asyncio.CancelledError, DownloadCancelled):
             if node.web_job and node.web_origin == "web":
                 node.web_job.interrupted = True

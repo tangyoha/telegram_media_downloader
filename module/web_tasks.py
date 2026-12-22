@@ -31,8 +31,9 @@ MAX_WEB_TASKS = 32
 
 
 class Job:
-    def __init__(self, node, source, request=None):
+    def __init__(self, node, source, request=None, *, transfers=None):
         self.node = node
+        self._transfers = transfers
         self.source = source
         self.request = request
         self.pending = None
@@ -127,6 +128,8 @@ class Job:
             ):
                 return "failure"
             return "done"
+        if self.kind == "download" and self._transfers is not None:
+            return "active" if self._transfers.owns_turn(n) else "waiting"
         if (
             self.progress
             or self.finished
@@ -248,7 +251,9 @@ class TaskRegistry:
     def attach(self, node, source, request=None):
         if node.web_job:
             return node.web_job
-        job = Job(node, source, request)
+        job = Job(
+            node, source, request, transfers=getattr(self.app, "web_transfers", None)
+        )
         self.jobs[job.id] = job
         if len(self.jobs) > 300:
             for old in list(self.jobs.values()):
@@ -369,6 +374,9 @@ class TaskRegistry:
                 if job.pending:
                     job.pending.pin_source(src.id, message)
                 if not await self.enqueue(message, n):
+                    transfers = getattr(self.app, "web_transfers", None)
+                    if n.is_stop_transmission or (transfers and transfers.closed):
+                        return
                     raise ValueError("message_unavailable")
                 n.is_running = True
                 return

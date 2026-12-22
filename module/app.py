@@ -618,11 +618,11 @@ class Application:
         if not isinstance(self.web_host, str) or not self.web_host.strip():
             raise ConfigError("web_host must be a hostname or IP address")
 
-        # Python admits only as much work as the Rust scheduler can consume.
+        # Preserve the per-task read-ahead cap independently of the file turn.
         slots = 1 if schedule == "single" else 4
         self.max_download_task = min(slots, _config.get("max_download_task", slots))
 
-        # Concurrent files and MTProto connections are independent limits.
+        # MTProto connections are independent of file scheduling.
         self.max_concurrent_transmissions = min(8, _config.get("max_concurrent_transmissions",8))
 
         language = _config.get("language", "EN")
