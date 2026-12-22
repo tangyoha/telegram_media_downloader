@@ -6,15 +6,17 @@ import shutil
 import tempfile
 from pathlib import Path
 
+from module.mounted_yaml import mounted_write, read_yaml_bytes
+
 
 def atomic_yaml(codec, data, destination):
     path = Path(destination).resolve()
     # Keep existing BOM and CRLF conventions. Parse comments with normalized
     # newlines and apply platform translation once when serializing.
     encoding, newline = "utf-8", None
-    if path.is_file():
-        with path.open("rb") as source:
-            head = source.read(8192)
+    original = read_yaml_bytes(path) if path.is_file() else None
+    if original is not None:
+        head = original[:8192]
         if head.startswith(b"\xef\xbb\xbf"):
             encoding = "utf-8-sig"
         if b"\n" in head:
@@ -41,12 +43,11 @@ def atomic_yaml(codec, data, destination):
         except OSError as exc:
             # Linux bind-mounted individual YAML files cannot be replaced.
             # Serialize and fsync the complete document before touching them.
-            if os.name != "posix" or exc.errno != errno.EBUSY or not path.is_file():
+            if os.name != "posix" or exc.errno != errno.EBUSY or original is None:
                 raise
-            with open(out.name, "rb") as staged, path.open("r+b") as mount:
-                shutil.copyfileobj(staged, mount)
-                mount.truncate()
-                mount.flush()
-                os.fsync(mount.fileno())
+            with open(out.name, "rb") as staged:
+                with mounted_write(path, original, staged.read()) as mount:
+                    staged.seek(0)
+                    shutil.copyfileobj(staged, mount)
     finally:
         Path(out.name).unlink(missing_ok=True)

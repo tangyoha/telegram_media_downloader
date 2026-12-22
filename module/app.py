@@ -17,6 +17,7 @@ from ruamel import yaml
 from module.cloud_drive import CloudDrive, CloudDriveConfig
 from module.filter import Filter
 from module.language import Language, set_language
+from module.mounted_yaml import read_yaml_bytes
 from module.state_files import atomic_yaml
 from module.config_store import ConfigStore
 from utils.format import replace_date_time, validate_title
@@ -30,6 +31,7 @@ from module.config_yaml import (
     config_yaml,
     configured_proxy,
     retry_ids,
+    runtime_peer,
 )
 
 _yaml = config_yaml()
@@ -672,6 +674,8 @@ class Application:
             yaml.comments.CommentedSeq,
         )
 
+        self.allowed_user_ids = [runtime_peer(uid) for uid in self.allowed_user_ids]
+
         self.date_format = get_config(
             _config,
             "date_format",
@@ -725,9 +729,9 @@ class Application:
             value.last_read_message_id = item.get("last_read_message_id", 0)
             value.end_message_id = item.get("end_message_id", 0)
             value.limit = item.get("limit", 0)
-            value.upload_telegram_chat_id = item.get("upload_telegram_chat_id")
+            value.upload_telegram_chat_id = runtime_peer(item.get("upload_telegram_chat_id"))
             value.download_filter = item.get("download_filter", "")
-            self.chat_download_config[item["chat_id"]] = value
+            self.chat_download_config[runtime_peer(item["chat_id"])] = value
             if any(
                 type(i) is not int or not 0 <= i < 2**31
                 for i in (value.last_read_message_id, value.end_message_id, value.limit)
@@ -971,14 +975,10 @@ class Application:
         config, _ = self.store.read(self.config_file)
         self.assign_config(config)
 
-        if os.path.exists(os.path.join(os.path.abspath("."), self.app_data_file)):
-            with open(
-                os.path.join(os.path.abspath("."), self.app_data_file),
-                encoding="utf-8",
-            ) as f:
-                app_data = _yaml.load(f.read())
-                if app_data is not None:
-                    self.assign_app_data(app_data)
+        if os.path.isfile(self.app_data_file):
+            app_data = _yaml.load(read_yaml_bytes(self.app_data_file).decode("utf-8-sig"))
+            if app_data is not None:
+                self.assign_app_data(app_data)
 
     def pre_run(self, *, prepare_cloud=True):
         """before run application do"""

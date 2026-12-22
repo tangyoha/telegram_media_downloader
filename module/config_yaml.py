@@ -112,6 +112,11 @@ def checked_media(config):
     return media, formats
 
 
+def runtime_peer(value):
+    """Remove YAML quoting metadata only at the runtime boundary."""
+    return str(value) if isinstance(value, str) else value
+
+
 def checked_rows(rows):
     """A retry row or a chat rule must identify exactly one configured source."""
     if not isinstance(rows, list):

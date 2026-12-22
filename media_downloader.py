@@ -48,8 +48,9 @@ logging.basicConfig(
     handlers=[RichHandler()],
 )
 
-CONFIG_NAME = "config.yaml"
-DATA_FILE_NAME = "data.yaml"
+_CONFIG_DIR = os.environ.get("TMD_CONFIG_DIR", "")
+CONFIG_NAME = os.path.join(_CONFIG_DIR, "config.yaml")
+DATA_FILE_NAME = os.path.join(_CONFIG_DIR, "data.yaml")
 APPLICATION_NAME = "media_downloader"
 app = Application(CONFIG_NAME, DATA_FILE_NAME, APPLICATION_NAME)
 
@@ -136,31 +137,43 @@ def _check_timeout(retry: int, _: int):
     return False
 
 
-def _can_download(_type: str, file_formats: dict, file_format: Optional[str]) -> bool:
-    """
-    Check if the given file format can be downloaded.
+# The file name is authoritative for extension rules. MIME subtypes remain
+# valid for existing configurations, even when the file has another suffix.
+_FORMAT_ALIASES = {
+    ("audio", "mpeg"): "mp3",
+    ("audio", "mp4"): "m4a",
+    ("audio", "x-wav"): "wav",
+    ("video", "quicktime"): "mov",
+    ("video", "x-matroska"): "mkv",
+    ("video", "x-msvideo"): "avi",
+    ("application", "x-iso9660-image"): "iso",
+    ("application", "x-7z-compressed"): "7z",
+    ("application", "x-rar-compressed"): "rar",
+    ("application", "vnd.rar"): "rar",
+}
 
-    Parameters
-    ----------
-    _type: str
-        Type of media object.
-    file_formats: dict
-        Dictionary containing the list of file_formats
-        to be downloaded for `audio`, `document` & `video`
-        media types
-    file_format: str
-        Format of the current file to be downloaded.
 
-    Returns
-    -------
-    bool
-        True if the file format can be downloaded else False.
-    """
-    if _type in ["audio", "document", "video"]:
-        allowed_formats: list = file_formats[_type]
-        if file_format not in allowed_formats and allowed_formats[0] != "all":
-            return False
-    return True
+def _can_download(
+    _type: str, file_formats: dict, file_format: Optional[str], media=None
+) -> bool:
+    """Match the original Telegram filename, never the generated output name."""
+    if _type not in ("audio", "document", "video"):
+        return True
+    allowed = {item.strip().lower().lstrip(".") for item in file_formats[_type]}
+    if "all" in allowed:
+        return True
+    name = getattr(media, "file_name", None)
+    extension = os.path.splitext(name)[1][1:].lower() if isinstance(name, str) else ""
+    if extension and extension in allowed:
+        return True
+    subtype = (file_format or "").split(";", 1)[0].strip().lower()
+    if subtype and subtype in allowed:
+        return True
+    if extension or not subtype:
+        return False
+    mime = getattr(media, "mime_type", None) or ""
+    family = mime.partition("/")[0].lower() if isinstance(mime, str) else ""
+    return _FORMAT_ALIASES.get((family, subtype)) in allowed
 
 
 def _is_exist(file_path: str) -> bool:
@@ -208,8 +221,8 @@ async def _get_media_meta(
         file_name, file_format
     """
     if _type in ["audio", "document", "video"]:
-        # pylint: disable = C0301
-        file_format: Optional[str] = media_obj.mime_type.split("/")[-1]  # type: ignore
+        mime = getattr(media_obj, "mime_type", None) or ""
+        file_format: Optional[str] = mime.rsplit("/", 1)[-1] or None
     else:
         file_format = None
 
@@ -227,7 +240,8 @@ async def _get_media_meta(
 
     if _type in ["voice", "video_note"]:
         # pylint: disable = C0209
-        file_format = media_obj.mime_type.split("/")[-1]  # type: ignore
+        mime = getattr(media_obj, "mime_type", None) or ""
+        file_format = mime.rsplit("/", 1)[-1] or ("ogg" if _type == "voice" else "mp4")
         file_save_path = app.get_file_save_path(_type, dirname, datetime_dir_name)
         file_name = "{} - {}_{}.{}".format(
             message.id,
@@ -560,7 +574,7 @@ async def download_media(
             if app.hide_file_name:
                 ui_file_name = f"****{os.path.splitext(file_name)[-1]}"
 
-            if _can_download(_type, file_formats, file_format):
+            if _can_download(_type, file_formats, file_format, _media):
                 if media_id is not None:
                     # The wheel owns verification, publication and the retry budget.
                     # Never start a second download after a Rust error.

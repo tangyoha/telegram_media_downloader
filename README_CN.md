@@ -98,6 +98,8 @@ docker compose up -d --no-build --pull never
 
 Compose 使用主机网络，Docker Desktop 需启用此功能。登录后请保留 `/state`、`/keys` 和 `/app/sessions` 对应的卷，以及宿主机上的配置、进度和 `downloads/`。在可信局域网内可通过宿主机的私有 IPv4 地址访问。跨网络访问请使用 [SSH 隧道或 HTTPS 反向代理](#远程访问)。
 
+需要原子替换时，建议把两个 YAML 文件放到同一个宿主机目录，用 `./settings:/app/settings` 替换 Compose 中的两条单文件挂载，并给服务设置环境变量 `TMD_CONFIG_DIR=/app/settings`。下方终端登录命令的配置路径也改为 `/app/settings/config.yaml`。原单文件挂载仍可用，写入中断会在 `/state` 保留私有恢复记录。请持久化并保护该卷，遇到人工修改冲突时先备份文件和恢复记录，再处理差异。不要让两个实例共用一份可写配置。
+
 <details>
 <summary>容器首次通过终端登录</summary>
 

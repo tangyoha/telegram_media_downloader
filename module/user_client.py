@@ -10,7 +10,7 @@ from loguru import logger
 
 from module.app import DownloadStatus
 from module.language import DELIVERY_CONFLICT, _t
-from module.config_yaml import ConfigError, local_proxy
+from module.config_yaml import ConfigError, local_proxy, runtime_peer
 from module.engine_contract import ENGINE_VERSION, matches_engine
 from module.download_stat import (
     DownloadState,
@@ -193,6 +193,7 @@ class RustUserClient:
         return self.me
 
     async def get_chat(self, chat_id, *, linked=False):
+        chat_id = runtime_peer(chat_id)
         chat = Chat.decode(await self.engine.resolve_chat(chat_id, linked=linked))
         if (
             isinstance(chat_id, int) or str(chat_id).lstrip("-").isdigit()
@@ -209,6 +210,7 @@ class RustUserClient:
 
     async def configured_chat(self, key, purpose):
         """A reassigned username must not inherit an operator grant or a cursor."""
+        key = runtime_peer(key)
         chat = await self.get_chat(key)
         if type(key) is not str or key.lstrip("-").isdigit():
             return chat

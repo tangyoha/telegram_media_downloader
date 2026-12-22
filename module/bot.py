@@ -4,6 +4,10 @@ import asyncio
 import os
 import re
 import sqlite3
+import secrets
+import time
+from dataclasses import dataclass
+from weakref import WeakValueDictionary
 from contextlib import closing
 from pathlib import Path
 from typing import Callable, List, Union
@@ -87,6 +91,7 @@ class DownloadBot:
         self.is_running = True
         self.allowed_user_ids: List[Union[int, str]] = []
         self.monitor_task = None
+        self.stop_menus: dict[str, StopMenu] = {}
         self.listeners = None
         self.producers = set()
 
@@ -494,6 +499,7 @@ async def start_download_bot(
 def quiesce_bot():
     """Prevent new Bot work; keep the journal live while IPC drains."""
     _bot.is_running = False
+    _bot.stop_menus.clear()
     _bot.stop_task("all")
 
 
@@ -1265,23 +1271,36 @@ async def check_new_messages(
 
 
 async def start_message_monitor():
-    """
-    Starts monitoring all chats that need to be forwarded.
-    Runs every 60 seconds to check for new messages.
-    """
+    """Poll independently. A paused or slow listener still owns its cursor."""
+    owner = _bot
+    pending: dict[TaskNode, asyncio.Task] = {}
 
-    while _bot.is_running:
+    async def poll(node: TaskNode) -> None:
         try:
-            for key, node in list(_bot.listen_forward_chat.items()):
-                if not node.is_running or node.is_stop_transmission or node.is_paused:
-                    continue
+            if owner.is_running and not node.is_stop_transmission:
+                await check_new_messages(owner.client, node.chat_id, node)
+        except Exception as exc:
+            logger.warning("Listener poll failed ({})", user_problem(exc))
+        finally:
+            pending.pop(node, None)
 
-                await check_new_messages(_bot.client, node.chat_id, node)
-
-        except Exception as e:
-            logger.exception(f"Error in message monitor: {e}")
-
-        await asyncio.sleep(60)  # 每60秒检查一次
+    try:
+        while owner.is_running:
+            for node in list(owner.listen_forward_chat.values()):
+                if (
+                    node not in pending
+                    and node.is_running
+                    and not node.is_stop_transmission
+                    and not node.is_paused
+                ):
+                    pending[node] = asyncio.create_task(poll(node))
+            await asyncio.sleep(60)
+    finally:
+        tasks = list(pending.values())
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
 
 
 async def set_listen_forward_msg(
@@ -1401,15 +1420,43 @@ def _can_stop(caller, task_type):
     )
 
 
+@dataclass(frozen=True)
+class StopMenu:
+    caller: int
+    message: int
+    command: str
+    expires: float
+    tasks: WeakValueDictionary
+
+
+MENU_TTL = 600
+MENU_LIMIT = 128
+
+
+def _stop_menu(caller: int, message: int, command: str, choices: dict) -> str:
+    now = time.monotonic()
+    menus = _bot.stop_menus
+    for token, menu in list(menus.items()):
+        if menu.expires <= now or (menu.caller, menu.message) == (caller, message):
+            del menus[token]
+    if len(menus) >= MENU_LIMIT:
+        del menus[next(iter(menus))]
+    token = secrets.token_urlsafe(12)
+    menus[token] = StopMenu(
+        caller, message, command, now + MENU_TTL, WeakValueDictionary(choices)
+    )
+    return token
+
+
 async def stop_task(
     client: pyrogram.Client,
     query: pyrogram.types.CallbackQuery,
     queryHandler: str,
     task_type: TaskType,
 ):
-    """Stop task"""
-    caller = query.from_user.id
-    if not _can_stop(caller, task_type):
+    """Bind the visible task numbers to the exact instances shown in this menu."""
+    caller, message = query.from_user.id, query.message.id
+    if query.message.chat.id != caller or not _can_stop(caller, task_type):
         return
     choices = {
         key: node
@@ -1418,60 +1465,53 @@ async def stop_task(
         and node.task_type is task_type
         and (caller == _bot.admin_id or node.from_user_id == caller)
     }
+    label = f"{_t('Stop')} {_t(task_type.name)}..."
     if query.data == queryHandler:
-        buttons: List[InlineKeyboardButton] = []
-        temp_buttons: List[InlineKeyboardButton] = []
-        for key in choices:
-            if len(temp_buttons) == 3:
-                buttons.append(temp_buttons)
-                temp_buttons = []
-            temp_buttons.append(
-                InlineKeyboardButton(
-                    f"{key}", callback_data=f"{queryHandler} task {key}"
-                )
-            )
-        if temp_buttons:
-            buttons.append(temp_buttons)
+        if not choices:
+            await client.edit_message_text(caller, message, _t("No Task"))
+            return
+        token = _stop_menu(caller, message, queryHandler, choices)
 
-        if buttons:
-            buttons.insert(
-                0,
-                [
-                    InlineKeyboardButton(
-                        _t("all"), callback_data=f"{queryHandler} task all"
-                    )
-                ],
-            )
-            await client.edit_message_text(
-                query.message.chat.id,
-                query.message.id,
-                f"{_t('Stop')} {_t(task_type.name)}...",
-                reply_markup=InlineKeyboardMarkup(buttons),
-            )
-        else:
-            await client.edit_message_text(
-                query.message.chat.id,
-                query.message.id,
-                f"{_t('No Task')}",
-            )
-    else:
-        parts = query.data.split()
-        if len(parts) != 3 or parts[:2] != [queryHandler, "task"]:
-            return
-        task_id = parts[2]
-        if not any(task_id in ("all", str(key)) for key in choices):
-            return
-        for key, node in choices.items():
-            if task_id in ("all", str(key)):
-                if node.task_type == TaskType.ListenForward:
-                    _bot.forget_listener(node)
-                else:
-                    node.stop_transmission()
+        def button(text: str, number: str) -> InlineKeyboardButton:
+            data = f"{queryHandler} task {number} {token}"
+            if len(data.encode()) > 64:
+                raise ValueError("invalid_task_number")
+            return InlineKeyboardButton(text, callback_data=data)
+
+        items = [button(str(key), str(key)) for key in choices]
+        buttons = [[button(_t("all"), "all")]]
+        buttons.extend(items[i:i + 3] for i in range(0, len(items), 3))
         await client.edit_message_text(
-            query.message.chat.id,
-            query.message.id,
-            f"{_t('Stop')} {_t(task_type.name)}...",
+            caller, message, label, reply_markup=InlineKeyboardMarkup(buttons)
         )
+        return
+
+    parts = query.data.split()
+    # Old keyboards get an answer but cannot act on a recycled task number.
+    if len(parts) != 4 or parts[:2] != [queryHandler, "task"]:
+        return
+    number, token = parts[2:]
+    menu = _bot.stop_menus.get(token)
+    if (
+        not menu
+        or menu.expires <= time.monotonic()
+        or (menu.caller, menu.message, menu.command) != (caller, message, queryHandler)
+    ):
+        return
+    selected = [
+        node for key, node in choices.items()
+        if number in ("all", str(key)) and menu.tasks.get(key) is node
+    ]
+    if not selected:
+        return
+    # No await between the live ownership check, consumption and stop.
+    del _bot.stop_menus[token]
+    for node in selected:
+        if node.task_type == TaskType.ListenForward:
+            _bot.forget_listener(node)
+        else:
+            node.stop_transmission()
+    await client.edit_message_text(caller, message, label)
 
 
 async def on_query_handler(
@@ -1496,7 +1536,10 @@ async def on_query_handler(
         return
     for it in QueryHandler:
         command = QueryHandlerStr.get_str(it.value)
-        if not re.fullmatch(rf"{command}(?: task (?:all|[0-9]+))?", query.data):
+        if not re.fullmatch(
+            rf"{command}(?: task (?:all|[0-9]{{1,20}})(?: [A-Za-z0-9_-]{{16}})?)?",
+            query.data,
+        ):
             continue
         task_type = TaskType(it.value)
         if not _can_stop(query.from_user.id, task_type):

@@ -98,6 +98,8 @@ docker compose up -d --no-build --pull never
 
 Compose uses host networking. Enable it in Docker Desktop if applicable. Keep the volumes mounted at `/state`, `/keys` and `/app/sessions`, along with both YAML files and `downloads/` on the host. On a trusted LAN, use the host’s private IPv4 address. For remote access, use an [SSH tunnel or HTTPS reverse proxy](#remote-access).
 
+For atomic replacement, keep both YAML files in one host directory. Replace the two single-file mounts with `./settings:/app/settings`, set `TMD_CONFIG_DIR=/app/settings` on the service, and use `/app/settings/config.yaml` in the terminal login command below. The existing single-file mounts also work. An interrupted write can leave a private recovery record in `/state`. Persist and protect this volume. If manual edits conflict with recovery, back up the files and recovery record before resolving the conflict. Use one writer per configuration.
+
 <details>
 <summary>First sign-in from a container terminal</summary>
 

@@ -6,6 +6,7 @@ import threading
 from pathlib import Path
 
 from module.config_yaml import ConfigError, chat_rules, config_yaml
+from module.mounted_yaml import read_yaml_bytes
 from module.state_files import atomic_yaml
 
 
@@ -50,7 +51,7 @@ class ConfigStore:
 
     def read(self, path):
         with self.lock:
-            raw = Path(path).read_bytes()
+            raw = read_yaml_bytes(path)
             try:
                 doc = config_yaml().load(raw.decode("utf-8-sig").replace("\r\n", "\n"))
             except Exception:
@@ -62,7 +63,7 @@ class ConfigStore:
 
     @staticmethod
     def _check(path, revision):
-        if _revision(Path(path).read_bytes()) != revision:
+        if _revision(read_yaml_bytes(path)) != revision:
             raise Conflict("Configuration was changed on disk")
 
     def change(self, path, revision, apply):

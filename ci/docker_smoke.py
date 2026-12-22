@@ -207,9 +207,45 @@ rule = next(iter(app.chat_download_config.values()))
 assert rule.last_read_message_id==18 and rule.ids_to_retry==[9]
 """,
             )
+            # Exit during the real EBUSY fallback. A fresh --rm container must
+            # recover from the state volume, not from its predecessor's /app.
+            before = cfg.read_bytes()
+            docker(
+                *run, "-c", """
+import os
+from module import state_files
+from module.config_yaml import config_yaml
+from module.mounted_yaml import _marker
+from pathlib import Path
+def crash(src, dst):
+    dst.write(src.read(9))
+    dst.flush()
+    os.fsync(dst.fileno())
+    marker = _marker(Path("config.yaml").resolve())
+    assert marker.is_file() and marker.stat().st_mode & 0o077 == 0
+    os._exit(47)
+state_files.shutil.copyfileobj = crash
+state_files.atomic_yaml(config_yaml(), {"web_port": 6000, "chat": []}, "config.yaml")
+""", ok=False,
+            )
+            if cfg.read_bytes() != b"web_port:" + before[9:]:
+                raise RuntimeError("Did not reach the interrupted bind write")
+            docker(
+                *run, "-c", """
+from pathlib import Path
+from module.app import Application
+app = Application("config.yaml","data.yaml","compose-recovered")
+app.load_config()
+rule = next(iter(app.chat_download_config.values()))
+assert rule.last_read_message_id == 18 and rule.ids_to_retry == [9]
+assert not list(Path("/state").glob(".yaml-*.pending"))
+""",
+            )
+            if before != cfg.read_bytes():
+                raise RuntimeError("Interrupted Compose write was not restored exactly")
             print(
                 platform,
-                "isolated Compose configuration, storage and restart passed",
+                "isolated Compose configuration, storage, restart and bind recovery passed",
                 flush=True,
             )
         finally:

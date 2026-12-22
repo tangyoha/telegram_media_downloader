@@ -89,7 +89,10 @@ class DeliverySafety(unittest.IsolatedAsyncioTestCase):
             query.data = "stop_download task 1"
             await bot.on_query_handler(client, query)
             client.edit_message_text.assert_not_called()
-            query.data = "stop_download task all"
+            query.data = "stop_download"
+            await bot.on_query_handler(client, query)
+            keyboard = client.edit_message_text.await_args.kwargs["reply_markup"]
+            query.data = keyboard.inline_keyboard[0][0].callback_data
             await bot.on_query_handler(client, query)
             self.assertTrue(instance.task_node[2].is_stop_transmission)
             self.assertFalse(instance.task_node[1].is_stop_transmission)
@@ -99,8 +102,11 @@ class DeliverySafety(unittest.IsolatedAsyncioTestCase):
             await bot.on_query_handler(client, query)
             self.assertFalse(instance.task_node[3].is_stop_transmission)
             query.from_user.id = 14
-            query.message.chat.id=14
-            query.data = "stop_download task 1"
+            query.message.chat.id = 14
+            query.data = "stop_download"
+            await bot.on_query_handler(client, query)
+            keyboard = client.edit_message_text.await_args.kwargs["reply_markup"]
+            query.data = keyboard.inline_keyboard[1][0].callback_data
             await bot.on_query_handler(client, query)
             self.assertTrue(instance.task_node[1].is_stop_transmission)
 

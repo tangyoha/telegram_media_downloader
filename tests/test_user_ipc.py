@@ -734,13 +734,17 @@ class UserTests(IpcFixture):
                 [m["message_id"] for m in second.deliver.await_args.args[3]], [4, 6]
             )
             query = NS(
-                data=f"stop_listen_forward task {resumed.task_id}",
+                data="stop_listen_forward",
                 answer=AsyncMock(),
                 from_user=NS(id=OWNER),
                 message=NS(id=44, chat=NS(id=OWNER)),
             )
             await bot.on_query_handler(self.bot, query)
             query.answer.assert_awaited_once_with()
+            menu = self.bot.edit_message_text.await_args.kwargs["reply_markup"]
+            query.data = menu.inline_keyboard[1][0].callback_data
+            await bot.on_query_handler(self.bot, query)
+            self.assertEqual(query.answer.await_count, 2)
             self.assertFalse(b.listen_forward_chat)
             self.assertEqual(list(b.listeners.restore(b)), [])
 
