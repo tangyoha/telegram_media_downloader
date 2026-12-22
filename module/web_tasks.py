@@ -537,6 +537,10 @@ class TaskRegistry:
             previous, jid = known
             if previous != fingerprint:
                 raise WebError("idempotency_conflict", 409)
+            # Request keys outlive pruned jobs. Retain the key so a delayed
+            # retry cannot enqueue another download or forward.
+            if jid not in self.jobs:
+                raise WebError("task_expired", 410)
             return {"id": jid}
         active = self._active()
         job = next(

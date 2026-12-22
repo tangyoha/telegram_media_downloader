@@ -145,6 +145,50 @@ class TaskTests(unittest.IsolatedAsyncioTestCase):
         self.assertIs(job, await self.create(again))
         self.control(job, "remove")
         self.assertFalse(self.registry.jobs)
+        self.assertNotEqual((await self.create(body)).id, job.id)
+
+    async def test_pruned_job_cannot_be_replayed_by_its_original_request(self):
+        body = request(peer="minios_news", msg=354)
+        job = await self.create(body)
+        self.control(job, "stop")
+        for i in range(300):
+            node = TaskNode(-101, start_offset_id=i + 1)
+            node.web_done = True
+            self.registry.attach(node, "config")
+        self.assertEqual(len(self.registry.jobs), 250)
+        self.assertNotIn(job.id, self.registry.jobs)
+        with patch.object(self.registry, "_launch") as launch:
+            for _ in range(2):
+                with self.assertRaisesRegex(WebError, "task_expired") as expired:
+                    await self.registry.dispatch("create", body)
+                self.assertEqual(expired.exception.status, 410)
+            with self.assertRaisesRegex(WebError, "idempotency_conflict") as conflict:
+                await self.registry.dispatch("create", dict(body, msg=349))
+            self.assertEqual(conflict.exception.status, 409)
+            launch.assert_not_called()
+        fresh = await self.create(dict(body, key=uuid.uuid4().hex))
+        self.assertNotEqual(fresh.id, job.id)
+
+    async def test_removing_delivery_history_does_not_authorize_a_replay(self):
+        for kind in ("forward", "listen"):
+            with self.subTest(kind=kind):
+                body = request(
+                    kind, peer="minios_news", dest="archive", msg=354,
+                    mode="copy", confirm=True,
+                )
+                job = await self.create(body)
+                if "stop" in job.snapshot()["actions"]:
+                    self.control(job, "stop")
+                self.control(job, "remove")
+                with self.assertRaisesRegex(WebError, "task_expired") as expired:
+                    await self.registry.dispatch("create", body)
+                self.assertEqual(expired.exception.status, 410)
+                self.assertFalse(self.registry.jobs)
+                fresh = await self.create(dict(body, key=uuid.uuid4().hex))
+                self.assertNotEqual(fresh.id, job.id)
+                if "stop" in fresh.snapshot()["actions"]:
+                    self.control(fresh, "stop")
+                self.control(fresh, "remove")
 
     async def test_distinct_sources_same_message_final_receipt_and_retry(self):
         job = await self.create(request(peer="minios_news", msg=354))

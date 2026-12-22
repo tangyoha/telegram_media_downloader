@@ -8,6 +8,7 @@ const errors = {
   aligo_unavailable: '未安装 Aligo。请安装 aligo 后重启，或选择 Rclone。',
   invalid_remote: '网盘目标路径无效。',
   unknown_task: '该任务已被移除。',
+  task_expired: '任务记录已移除，本次没有重新执行。请先核对结果。',
   idempotency_conflict: '同一请求已提交，请检查当前任务。',
   album_pending: '相册还在上传，稍后继续处理。',
   wrong_secret: '管理密码不正确，请重试。',

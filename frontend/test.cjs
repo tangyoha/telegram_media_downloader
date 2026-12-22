@@ -359,10 +359,33 @@ async function test() {
     assert.deepEqual([phones, resends], [1, 1], 'phone and resend require explicit actions');
     await desktop();
     await page.locator('.byline').filter({ hasText: /channel_archive.*#30/ }).waitFor();
+    const submissions = [];
+    await page.route('**/api/tasks', (route) => {
+      const req = route.request();
+      if (req.method() !== 'POST') return route.continue();
+      submissions.push(req.postDataJSON().key);
+      if (submissions.length <= 2)
+        return route.fulfill({ status: 410, json: { error: 'task_expired' } });
+      return route.continue();
+    });
+    await btn('新建任务');
+    await field('消息链接或频道').fill('https://t.me/minios_news/354');
+    for (let i = 0; i < 2; i++) {
+      const response = page.waitForResponse((r) => r.url().endsWith('/api/tasks') && r.status() === 410);
+      await btn('创建任务');
+      await response;
+      await text('任务记录已移除，本次没有重新执行。请先核对结果。');
+    }
+    assert.ok(submissions[0] && submissions[0] === submissions[1]);
+    await snap('07b-expired-task');
+    await btn('取消');
     await btn('新建任务');
     await field('消息链接或频道').fill('https://t.me/minios_news/354');
     await btn('创建任务');
     await get('button', /任务详情 · minios-test/).waitFor();
+    await page.unroute('**/api/tasks');
+    assert.equal(submissions.length, 3);
+    assert.notEqual(submissions[0], submissions[2]);
     await btn(/暂停 · minios-test/);
     await get('button', /继续 · minios-test/).waitFor();
     assert.equal(await page.getByText('继续后核验', { exact: true }).count(), 0);
