@@ -23,7 +23,7 @@
 
 **[🤖 AI 安装](#让-ai-帮你安装) · [快速开始](#快速开始) · [登录](#登录) · [批量下载](#批量下载) · [Bot](#bot) · [文件怎么排队](#文件怎么排队) · [升级与恢复](#升级与恢复)**
 
-> 本页适用于 **3.0.0 候选版**，配套 [Rust 引擎](https://github.com/tangyoha/tmd-grammers) `tmd-grammers==0.7.0`。使用已发布版本时，请查看对应版本标签下的说明。
+> [Telegram Media Downloader 3.0.0](https://github.com/tangyoha/telegram_media_downloader/releases/tag/v3.0.0) 使用 [tmd-grammers 0.7.0](https://pypi.org/project/tmd-grammers/0.7.0/)。Windows 免安装包和 Docker 镜像已包含引擎。
 
 <table>
   <tr>
@@ -77,7 +77,16 @@ Web 默认关闭。启用后默认监听所有 IPv4 网卡（`0.0.0.0:5000`）�
 
 ### Windows
 
-解压 Windows x64 包（候选版见[主仓 CI](https://github.com/tangyoha/telegram_media_downloader/actions/workflows/ci.yml) 对应构建的 `windows-app` 产物），保留整个 `tdl` 目录。在该目录用模板准备好上面的两个文件，打开 PowerShell 运行以下命令。免安装包已包含引擎。
+把 [Windows x64 免安装包](https://github.com/tangyoha/telegram_media_downloader/releases/download/v3.0.0/telegram-media-downloader-3.0.0-windows-x64.zip) 和 [SHA256SUMS](https://github.com/tangyoha/telegram_media_downloader/releases/download/v3.0.0/SHA256SUMS) 下载到同一目录。在该目录打开 PowerShell，运行以下校验命令。校验通过后再解压。
+
+```powershell
+$zip = 'telegram-media-downloader-3.0.0-windows-x64.zip'
+$hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash
+$expected = (Get-Content -LiteralPath .\SHA256SUMS -Raw).Trim()
+if ($expected -eq "$hash  $zip") { 'SHA-256 OK' } else { throw 'SHA-256 mismatch' }
+```
+
+解压后保留整个 `tdl` 目录。首次安装时，在 `tdl` 内把 `config.example.yaml` 和 `data.example.yaml` 分别复制为 `config.yaml` 和 `data.yaml`，按上文完成配置。在 `tdl` 目录打开 PowerShell 运行以下命令。
 
 ```powershell
 .\tdl.exe --check-runtime
@@ -88,13 +97,17 @@ Web 默认关闭。启用后默认监听所有 IPv4 网卡（`0.0.0.0:5000`）�
 
 ### Docker
 
-在 Linux 上使用 Docker Compose v2。在项目根目录准备好两个 YAML 文件，把匹配容器架构的 **Linux** 引擎 wheel 放入 `wheelhouse/`。支持 x86_64 和 arm64。获取方法见[引擎安装包](#引擎安装包)。
+在 Linux x86_64 或 arm64 上使用 Docker Compose v2。下载 [v3.0.0 的 Compose 文件](https://github.com/tangyoha/telegram_media_downloader/blob/v3.0.0/docker-compose.yaml)，保存为 `docker-compose.yaml`。**启动前**，请在同一目录准备 `config.yaml` 和 `data.yaml`。首次安装可使用上面的两个模板。此文件从 Docker Hub 拉取 `tangyoha/telegram_media_downloader:3.0.0`。
+
+在该目录依次执行以下命令。镜像拉取和运行时检查均成功后再启动。
 
 ```sh
-docker compose build --build-arg TMD_WHEEL_SOURCE=candidate
+docker compose pull telegram_media_downloader
 docker compose run --rm --no-deps telegram_media_downloader python media_downloader.py --check-runtime
 docker compose up -d --no-build --pull never
 ```
+
+**从旧版升级时，请保留原目录、Compose 项目名和自定义挂载**，以便继续使用原来的数据卷。不要执行 `docker compose down -v`，它会删除项目的数据卷。
 
 Compose 使用主机网络，Docker Desktop 需启用此功能。登录后请保留 `/state`、`/keys` 和 `/app/sessions` 对应的卷，以及宿主机上的配置、进度和 `downloads/`。在可信局域网内可通过宿主机的私有 IPv4 地址访问。跨网络访问请使用 [SSH 隧道或 HTTPS 反向代理](#远程访问)。
 
@@ -113,11 +126,10 @@ docker compose run --rm --no-deps telegram_media_downloader python -m tmd_gramme
 
 ### 源码运行
 
-使用 CPython 3.11–3.15。在项目根目录准备好两个 YAML 文件和[引擎安装包](#引擎安装包)。执行 `python -m venv .venv`，再用 PowerShell 的 `.\.venv\Scripts\Activate.ps1` 或 Linux、macOS 的 `. .venv/bin/activate` 激活环境。
+使用 CPython 3.11–3.15 和 [v3.0.0 源码](https://github.com/tangyoha/telegram_media_downloader/tree/v3.0.0)。在项目根目录准备好两个 YAML 文件。执行 `python -m venv .venv` 新建虚拟环境，再用 PowerShell 的 `.\.venv\Scripts\Activate.ps1` 或 Linux、macOS 的 `. .venv/bin/activate` 激活环境。
 
 ```sh
-python -m pip install -r runtime-requirements.txt
-python -m pip install --only-binary=:all: --no-index --find-links=wheelhouse -r requirements-rust.txt
+python -m pip install -r requirements.txt
 python media_downloader.py --check-runtime
 python media_downloader.py
 ```
@@ -126,9 +138,21 @@ python media_downloader.py
 
 #### 引擎安装包
 
-Docker 和源码运行需要与 [`requirements-rust.txt`](./requirements-rust.txt) 一致的 wheel。使用与当前分支匹配的 [引擎 CI](https://github.com/tangyoha/tmd-grammers/actions/workflows/ci.yml) 构建，从 `tmd-wheels` 解压目标平台的 `.whl` 到 `wheelhouse/`，用同次构建的 `tmd-native/SHA256SUMS` 校验。支持 Windows x64、Linux x86_64 / arm64（glibc 2.28+）和 macOS Intel / Apple Silicon（macOS 11+，同时满足 Python 版本要求）。
+源码安装时，pip 会按 [`requirements-rust.txt`](./requirements-rust.txt) 锁定的版本从 [PyPI 下载 tmd-grammers 0.7.0](https://pypi.org/project/tmd-grammers/0.7.0/#files)。支持 Windows x64、Linux x86_64 和 arm64（glibc 2.28+）、macOS Intel 和 Apple Silicon（macOS 11+，同时满足 Python 版本要求）。如需安装 `telegram-media-downloader` 命令，在项目根目录运行 `python -m pip install .`。
 
-当 [PyPI](https://pypi.org/project/tmd-grammers/) 提供锁定版本后，源码用户可以直接用 `python -m pip install -r requirements.txt` 安装依赖，或用 `python -m pip install .` 安装 `telegram-media-downloader` 命令。Docker 构建也可以省略候选版参数。
+<details>
+<summary>开发者测试尚未发布的引擎</summary>
+
+请使用独立的新环境。从同一次已审核的[引擎 CI 构建](https://github.com/tangyoha/tmd-grammers/actions/workflows/ci.yml)中下载 `tmd-wheels` 和 `tmd-native`，选择符合目标平台和锁定版本的 wheel，用 `tmd-native/SHA256SUMS` 核对 SHA-256。只把校验通过的目标文件放入 `wheelhouse/`。
+
+```sh
+python -m pip install -r runtime-requirements.txt
+python -m pip install --only-binary=:all: --no-index --find-links=wheelhouse -r requirements-rust.txt
+```
+
+本地构建 Docker 镜像时，请选用匹配容器架构的 Linux wheel，在源码根目录执行 `docker compose build --build-arg TMD_WHEEL_SOURCE=candidate`。
+
+</details>
 
 ## 登录
 

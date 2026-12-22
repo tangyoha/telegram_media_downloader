@@ -23,7 +23,7 @@ Save Telegram media to disk or cloud storage. Paste a message link into the web 
 
 **[🤖 Install with AI](#install-with-ai) · [Quick start](#quick-start) · [Sign in](#sign-in) · [Batch downloads](#batch-downloads) · [Bot](#bot) · [How the queue works](#how-the-queue-works) · [Upgrades and recovery](#upgrades-and-recovery)**
 
-> This guide covers the **3.0.0 release candidate** with [Rust engine](https://github.com/tangyoha/tmd-grammers) `tmd-grammers==0.7.0`. For an existing release, use the README at its version tag.
+> [Telegram Media Downloader 3.0.0](https://github.com/tangyoha/telegram_media_downloader/releases/tag/v3.0.0) uses [tmd-grammers 0.7.0](https://pypi.org/project/tmd-grammers/0.7.0/). The Windows bundle and Docker image include the engine.
 
 <table>
   <tr>
@@ -77,7 +77,16 @@ For terminal use, leave `enable_web: false`, set up [batch downloads](#batch-dow
 
 ### Windows
 
-For a candidate, get the `windows-app` artifact from the matching [application CI run](https://github.com/tangyoha/telegram_media_downloader/actions/workflows/ci.yml). Extract the Windows x64 bundle and keep the entire `tdl` directory together. Prepare the two files above in that directory, then open PowerShell there. The bundle includes the engine.
+Download the [Windows x64 ZIP](https://github.com/tangyoha/telegram_media_downloader/releases/download/v3.0.0/telegram-media-downloader-3.0.0-windows-x64.zip) and [SHA256SUMS](https://github.com/tangyoha/telegram_media_downloader/releases/download/v3.0.0/SHA256SUMS) into the same folder. Run this check in PowerShell from that folder. Extract the ZIP only if the check succeeds.
+
+```powershell
+$zip = 'telegram-media-downloader-3.0.0-windows-x64.zip'
+$hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash
+$expected = (Get-Content -LiteralPath .\SHA256SUMS -Raw).Trim()
+if ($expected -eq "$hash  $zip") { 'SHA-256 OK' } else { throw 'SHA-256 mismatch' }
+```
+
+Keep the entire `tdl` folder together. On a new install, copy `config.example.yaml` and `data.example.yaml` to `config.yaml` and `data.yaml` inside `tdl` and configure them as above. Open PowerShell in `tdl`.
 
 ```powershell
 .\tdl.exe --check-runtime
@@ -88,13 +97,17 @@ After the check succeeds and the app starts, open the [local web app](http://127
 
 ### Docker
 
-Use Docker Compose v2 on Linux. Prepare both YAML files in the project root. Put the **Linux** [engine wheel](#engine-wheels) for the container architecture (x86_64 or arm64) in `wheelhouse/`.
+On Linux x86_64 or arm64, use Docker Compose v2 and the [v3.0.0 Compose file](https://github.com/tangyoha/telegram_media_downloader/blob/v3.0.0/docker-compose.yaml). Save it as `docker-compose.yaml`. Put `config.yaml` and `data.yaml` beside it **before** starting. For a new install, use the two templates above. The service uses `tangyoha/telegram_media_downloader:3.0.0` from Docker Hub.
+
+Run these commands in that directory. Continue only if the pull succeeds and the runtime check passes.
 
 ```sh
-docker compose build --build-arg TMD_WHEEL_SOURCE=candidate
+docker compose pull telegram_media_downloader
 docker compose run --rm --no-deps telegram_media_downloader python media_downloader.py --check-runtime
 docker compose up -d --no-build --pull never
 ```
+
+**Upgrading?** Keep the existing directory and Compose project name so the same volumes are mounted. Preserve your custom mounts and avoid `docker compose down -v`, which deletes project volumes.
 
 Compose uses host networking. Enable it in Docker Desktop if applicable. Keep the volumes mounted at `/state`, `/keys` and `/app/sessions`, along with both YAML files and `downloads/` on the host. On a trusted LAN, use the host’s private IPv4 address. For remote access, use an [SSH tunnel or HTTPS reverse proxy](#remote-access).
 
@@ -113,11 +126,10 @@ docker compose run --rm --no-deps telegram_media_downloader python -m tmd_gramme
 
 ### From source
 
-Use CPython 3.11–3.15. Prepare both YAML files and the [engine wheel](#engine-wheels) in the project root. Run `python -m venv .venv`. Activate it with `.\.venv\Scripts\Activate.ps1` in PowerShell or `. .venv/bin/activate` on Linux and macOS.
+Use CPython 3.11–3.15 and the [v3.0.0 source](https://github.com/tangyoha/telegram_media_downloader/tree/v3.0.0). Prepare both YAML files in the project root. Create a fresh environment with `python -m venv .venv` and activate it with `.\.venv\Scripts\Activate.ps1` in PowerShell or `. .venv/bin/activate` on Linux or macOS.
 
 ```sh
-python -m pip install -r runtime-requirements.txt
-python -m pip install --only-binary=:all: --no-index --find-links=wheelhouse -r requirements-rust.txt
+python -m pip install -r requirements.txt
 python media_downloader.py --check-runtime
 python media_downloader.py
 ```
@@ -126,9 +138,21 @@ python media_downloader.py
 
 #### Engine wheels
 
-Docker and source installs require the version pinned in [`requirements-rust.txt`](./requirements-rust.txt). Choose the [engine CI build](https://github.com/tangyoha/tmd-grammers/actions/workflows/ci.yml) matching this branch. Extract the appropriate `.whl` from `tmd-wheels` into `wheelhouse/` and verify it against `SHA256SUMS` in `tmd-native` from the same build. Targets include Windows x64, Linux x86_64 and arm64 (glibc 2.28+), and Intel and Apple Silicon Macs (macOS 11+ and your Python version's requirements).
+The source install fetches [tmd-grammers 0.7.0 from PyPI](https://pypi.org/project/tmd-grammers/0.7.0/#files) using the pin in [`requirements-rust.txt`](./requirements-rust.txt). Supported targets are Windows x64, Linux x86_64 and arm64 (glibc 2.28+), and Intel and Apple Silicon Macs (macOS 11+ and your Python version’s requirements). To install the `telegram-media-downloader` command, run `python -m pip install .` in the project root.
 
-Once the pinned version is on [PyPI](https://pypi.org/project/tmd-grammers/), you can install the dependencies with `python -m pip install -r requirements.txt` or install the `telegram-media-downloader` command with `python -m pip install .`. Docker builds can then omit the candidate build argument.
+<details>
+<summary>Developers testing an unpublished engine</summary>
+
+Use a fresh environment. From the same reviewed [engine CI run](https://github.com/tangyoha/tmd-grammers/actions/workflows/ci.yml), download the `tmd-wheels` and `tmd-native` artifacts. Choose the wheel for your platform and the pinned version, then compare its SHA-256 with the entry in `tmd-native/SHA256SUMS`. Place only that wheel in `wheelhouse/`.
+
+```sh
+python -m pip install -r runtime-requirements.txt
+python -m pip install --only-binary=:all: --no-index --find-links=wheelhouse -r requirements-rust.txt
+```
+
+For a local Docker build, use the Linux wheel for the container architecture and run `docker compose build --build-arg TMD_WHEEL_SOURCE=candidate` from the source checkout.
+
+</details>
 
 ## Sign in
 
