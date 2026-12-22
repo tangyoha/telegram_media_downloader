@@ -29,6 +29,43 @@ class MountedYamlTests(unittest.TestCase):
             recovery._prepare(self.marker, writer, self.old, self.new)
             writer.write(self.new[:count])
 
+    def test_mount_identity_accepts_path_aliases_but_not_a_replaced_file(self):
+        base = self.path.parent
+        subdir = base / "folder"
+        subdir.mkdir()
+        paths = [subdir / ".." / self.path.name]
+        if os.name == "posix":
+            link = base / "alias"
+            link.symlink_to(base, target_is_directory=True)
+            paths.append(link / self.path.name)
+        for alias in paths:
+            with self.subTest(alias=alias):
+                self.assertTrue(alias.samefile(self.path))
+                with patch.dict(os.environ, TMD_CONTAINER="1"):
+                    self.assertEqual(
+                        recovery._marker(alias), recovery._marker(self.path.resolve())
+                    )
+                with alias.open("r+b") as writer:
+                    recovery._prepare(self.marker, writer, self.old, self.new)
+                    writer.write(self.new[:4])
+                self.assertEqual(
+                    recovery.read_yaml_bytes(self.path.resolve()), self.old
+                )
+                with recovery.mounted_write(alias, self.old, self.new) as writer:
+                    writer.write(self.new)
+                self.assertEqual(recovery.read_yaml_bytes(self.path), self.new)
+                self.path.write_bytes(self.old)
+
+        self.tear(6)
+        # Keep both inodes alive and make even the contents look identical.
+        torn = self.path.read_bytes()
+        self.path.rename(base / "disconnected.yaml")
+        self.path.write_bytes(torn)
+        with self.assertRaisesRegex(recovery.RecoveryError, "changed mount"):
+            recovery.read_yaml_bytes(self.path)
+        self.assertEqual(self.path.read_bytes(), torn)
+        self.assertTrue(self.marker.exists())
+
     def test_shorter_longer_and_already_committed(self):
         for new in (self.new, b"chat: []\n# " + b"x" * 100):
             self.new = new

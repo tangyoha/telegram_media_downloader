@@ -32,6 +32,7 @@ class _MountedFile(io.FileIO):
 
 
 def _marker(path: Path) -> Path:
+    path = path.resolve()
     if os.environ.get("TMD_CONTAINER") == "1":
         # /app is disposable. The compose state volume survives recreation.
         name = hashlib.sha256(os.fsencode(path)).hexdigest()
@@ -64,7 +65,9 @@ def _lock(file, *, write: bool) -> None:
 
 def _identity(file) -> bytes:
     # The path alone cannot distinguish two different bind-mounted files.
-    return f"{file.name}\n{os.fstat(file.fileno()).st_ino}\n".encode()
+    # macOS exposes /private/var as /var. Match both spellings without
+    # accepting a different inode at the same path.
+    return f"{Path(file.name).resolve()}\n{os.fstat(file.fileno()).st_ino}\n".encode()
 
 
 def _persistent_state(folder: Path) -> bool:
@@ -135,7 +138,9 @@ def _recover(file, marker: Path) -> bytes:
         len(payload) < 8 + size
         or hashlib.sha256(_identity(file) + payload).digest() != record[:32]
     ):
-        raise RecoveryError("Invalid YAML recovery record or changed mount; check backups")
+        raise RecoveryError(
+            "Invalid YAML recovery record or changed mount; check backups"
+        )
     old, new = payload[8 : 8 + size], payload[8 + size :]
     file.seek(0)
     current = file.read()
@@ -171,6 +176,7 @@ def read_yaml_bytes(path) -> bytes:
 
 @contextmanager
 def mounted_write(path: Path, old: bytes, new: bytes):
+    path = Path(path).resolve()
     marker = _marker(path)
     with _MountedFile(path, "r+") as file:
         _lock(file, write=True)
