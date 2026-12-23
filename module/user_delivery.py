@@ -3,7 +3,7 @@
 import time
 from functools import partial
 from html.parser import HTMLParser
-from itertools import groupby
+from itertools import groupby, islice
 from pathlib import Path
 
 from loguru import logger
@@ -189,6 +189,11 @@ async def album_context(
     key = caption_key(source, rows[0])
     if any(caption_key(source, m) != key for m in rows):
         raise ValueError("invalid_album")
+    if local_download:
+        # A scan carries the last preceding caption forward. At the start
+        # of an album it can only borrow the first available later caption.
+        anchor = rows[0].id
+        album = sorted(album, key=lambda m: -m.id if m.id <= anchor else m.id)
     return next(
         (
             m for m in album
@@ -422,10 +427,12 @@ async def run_upload_history(client, app, node, rule, download, save_text):
         await node.wait_resume()
         return node.is_stop_transmission or not app.is_running
 
+    retry_ids = set(rule.ids_to_retry) if node.limit else set()
     albums = rule.retry_albums
     owner = {mid: key for key, members in albums.items() for mid in members}
     unidentified = {key for key in albums if isinstance(key, int)}
     identified = {}
+    checked_ahead = False
 
     def identify_legacy(found):
         # A later row on this page can already identify a legacy album.
@@ -461,19 +468,31 @@ async def run_upload_history(client, app, node, rule, download, save_text):
         previous = {owner[mid] for mid in ids if mid in owner}
         if previous and (not album or any(isinstance(k, str) and k != album for k in previous)):
             raise ValueError("source_changed")
+        unidentified.difference_update(previous)
+        if album and unidentified and not checked_ahead:
+            # A rewound cursor can put legacy groups in history. Look up
+            # only unresolved retry IDs without advancing the scan.
+            checked_ahead = True
+            pending = (
+                mid for key in sorted(unidentified) for mid in albums[key]
+                if mid > rows[-1].id and mid not in node.pending_retry_ids
+                and (not node.end_offset_id or mid <= node.end_offset_id)
+            )
+            while page := list(islice(pending, 128)):
+                if await stopped():
+                    return
+                identify_legacy(await client.get_messages(node.source_id, page))
         previous.update(identified.pop(album, ()))
         if album in albums:
             previous.add(album)
         required = {mid for key in previous for mid in albums[key]}
-        # A saved retry can also appear in history if the cursor was moved.
-        unidentified.difference_update(previous)
         if (album and unidentified) or not ids.issuperset(required):
             defer()
             continue
         try:
             chosen = await select_batch(
                 client, app, node, rows, verify_missing=True,
-                check_tail=bool(previous and node.limit and not node.history_exhausted),
+                check_tail=not node.history_exhausted and not ids.isdisjoint(retry_ids),
             )
         except _MissingAlbumMember:
             defer()

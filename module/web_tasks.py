@@ -11,16 +11,17 @@ from pathlib import Path
 from loguru import logger
 
 from module.app import ChatDownloadConfig, DownloadStatus, TaskNode, TaskType
-from module.download_results import begin_history, receipt, single_allowed
+from module.download_results import begin_history, receipt, single_allowed, single_caption
 from module.task_history import TaskHistory
 from module.web_history import history_request, topic_request
-from module.forum_topics import archive_spec, valid_archive
+from module.forum_topics import archive_spec, prepare_topic, valid_archive
 from module.config_yaml import ConfigError
 from module.download_stat import get_download_state, set_download_state, DownloadState
 from utils.format import extract_info_from_link
 from module.topic_scope import in_source
 from module.user_client import user_problem, operator_can_access
 from module.user_delivery import batches, forward_batch
+from module.user_message import UserMessage
 from module.web_login import TRANSIENT, WebError
 from module.web_listeners import WebListeners, check_endpoints
 from module.web_downloads import WebDownloads, digest, task_fingerprint
@@ -454,10 +455,14 @@ class TaskRegistry:
         spec = job.request
         n = job.node
         verified = None
+
+        def stopped():
+            return n.is_stop_transmission or self.closing or not self.app.is_running
+
         try:
             n.source_topic_id = spec.get("topic")
             await n.wait_resume()
-            if n.is_stop_transmission or not self.app.is_running or self.closing:
+            if stopped():
                 return
             src = await self.client.configured_chat(n.chat_id, "source")
             if (
@@ -469,7 +474,7 @@ class TaskRegistry:
             n.has_protected_content = src.has_protected_content
             job.channel = src.title or src.username or str(src.id)
             await n.wait_resume()
-            if n.is_stop_transmission:
+            if stopped():
                 return
             if job.kind == "download":
                 if job.scope == "channel":
@@ -487,17 +492,22 @@ class TaskRegistry:
                     or not in_source(n, message)
                 ):
                     raise ValueError("message_unavailable")
-                if n.is_stop_transmission or self.closing or not self.app.is_running:
+                if stopped():
                     return
                 if job.pending:
                     job.pending.pin_source(src.id, message)
                 begin_history(n, src, job.expression, "one")
                 verified = message
-                if not await single_allowed(self.client, self.app, n, message, job.expression):
+                await prepare_topic(self.client, self.app, n, message)
+                if stopped():
+                    return
+                if isinstance(message, UserMessage):
+                    await single_caption(self.client, self.app, n, message, job.expression)
+                    if stopped():
+                        return
+                if not single_allowed(self.app, n, message, job.expression):
                     n.is_running = True
                     job.finish_download()
-                    return
-                if n.is_stop_transmission or self.closing or not self.app.is_running:
                     return
                 if not await self.enqueue(message, n):
                     transfers = getattr(self.app, "web_transfers", None)
@@ -539,7 +549,7 @@ class TaskRegistry:
                 raise ValueError("message_unavailable")
             n.web_done = True
         except Exception as exc:
-            if n.is_stop_transmission or self.closing or not self.app.is_running:
+            if stopped():
                 return
             # Only settle a verified single that never reached a consumer.
             if verified is not None and not (

@@ -783,7 +783,10 @@ async def download_all_chat(client: pyrogram.Client):
                 app.task_registry.attach(value.node, "config")
             await download_chat_task(client, value, value.node)
         except Exception as e:
-            value.node.scan_failed(user_problem(e))
+            code = user_problem(e)
+            if code == "configured_peer_changed":
+                value.node.pending_retry_ids.update(value.ids_to_retry)
+            value.node.scan_failed(code)
             app.download_failed = True
             logger.warning("History task failed {}", delivery_feedback(e))
         finally:

@@ -5,7 +5,6 @@ from datetime import datetime
 
 from module.app import DownloadStatus
 from module.download_paths import relative_output
-from module.forum_topics import prepare_topic
 from module.pyrogram_extension import set_meta_data
 from module.topic_scope import eligible
 from module.user_message import UserMessage
@@ -154,11 +153,8 @@ async def single_caption(client, app, node, message, expression):
     return message.download_caption
 
 
-async def single_allowed(client, app, node, message, expression):
-    """Apply an explicit Web rule with the same album caption as a channel scan."""
-    await prepare_topic(client, app, node, message)
-    if isinstance(message, UserMessage):
-        await single_caption(client, app, node, message, expression)
+def single_allowed(app, node, message, expression):
+    """Evaluate and record the rule synchronously after the final stop check."""
     if not expression:
         return True
     if not isinstance(message, UserMessage) or not eligible(node, message):

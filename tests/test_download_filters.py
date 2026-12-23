@@ -247,26 +247,38 @@ class WebFilterTests(IpcFixture):
                 self.assertEqual(self.tasks._create(body), {"id": restored.id})
 
     async def test_unfiltered_album_retry_uses_the_previewed_caption(self):
-        self.app.file_name_prefix = ["message_id", "caption"]
         self.engine.content = [
             row(8, group_id="45", text="album/title"), row(9, group_id="45", text="")
         ]
-        previous = await self.produce(range="channel", confirm=True, filter="id == 8")
+        await self.check_album_retry(9, "9 - album_title.mp4")
+
+    async def test_unfiltered_album_retry_uses_the_last_preceding_caption(self):
+        self.engine.content = [
+            row(8, group_id="A", text="first"),
+            row(9, group_id="A", text="second"),
+            row(10, group_id="A", text=""),
+            row(11, group_id="A", text="later"),
+        ]
+        await self.check_album_retry(10, "10 - second.mp4")
+
+    async def check_album_retry(self, mid, expected):
+        self.app.file_name_prefix = ["message_id", "caption"]
+        previous = await self.produce(range="channel", confirm=True, filter=f"id < {mid}")
         await self.drain()
         store = self.tasks.ledger
-        preview = store.lookup(previous.history, 9)["path"]
-        self.assertEqual(Path(preview).name, "9 - album_title.mp4")
+        preview = store.lookup(previous.history, mid)["path"]
+        self.assertEqual(Path(preview).name, expected)
         self.app.caption_name_dict.clear()
         result = await self.tasks.dispatch(
             "history",
-            dict(action="retry", history=previous.history, confirm=True, ids=[9], key=uuid4().hex),
+            dict(action="retry", history=previous.history, confirm=True, ids=[mid], key=uuid4().hex),
         )
         retry = self.tasks.jobs[result["ids"][0]]
         await retry.runner
         await self.drain()
-        self.assertEqual(store.lookup(retry.history, 9)["path"], preview)
+        self.assertEqual(store.lookup(retry.history, mid)["path"], preview)
         self.assertTrue((Path(self.app.save_path) / preview).is_file())
-        self.engine.album.assert_awaited_once_with(SRC, 9)
+        self.engine.album.assert_awaited_once_with(SRC, mid)
 
     async def test_album_without_caption_ignores_cached_caption(self):
         self.app.file_name_prefix = ["message_id", "caption"]
@@ -283,6 +295,34 @@ class WebFilterTests(IpcFixture):
         await self.produce(msg=8, filter="file_size < 1MB && file_name != 'caption'")
         await self.drain()
         self.engine.album.assert_not_awaited()
+
+    async def test_stop_or_shutdown_during_album_read_does_not_settle_filter(self):
+        self.engine.content = [row(mid, group_id="42", text="") for mid in (8, 9, 10)]
+
+        async def interrupt(chat, mid):
+            if mid == 8:
+                job = next(reversed(self.tasks.jobs.values()))
+                self.tasks.control(dict(action="stop", id=job.id, version=job.snapshot()["version"]))
+            elif mid == 9:
+                self.tasks.closing = True
+            else:
+                self.app.is_running = False
+            return self.engine.group(chat, mid)
+
+        self.engine.album.side_effect = interrupt
+        for mid in (8, 9, 10):
+            with self.subTest(mid=mid), patch.object(self.tasks, "closing", False), patch.object(
+                self.app, "is_running", True
+            ):
+                job = await self.produce(msg=mid, filter="caption == 'a'")
+                view = job.snapshot()
+                if mid == 8:
+                    self.assertEqual(view["state"], "stopped")
+                else:
+                    self.assertIsNotNone(job.pending)
+                self.assertEqual((view["skipped"], view["failed"]), (0, 0))
+                self.assertEqual(sum(view["results"].values()), 0)
+                self.assertTrue(md.queue.empty())
 
     async def test_changed_album_before_enqueue_has_one_retryable_failure(self):
         self.engine.content = [row(8, group_id="45", text="")]
