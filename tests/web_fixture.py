@@ -47,6 +47,14 @@ class Client:
         return {"present": True, "post": True}
 
     async def get_messages(self, chat, mid):
+        if mid == 355 and chat == -1001122:
+            # Real message metadata for the filter → results → original flow.
+            from module.user_message import UserMessage
+            from tests.test_user_ipc import row
+
+            message = row(mid, "audio", chat, text="Fixture audio description")
+            message["media"]["name"] = "sample.mp3"
+            return UserMessage(message)
         return NS(id=mid, empty=(mid == 404))
 
     async def history(self, chat, **kwargs):

@@ -90,6 +90,10 @@ test('desktop queue and create dialog', async ({ page }) => {
   await capture(page, 'queue', '.speed-block .wave');
   await page.locator('.create-button').click();
   await capture(page, 'create', 'dialog[open] .modal-content');
+  await page.getByRole('button', { name: '下载过滤器', exact: true }).click();
+  await page.getByRole('dialog').last().getByRole('button', { name: '常用模板' }).click();
+  await page.getByRole('button', { name: /图片和视频/ }).click();
+  await capture(page, 'download-filter', '.df-dialog .df-add');
 });
 
 for (const width of [1440, 880, 879, 390]) {

@@ -62,7 +62,10 @@ def _valid_request(spec):
     fields = {"kind", "peer", "msg", "end"}
     return (
         isinstance(spec, dict)
-        and set(spec) in (fields, fields | {"topic"})
+        and fields <= set(spec) <= fields | {"topic", "filter"}
+        and ("filter" not in spec or (
+            isinstance(spec["filter"], str) and 0 < len(spec["filter"]) <= 2048
+        ))
         and spec["kind"] == "download"
         and peer(spec["peer"]) == spec["peer"]
         and all(type(spec[k]) is int and 0 < spec[k] < 2**31 for k in ("msg", "end"))
@@ -337,7 +340,7 @@ class WebDownloads:
                 try:
                     spec = (
                         json.loads(raw)
-                        if isinstance(raw, str) and len(raw) <= 512
+                        if isinstance(raw, str) and len(raw) <= 26000
                         else None
                     )
                     valid = (

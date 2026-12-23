@@ -1,0 +1,61 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { error, parse, serialize, test as matches } from './filterRules.js';
+
+test('one-of lists group equality with OR and exclusion with AND', () => {
+  const rows = [
+    { field: 'media_type', op: '==', value: ['photo', 'video'], unit: '' },
+    { field: 'file_extension', op: '!=', value: ['avi', 'mkv'], unit: '' },
+    { field: 'file_size', op: '<=', value: '100', unit: 'MB' },
+  ];
+  assert.equal(
+    serialize(rows),
+    "(media_type == 'photo' || media_type == 'video') && (file_extension != 'avi' && file_extension != 'mkv') && file_size <= 100MB",
+  );
+  for (const join of ['and', 'or']) assert.deepEqual(parse(serialize(rows, join)), { rows, join });
+  const f = { media_type: 'video', file_extension: 'mov', file_size: 100 * 1024 ** 2 };
+  assert.ok(rows.every((r) => matches(r, f)));
+  assert.equal(matches(rows[1], { file_extension: 'mkv' }), false);
+  assert.equal(matches(rows[2], { file_size: f.file_size + 1 }), false);
+});
+
+test('quoted text with operator tokens and regex punctuation stays literal', () => {
+  const value = "O'Brien (*.*) + and || && \\x27";
+  for (const op of ['contains', 'excludes', '==', '!=']) {
+    const row = { field: 'caption', op, value, unit: '' };
+    const expr = serialize([row]);
+    assert.deepEqual(parse(expr).rows, [row]);
+    assert.equal(matches(row, { caption: 'line\n' + value }), op === 'contains' || op === '!=');
+    assert.equal(matches(row, { caption: null }), false);
+  }
+});
+
+test('valid dates serialize to local midnight and empty conditions never match accidentally', () => {
+  const row = { field: 'message_date', op: '>=', value: '2024-02-29', unit: '' };
+  assert.equal(serialize([row]), 'message_date >= 2024-02-29 00:00:00');
+  assert.deepEqual(parse(serialize([row])).rows, [row]);
+  assert.ok(matches(row, { message_date: '2024-02-29' }));
+  assert.ok(error({ ...row, value: '2026-02-29' }));
+  for (const invalid of [
+    { field: 'topic_id', op: '==', value: '' },
+    { field: 'file_size', op: '<', value: '999999999999', unit: 'GB' },
+    { field: 'media_type', op: '==', value: [] },
+    { field: 'file_extension', op: '==', value: ['.txt'] },
+  ]) {
+    assert.ok(error(invalid));
+    assert.equal(matches(invalid, {}), false);
+  }
+});
+
+test('arbitrary regex and mixed logic stay in raw expression mode', () => {
+  for (const expr of [
+    "caption == r'(?i).*abc.*'",
+    "file_name == 'A' || id == 1 && topic_id == 5",
+    'sender_id == 42',
+    'media_duration > 1.5',
+    'file_size <= 10MB)',
+    "caption == '" + '🙂'.repeat(2048) + "'",
+  ])
+    assert.equal(parse(expr), null);
+  assert.deepEqual(parse(''), { rows: [], join: 'and' });
+});

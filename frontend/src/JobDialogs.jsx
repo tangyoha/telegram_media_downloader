@@ -1,8 +1,9 @@
 import { useI18n, Message } from './I18n';
 import React, { useState, useRef } from 'react';
-import { Download, Forward, Radio } from 'lucide-react';
+import { Download, Forward, Radio, RadioTower, MessageSquareText } from 'lucide-react';
 import { Combo, Modal, Confirm, TextField, ErrorLine } from './Controls';
 import { peerOK } from './settingsModel';
+import { FilterField, summary } from './DownloadFilter';
 
 const kinds = [
   ['download', 'kind.newDownload', Download],
@@ -13,35 +14,59 @@ const kinds = [
 const newId = () =>
   Array.from(crypto.getRandomValues(new Uint8Array(16)), (n) => n.toString(16).padStart(2, '0')).join('');
 const isId = (value) => /^[1-9]\d{0,9}$/.test(value) && Number(value) <= 2147483647;
-export function NewTask({ initial, close, create, settings, busy, feedback, clearError, submitting }) {
+export function NewTask({
+  initial,
+  close,
+  create,
+  settings,
+  busy,
+  feedback,
+  clearError,
+  submitting,
+  prefill,
+}) {
   const { t } = useI18n();
 
-  const [kind, pick] = useState(initial === 'all' ? 'download' : initial),
-    [link, set] = useState(''),
+  const [kind, pick] = useState(prefill || initial === 'all' ? 'download' : initial),
+    [full, setFull] = useState(prefill?.range === 'channel'),
+    [filter, setFilter] = useState(prefill?.filter || ''),
+    [link, set] = useState(String(prefill?.peer ?? '')),
+    [channel, setChannel] = useState(String(prefill?.peer ?? '')),
     [dest, target] = useState(''),
-    [fromId, from] = useState(''),
+    [fromId, from] = useState(prefill?.msg ? String(prefill.msg) : ''),
     [toId, end] = useState(''),
     [mode, method] = useState(settings.mode || 'copy'),
     [tried, mark] = useState(false),
     [confirm, ask] = useState(false);
   const last = useRef(null);
   const d = kind === 'download',
+    whole = d && full,
     live = kind === 'listen',
-    value = link.trim(),
+    value = whole
+      ? channel.trim().replace(/^https:\/\/(?:www\.)?(?:t\.me|telegram\.me)\/([a-zA-Z_0-9]+)\/?$/i, '@$1')
+      : link.trim(),
     peer = dest.trim();
   const parsed =
     d &&
+    !whole &&
     /^https:\/\/(?:www\.)?(?:t\.me|telegram\.me)\/(?:c\/[0-9]+|[A-Za-z0-9_]+)(?:\/[1-9]\d{0,9})?\/([1-9]\d{0,9})(?:\?(?:single(?:=1)?|thread=[1-9]\d{0,9})(?:&single)?)?$/.exec(
       value,
     );
   const mid = parsed?.[1] || fromId.trim(),
     high = toId.trim() || mid;
+  const normalize = (s) => String(s).trim().replace(/^@/, '').toLowerCase();
+  const source = parsed
+    ? value.split('/')[3] === 'c'
+      ? '-100' + value.split('/')[4]
+      : value.split('/')[3]
+    : value;
+  const saved = d && source && settings.chats?.find((c) => normalize(c.id) === normalize(source));
   const issue =
     !parsed && !peerOK(value)
-      ? d
+      ? d && !whole
         ? t('create.linkError')
         : t('create.sourceError')
-      : !live && !isId(mid)
+      : !live && !whole && !isId(mid)
         ? t('create.messageError')
         : kind === 'forward' && (!isId(high) || +high < +mid)
           ? t('create.rangeError')
@@ -53,15 +78,18 @@ export function NewTask({ initial, close, create, settings, busy, feedback, clea
   const send = () => {
     if (busy || issue) return;
     ask(false);
-    const body = parsed
-      ? { kind, link: value }
-      : {
-          kind,
-          peer: value,
-          ...(live ? {} : { msg: +mid }),
-          ...(kind === 'forward' ? { end: +high } : {}),
-          ...(d ? {} : { dest: peer, mode, confirm: true }),
-        };
+    const body = whole
+      ? { kind, peer: value, range: 'channel', confirm: true }
+      : parsed
+        ? { kind, link: value }
+        : {
+            kind,
+            peer: value,
+            ...(live ? {} : { msg: +mid }),
+            ...(kind === 'forward' ? { end: +high } : {}),
+            ...(d ? {} : { dest: peer, mode, confirm: true }),
+          };
+    if (d && filter) body.filter = filter;
     const fingerprint = JSON.stringify(body);
     if (last.current?.fingerprint !== fingerprint) last.current = { key: newId(), fingerprint };
     create({ ...body, key: last.current.key });
@@ -69,12 +97,13 @@ export function NewTask({ initial, close, create, settings, busy, feedback, clea
   function submit() {
     mark(true);
     if (!issue) {
-      if (d) send();
+      if (d && !whole) send();
       else ask(true);
     }
   }
   return (
     <Modal
+      kind={d ? 'df-create' : ''}
       title={t('tasks.new')}
       onClose={close}
       actions={
@@ -99,13 +128,37 @@ export function NewTask({ initial, close, create, settings, busy, feedback, clea
             clearError();
           }}
         />
+        {d && (
+          <div className="df-options df-range" role="group" aria-label={t('filter.range')}>
+            {[
+              ['channel', RadioTower],
+              ['single', MessageSquareText],
+            ].map(([key, Icon]) => (
+              <button
+                key={key}
+                aria-pressed={(key === 'channel') === whole}
+                onClick={() => {
+                  if ((key === 'channel') === whole) return;
+                  if (!whole && !channel && peerOK(source)) setChannel(source);
+                  if (whole && !link) set(value);
+                  setFull(!whole);
+                  mark(false);
+                  clearError();
+                }}
+              >
+                <Icon size={16} />
+                {t('filter.' + key)}
+              </button>
+            ))}
+          </div>
+        )}
         <TextField
-          label={d ? t('create.link') : live ? t('create.watch') : t('details.source')}
-          placeholder={d ? 'https://t.me/channel/123' : t('create.peer')}
-          value={link}
-          onChange={(e) => set(e.target.value)}
+          label={d && !whole ? t('create.link') : live ? t('create.watch') : t('details.source')}
+          placeholder={d && !whole ? 'https://t.me/channel/123' : t('create.peer')}
+          value={whole ? channel : link}
+          onChange={(e) => (whole ? setChannel : set)(e.target.value)}
         />
-        {!live && !parsed && (
+        {!live && !whole && !parsed && (
           <div className={d ? '' : 'pair'}>
             <TextField
               label={d ? t('details.message') : t('create.from')}
@@ -144,12 +197,40 @@ export function NewTask({ initial, close, create, settings, busy, feedback, clea
             />
           </>
         )}
+        {d && (
+          <FilterField
+            value={filter}
+            channelRule={saved?.filter}
+            onChange={(v) => {
+              setFilter(v);
+              clearError();
+            }}
+          />
+        )}
         <small className="note">
-          {d ? t('create.downloadHint') : live ? t('create.listenHint') : t('create.forwardHint')}
+          {whole
+            ? t('filter.allHint')
+            : d
+              ? t('create.downloadHint')
+              : live
+                ? t('create.listenHint')
+                : t('create.forwardHint')}
         </small>
         <ErrorLine>{feedback || (tried && issue)}</ErrorLine>
       </div>
-      {confirm && (
+      {confirm && whole && (
+        <Confirm
+          title={t('filter.checkAll')}
+          label={t('filter.start')}
+          close={() => ask(false)}
+          confirm={send}
+          disabled={busy}
+        >
+          <Message id="filter.checkBody" values={{ source: <bdi>{value}</bdi> }} />
+          <p className="df-confirm">{summary(filter, t)}</p>
+        </Confirm>
+      )}
+      {confirm && !whole && (
         <Confirm
           title={live ? t('create.askListen') : t('create.askForward')}
           close={() => ask(false)}

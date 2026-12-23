@@ -24,6 +24,7 @@ class BaseFilter:
         """
         self.names: dict = {}
         self.preflight = False
+        self.failed_clause = ""
         self.debug = debug
         # Build the lexer and parser
         self.lexer = lex.lex(module=self)
@@ -144,6 +145,12 @@ class BaseFilter:
         "statement : expression"
         self._output(p[1])
         p[0] = p[1]
+        # Keep the source of the first failed AND clause, never the values
+        # substituted from a message. A failed OR is one collective decision.
+        self.failed_clause = ""
+        if not self.preflight and not p[0]:
+            start, end = getattr(p.slice[1], "failed_span", (None, None))
+            self.failed_clause = self.lexer.lexdata[start:end].strip()
 
     def p_expression_binop(self, p):
         """expression : expression '+' expression
@@ -309,6 +316,12 @@ class BaseFilter:
             p[0] = p[1] or p[3]
         else:
             p[0] = p[1] and p[3]
+            if not self.preflight and not p[0]:
+                if not p[1]:
+                    start, end = getattr(p.slice[1], "failed_span", (None, None))
+                    p.slice[0].failed_span = start, end or p.lexpos(2)
+                else:
+                    p.slice[0].failed_span = p.lexpos(2) + len(p[2]), None
 
     def p_expression_string(self, p):
         "expression : STRING"

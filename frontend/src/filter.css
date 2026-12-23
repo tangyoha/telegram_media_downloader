@@ -1,0 +1,561 @@
+/* Shared task and settings filters. Dialog content stays inside the native scroll body. */
+.df-field,
+.df-panel,
+.df-presets,
+.df-buttons,
+.df-fields,
+.df-row,
+.df-types-pop {
+  display: grid;
+  min-width: 0;
+  gap: 10px;
+}
+.df-title,
+.df-picked,
+.df-options,
+.df-top,
+.df-logic,
+.df-add,
+.df-trial summary,
+.df-tabs,
+.df-example button,
+.df-advanced label span {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.df-field {
+  gap: 6px;
+  font-size: 14px;
+}
+.df-title,
+.df-top,
+.df-advanced label span {
+  justify-content: space-between;
+}
+.df-title button {
+  font-size: 13px;
+  color: var(--blue);
+  min-height: 30px;
+  gap: 6px;
+}
+.df-title > button:first-child {
+  color: var(--text);
+  font-weight: 550;
+  font-size: 14px;
+}
+.df-title small {
+  font-size: 13px;
+  color: var(--muted);
+  font-weight: 400;
+}
+.df-panel {
+  background: #f7faff;
+  border: 1px solid #dce6f4;
+  border-radius: 12px;
+  padding: 13px 14px;
+}
+.df-panel .note,
+.df-presets .note,
+.df-dialog .note,
+.df-confirm {
+  display: block;
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.df-confirm {
+  margin-top: 10px;
+}
+.df-buttons,
+.df-fields {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.df-buttons button,
+.df-template,
+.df-add > button:first-child,
+.df-fields button,
+.df-presets button {
+  padding: 7px 12px;
+  min-height: 40px;
+  font-size: 14px;
+  border: 1px solid #c1d9fa;
+  border-radius: var(--control-radius);
+  gap: 7px;
+  color: var(--blue);
+  font-weight: 550;
+  background: var(--paper);
+  overflow-wrap: anywhere;
+}
+.df-picked {
+  overflow-wrap: anywhere;
+  border-bottom: 1px solid #dae5f1;
+  padding-bottom: 9px;
+  color: var(--text);
+}
+.df-picked > span {
+  min-width: 0;
+}
+.df-picked > svg {
+  color: var(--green);
+}
+.df-picked .icon-btn {
+  flex: none;
+  margin-left: auto;
+}
+.df-presets button,
+.df-fields button {
+  justify-content: flex-start;
+  text-align: left;
+  color: var(--text);
+  border-color: var(--line);
+}
+.df-presets button {
+  padding: 12px 14px;
+  gap: 12px;
+}
+.df-presets strong {
+  display: block;
+  font-weight: 550;
+}
+.df-presets small,
+.df-example small {
+  display: block;
+  margin-top: 3px;
+  font-size: 12px;
+  color: var(--muted);
+  font-weight: 400;
+}
+.df-presets button > svg,
+.df-fields button > svg:last-child {
+  margin-left: auto;
+  color: var(--muted);
+}
+.df-fields button > svg:first-child {
+  color: var(--blue);
+}
+.df-presets i,
+.df-example i {
+  flex: none;
+  width: 36px;
+  height: 36px;
+  display: grid;
+  place-items: center;
+  border-radius: var(--control-radius);
+  background: var(--wash);
+  color: var(--blue);
+}
+.df-dialog.modal {
+  width: min(648px, calc(100vw - 28px));
+  font-size: 14px;
+}
+.df-dialog .modal-content {
+  padding-top: 2px;
+  padding-bottom: 18px;
+}
+.df-dialog .modal-foot small {
+  margin-right: auto;
+  color: var(--muted);
+  font-size: 13px;
+}
+.df-options {
+  padding: 3px;
+  gap: 2px;
+  border-radius: 11px;
+  background: #f0f3f7;
+}
+.df-options button {
+  min-height: 34px;
+  border-radius: 9px;
+  color: var(--muted);
+  padding: 4px 10px;
+  font-size: 13px;
+  gap: 6px;
+}
+.df-options button[aria-pressed='true'] {
+  background: var(--paper);
+  color: var(--blue);
+  box-shadow: var(--lip);
+  font-weight: 600;
+}
+.df-range button {
+  flex: 1;
+  min-height: 36px;
+  font-size: 14px;
+}
+.df-top {
+  padding-bottom: 14px;
+  margin-bottom: 12px;
+  border-bottom: 1px solid var(--hair);
+}
+.df-template {
+  padding-inline: 12px;
+  border-color: var(--field);
+  font-size: 13px;
+}
+.df-logic {
+  color: var(--muted);
+  font-size: 13px;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.df-logic > button {
+  margin-left: auto;
+  min-height: 36px;
+}
+.df-join {
+  color: var(--muted);
+  font-size: 12px;
+  padding-block: 4px;
+  padding-left: 26px;
+}
+.df-row {
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.87fr) minmax(0, 1.6fr) 32px;
+  align-items: start;
+}
+.df-row .icon-btn {
+  width: 32px;
+  height: 42px;
+}
+.df-row .combo,
+.df-row .df-value {
+  min-width: 0;
+}
+.df-row .combo-open,
+.df-row .field-in {
+  min-height: 42px;
+  font-size: 14px;
+  padding-inline: 11px;
+  gap: 7px;
+}
+.df-row .field-in input {
+  min-width: 0;
+  height: 40px;
+  font-size: 14px;
+}
+.df-row .field-in > span {
+  color: var(--muted);
+}
+.df-row .field-in .combo {
+  flex: none;
+}
+.df-row .field-in .combo-open {
+  border: none;
+  border-left: 1px solid var(--line);
+  border-radius: 0;
+  padding-inline: 9px 0;
+  font-size: 13px;
+  min-height: 24px;
+  gap: 5px;
+  box-shadow: none;
+}
+.df-row .field-in .combo-open:focus-visible {
+  outline: 2px solid var(--blue);
+}
+.df-condition small {
+  display: block;
+  padding-top: 6px;
+  text-align: right;
+  margin-right: 40px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.df-condition small.df-error {
+  color: var(--danger);
+}
+.df-value.bad > .field-in,
+.df-value.bad > .df-types > .combo-open {
+  border-color: var(--danger);
+}
+.df-row .df-types .combo-open {
+  height: auto;
+  min-height: 42px;
+  padding: 5px 7px;
+}
+.df-types .combo-open span {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+  font-size: 13px;
+}
+.df-types b {
+  background: var(--wash);
+  color: var(--blue);
+  padding: 4px 7px;
+  font-weight: 500;
+  border-radius: 6px;
+}
+.df-types-pop {
+  margin-top: 6px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 6px 10px;
+  gap: 0;
+}
+.df-types-pop .tick {
+  font-size: 14px;
+}
+.df-types-pop button:last-child {
+  color: var(--blue);
+  min-height: 32px;
+  font-size: 13px;
+}
+.df-add,
+.df-fields {
+  margin-top: 12px;
+}
+.df-add > button:first-child {
+  flex: 1;
+  background: var(--wash);
+  border: 1px dashed #9ac7fc;
+}
+.df-undo {
+  color: var(--blue);
+  font-size: 13px;
+  gap: 4px;
+  min-height: 36px;
+}
+.df-advanced label {
+  display: block;
+}
+.df-advanced small {
+  color: var(--muted);
+}
+.df-advanced textarea {
+  margin: 10px 0;
+  display: block;
+  width: 100%;
+  min-height: 110px;
+  resize: vertical;
+  padding: 10px 12px;
+  font:
+    14px/1.5 Consolas,
+    monospace;
+  border: 1px solid var(--field);
+  border-radius: 10px;
+}
+.df-trial {
+  margin-top: 17px;
+  border-top: 1px solid var(--line);
+}
+.df-trial summary {
+  padding-top: 15px;
+  list-style: none;
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 550;
+}
+.df-trial summary::-webkit-details-marker {
+  display: none;
+}
+.df-trial summary > span {
+  margin-left: auto;
+  color: var(--green);
+  font-weight: 400;
+  text-align: right;
+}
+.df-trial[open] summary > svg,
+.df-example button[aria-expanded='true'] > svg {
+  transform: rotate(90deg);
+}
+.df-trial .note {
+  padding-top: 10px;
+}
+.df-tabs {
+  border-bottom: 1px solid var(--hair);
+  gap: 16px;
+}
+.df-tabs button {
+  font-size: 13px;
+  min-height: 40px;
+  color: var(--muted);
+  border-bottom: 2px solid transparent;
+}
+.df-tabs button[aria-pressed='true'] {
+  color: var(--blue);
+  border-color: var(--blue);
+}
+.df-example {
+  border-bottom: 1px solid var(--hair);
+}
+.df-example button {
+  width: 100%;
+  justify-content: flex-start;
+  text-align: left;
+  padding: 9px 0;
+  font-size: 14px;
+}
+.df-example button > span:last-of-type {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 12px;
+}
+.df-example .df-match {
+  color: var(--green) !important;
+}
+.df-breakdown {
+  padding: 10px 12px;
+  margin-bottom: 8px;
+  background: var(--soft);
+  font-size: 13px;
+  border-radius: 10px;
+  overflow-wrap: anywhere;
+}
+.df-breakdown p,
+.df-example button > span:last-of-type {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+@media (hover: hover) and (pointer: fine) {
+  .df-buttons button:hover,
+  .df-template:hover,
+  .df-fields button:hover,
+  .df-presets button:hover {
+    background: var(--wash);
+    border-color: #a3c5ee;
+  }
+  .df-title button:hover,
+  .df-example button:hover {
+    color: var(--blue);
+  }
+}
+@media (max-width: 640px) {
+  .df-dialog .modal-title {
+    padding-block: 12px;
+  }
+  .df-dialog .modal-content {
+    padding-inline: 16px;
+  }
+  .df-top .df-options svg,
+  .df-fields button > svg:last-child {
+    display: none;
+  }
+  .df-top,
+  .df-logic {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .df-top .df-options button,
+  .df-logic .df-options button {
+    padding-inline: 7px;
+  }
+  .df-row {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 44px;
+    gap: 7px;
+  }
+  .df-row .icon-btn {
+    grid-column: 3;
+    grid-row: 1 / 3;
+    align-self: center;
+    height: 44px;
+    width: 44px;
+  }
+  .df-value {
+    grid-column: 1 / 3;
+  }
+  .df-row .combo-open {
+    padding-inline: 8px;
+    font-size: 13px;
+    gap: 5px;
+  }
+  .df-join {
+    padding-block: 3px;
+  }
+  .df-condition small {
+    margin-right: 50px;
+  }
+  .df-fields {
+    gap: 7px;
+  }
+  .df-fields button {
+    padding-inline: 9px;
+    font-size: 13px;
+  }
+  .df-template {
+    padding-inline: 9px;
+  }
+  .df-dialog .modal-foot {
+    padding: 12px 14px;
+  }
+  .df-buttons button {
+    padding-inline: 9px;
+    font-size: 13px;
+  }
+  .df-panel {
+    padding: 12px;
+  }
+  .df-presets button {
+    padding-inline: 10px;
+  }
+  .df-create .form-stack {
+    gap: 14px;
+  }
+  .df-range button {
+    padding-inline: 6px;
+    font-size: 13px;
+  }
+}
+@media (max-width: 450px) {
+  .df-dialog .modal-foot small,
+  .df-title small,
+  .df-buttons button > svg:last-child:not(:first-child) {
+    display: none;
+  }
+  .df-dialog .modal-foot .btn {
+    height: auto;
+    min-height: 44px;
+    white-space: normal;
+  }
+  .df-buttons {
+    grid-template-columns: repeat(auto-fit, minmax(128px, 1fr));
+    gap: 8px;
+  }
+  .df-dialog .df-row > .combo .combo-open > svg:first-child {
+    display: none;
+  }
+}
+@media (max-width: 375px) {
+  .df-template > svg:first-child,
+  .df-fields button > svg:first-child,
+  .df-example i {
+    display: none;
+  }
+  .df-template {
+    padding-inline: 8px;
+  }
+  .df-title > button {
+    font-size: 12px;
+  }
+  .df-buttons {
+    grid-template-columns: 1fr;
+  }
+  .df-dialog .df-row .combo-open {
+    font-size: 12px;
+    padding-inline: 6px;
+  }
+}
+@media (pointer: coarse) {
+  .df-buttons button,
+  .df-fields button,
+  .df-types-pop button,
+  .df-add button {
+    min-height: 44px;
+  }
+  .df-title button,
+  .df-options button,
+  .df-template {
+    min-height: 40px;
+  }
+  .df-dialog .field-in input {
+    font-size: 16px;
+  }
+}
+@media (forced-colors: active) {
+  .df-options button[aria-pressed='true'] {
+    outline: 1px solid ButtonText;
+  }
+}

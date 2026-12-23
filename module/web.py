@@ -84,6 +84,7 @@ def create_web_app(controller, *, published=None):
         ("tasks", "tasks", "GET"),
         ("tasks", "create", "POST"),
         ("tasks/control", "control", "POST"),
+        ("tasks/history", "history", "POST"),
     ]:
         server.add_url_rule(
             "/api/" + path, operation, lambda op=operation: invoke(op), methods=[method]

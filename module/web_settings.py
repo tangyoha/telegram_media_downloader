@@ -71,6 +71,7 @@ WRITABLE = (
         "keep",
         "bot",
         "chats",
+        "botFilter",
     }
 )
 LANGUAGES = ("ZH", "EN", "RU", "UA")
@@ -164,6 +165,7 @@ def _view(doc):
         sep=app.file_name_prefix_split,
         date=app.date_format,
         bot=bool(app.bot_token),
+        botFilter=doc.get("bot_download_filter") or "",
         allow=", ".join(str(n) for n in app.allowed_user_ids),
         bind=str(app.telegram_user_id or ""),
         appId=str(app.api_id or ""),
@@ -193,6 +195,7 @@ def preview(doc):
             "file_path_prefix",
             "file_name_prefix",
             "allowed_user_ids",
+            "bot_download_filter",
             "telegram_user_id",
             "api_id",
             "after_upload_telegram_delete",
@@ -501,6 +504,12 @@ def apply_patch(doc, changes, *, effective=None):
         _formats(doc, patch)
     if "proxy" in patch:
         _proxy(doc, patch["proxy"])
+    if "botFilter" in patch:
+        value = text(patch["botFilter"], 2048, empty=True).strip()
+        if value:
+            doc["bot_download_filter"] = value
+        else:
+            doc.pop("bot_download_filter", None)
     if "chats" in patch:
         _channels(doc, patch["chats"])
     if set(DRIVE) & set(patch):

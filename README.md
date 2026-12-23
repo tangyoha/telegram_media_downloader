@@ -138,6 +138,14 @@ Tell me the URL and how to find my password locally. I'll sign in to Telegram my
 
 Leave `chat: []` for individual links. The app saves your Telegram authorization. Usually you only need to unlock the web app after a restart. [Step-by-step guide](https://github.com/tangyoha/telegram_media_downloader/wiki/First-Download-EN)
 
+### Download filters and task details (v3.0.3)
+
+In **New task**, choose a single message or an entire channel. Open **Download filter** to pick a preset or edit conditions. The preview uses sample files. The rule applies to this task only. Use channel or bot settings for a persistent rule. A whole-channel scan requires confirmation, leaves configured channel checkpoints alone and does not resume automatically after a restart.
+
+Open **Filtered out** in task details to search by reason, filename or message ID, view the original, export CSV or download up to 20 selected messages. Global media and format restrictions still apply. Editing a filter in task details prepares a new task for confirmation.
+
+With web management enabled, `sessions/user-v2.db` stores download history per account. Results include the message ID, date, filename, size, outcome and filter conditions. With `hide_file_name` enabled, new entries omit filenames and existing names are hidden from display and search. Original text is fetched from Telegram on demand and may become unavailable. History expires 30 days after the last update. Clearing an inactive task in download history leaves files and progress intact.
+
 ## Guides
 
 | What do you want to do? | Start here |

@@ -1,0 +1,737 @@
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import {
+  Check,
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  CircleAlert,
+  Download,
+  ExternalLink,
+  FileDown,
+  Files,
+  Filter,
+  History,
+  RefreshCw,
+  Search,
+  SearchX,
+  SlidersHorizontal,
+  Trash2,
+  X,
+} from 'lucide-react';
+import { Combo, Confirm, ErrorLine, IconButton, Modal } from './Controls';
+import { FileArt } from './Parts';
+import { FilterDialog, summary } from './DownloadFilter';
+import { useI18n } from './I18n';
+import {
+  exportHistory,
+  formatSize,
+  formatTime,
+  processed,
+  reasonLabel,
+  request,
+  statuses,
+  useHistory,
+} from './historyData';
+import './downloadHistory.css';
+
+const icons = { saved: CheckCircle2, filtered: Filter, existing: Files, failed: CircleAlert };
+const MAX_RETRIES = 20;
+const requestKey = () =>
+  Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
+
+function Pages({ offset, limit, total, jump, disabled }) {
+  const { t, locale } = useI18n();
+  const n = Math.floor(offset / limit) + 1;
+  const pages = Math.max(1, Math.ceil(total / limit));
+  const [input, write] = useState(null);
+  function submit(e) {
+    e.preventDefault();
+    if (input !== null && /^[1-9]\d*$/.test(input) && +input <= pages) jump((+input - 1) * limit);
+    write(null);
+  }
+  return (
+    <form className="rec-pages" onSubmit={submit}>
+      <span className="rec-range">
+        {total ? offset + 1 : 0}–{Math.min(offset + limit, total)} / {total.toLocaleString(locale)}
+      </span>
+      <IconButton
+        icon={ChevronLeft}
+        label={t('records.prev')}
+        disabled={disabled || !offset}
+        onClick={() => jump(Math.max(0, offset - limit))}
+      />
+      <label>
+        <input
+          aria-label={t('records.page')}
+          value={input ?? n}
+          inputMode="numeric"
+          onChange={(e) => write(e.target.value)}
+          onBlur={() => write(null)}
+          onFocus={(e) => e.target.select()}
+          disabled={disabled || pages <= 1}
+        />
+        / {pages}
+      </label>
+      <IconButton
+        icon={ChevronRight}
+        label={t('records.next')}
+        disabled={disabled || n >= pages}
+        onClick={() => jump(offset + limit)}
+      />
+    </form>
+  );
+}
+
+function Unavailable({ error, retry, empty, children }) {
+  const { t, describe } = useI18n();
+  return (
+    <div role="status" className="rec-empty">
+      {error ? (
+        <>
+          <ErrorLine>{describe(error)}</ErrorLine>
+          <button className="btn plain" onClick={retry}>
+            {t('common.retry')}
+          </button>
+        </>
+      ) : empty ? (
+        <>
+          <SearchX size={24} />
+          {empty}
+          {children}
+        </>
+      ) : (
+        t('records.loading')
+      )}
+    </div>
+  );
+}
+
+export function DownloadResults({ job, useFilter }) {
+  const { t, locale } = useI18n();
+  const [status, open] = useState('');
+  const [editing, edit] = useState(false);
+  const one = job.range === 'one';
+  const filter = job.filter || '';
+  return (
+    <>
+      <section className="rec-index" aria-label={t('records.results')}>
+        <div className="rec-caption">
+          <h3>{t('records.results')}</h3>
+          <span>{t('records.processed', { n: processed(job).toLocaleString(locale) })}</span>
+        </div>
+        {statuses.map((k) => {
+          const Icon = icons[k];
+          return (
+            <button
+              key={k}
+              className="rec-link"
+              data-result={k}
+              aria-haspopup="dialog"
+              onClick={() => open(k)}
+            >
+              <Icon size={17} />
+              <span>{t('records.' + k)}</span>
+              <b>{(job.results[k] || 0).toLocaleString(locale)}</b>
+              <ChevronRight size={16} />
+            </button>
+          );
+        })}
+      </section>
+      {useFilter && job.peer && (!one || job.msg) && (
+        <button className="edit-task-filter" aria-haspopup="dialog" onClick={() => edit(true)}>
+          <SlidersHorizontal size={16} />
+          {t('records.filter')}
+          <small>{t(filter ? 'records.on' : 'records.off')}</small>
+          <ChevronRight size={16} />
+        </button>
+      )}
+      {editing && (
+        <FilterDialog
+          value={filter}
+          close={() => edit(false)}
+          applyLabel={t('records.useNew')}
+          apply={(expr) => {
+            edit(false);
+            useFilter({
+              peer: job.peer,
+              range: one ? 'one' : 'channel',
+              filter: expr,
+              msg: one ? job.msg : undefined,
+            });
+          }}
+        />
+      )}
+      {status && <ResultList job={job} status={status} close={() => open('')} />}
+    </>
+  );
+}
+
+export function HistoryButton({ ready, jobs }) {
+  const { t } = useI18n();
+  const [open, show] = useState(false);
+  return (
+    <>
+      <button
+        className="rec-history"
+        aria-haspopup="dialog"
+        title={t('records.history')}
+        aria-label={t('records.history')}
+        onClick={() => show(true)}
+        disabled={!ready}
+      >
+        <History size={17} />
+        <span>{t('records.history')}</span>
+      </button>
+      {open && <HistoryList close={() => show(false)} jobs={jobs} />}
+    </>
+  );
+}
+
+function HistoryList({ close, jobs }) {
+  const {
+    t,
+    describe,
+    locale,
+    jobs: { sourceLabels },
+  } = useI18n();
+  const [offset, jump] = useState(0);
+  const [selected, select] = useState(null);
+  const [confirm, ask] = useState(null);
+  const [busy, wait] = useState(false);
+  const [issue, report] = useState('');
+  const limit = 8;
+  const { data, error, reload, loading } = useHistory('list', { offset, limit });
+  const rows = data?.items || [];
+  const anchor = useRef(null);
+  const heading = useRef(null);
+  const detail = selected && jobs.find((j) => j.history === selected.history);
+  useEffect(() => {
+    if (data && offset && offset >= data.total) jump(Math.max(0, offset - limit));
+  }, [data, offset]);
+  useLayoutEffect(() => {
+    if (selected) heading.current?.focus();
+    else if (anchor.current?.isConnected) anchor.current.focus({ preventScroll: true });
+  }, [selected]);
+  async function clear() {
+    wait(true);
+    report('');
+    try {
+      await request('clear', { history: confirm.history });
+      ask(null);
+      reload();
+    } catch (e) {
+      report(e.message);
+    } finally {
+      wait(false);
+    }
+  }
+  return (
+    <Modal
+      title={t('records.history')}
+      kind="rec-archive"
+      back={!!selected}
+      onClose={() => (selected ? select(null) : close())}
+      actions={
+        selected ? (
+          <button className="btn plain" onClick={() => select(null)}>
+            {t('common.back')}
+          </button>
+        ) : (
+          <>
+            <Pages {...{ offset, limit, jump }} total={data?.total || 0} disabled={loading} />
+            <IconButton icon={RefreshCw} label={t('records.refresh')} onClick={reload} disabled={loading} />
+          </>
+        )
+      }
+    >
+      <div hidden={!!selected}>
+        <p className="rec-retention">{t('records.retention')}</p>
+        {!rows.length && <Unavailable error={error} retry={reload} empty={data && t('records.noHistory')} />}
+        {rows.map((r) => (
+          <div key={r.history} className="rec-history-row">
+            <button
+              onClick={(e) => {
+                anchor.current = e.currentTarget;
+                select(r);
+              }}
+            >
+              <span>
+                <strong>
+                  {r.channel || r.peer}
+                  {r.msg && r.range === 'one' ? ' #' + r.msg : ''}
+                </strong>
+                <small>
+                  {formatTime(r.created, locale)} · {sourceLabels[r.source]}
+                </small>
+              </span>
+              <span>{t('records.processed', { n: processed(r).toLocaleString(locale) })}</span>
+              <ChevronRight size={16} />
+            </button>
+            <IconButton
+              label={t('records.clear')}
+              icon={Trash2}
+              size={16}
+              onClick={() => {
+                report('');
+                ask(r);
+              }}
+            />
+          </div>
+        ))}
+      </div>
+      {selected && (
+        <div className="rec-past">
+          <h3 ref={heading} tabIndex={-1}>
+            {selected.channel || selected.peer}
+          </h3>
+          <small>{formatTime(selected.created, locale)}</small>
+          <DownloadResults job={detail || selected} />
+          {!!selected.filter && <p className="rec-rule">{summary(selected.filter, t)}</p>}
+        </div>
+      )}
+      {confirm && (
+        <Confirm
+          title={t('records.clear')}
+          label={t('common.remove')}
+          danger
+          close={() => !busy && ask(null)}
+          confirm={clear}
+          disabled={busy}
+        >
+          <p>
+            {confirm.channel || confirm.peer} · {formatTime(confirm.created, locale)}
+          </p>
+          <p>{t('records.confirmClear')}</p>
+          <ErrorLine>{describe(issue)}</ErrorLine>
+        </Confirm>
+      )}
+    </Modal>
+  );
+}
+
+function CheckRow({ label, checked, partial, disabled, toggle }) {
+  const input = useRef(null);
+  useLayoutEffect(() => {
+    input.current.indeterminate = !!partial;
+  }, [partial]);
+  return (
+    <label className="rec-box">
+      <input
+        type="checkbox"
+        aria-label={label}
+        checked={checked}
+        disabled={disabled}
+        ref={input}
+        onChange={(e) => toggle(e.target.checked)}
+      />
+    </label>
+  );
+}
+
+function Reason({ row }) {
+  const { t } = useI18n();
+  return (
+    <span className="rec-reason">
+      <b>{reasonLabel(row.reason, t)}</b>
+      {row.detail && (
+        <span>
+          <em>{t('records.rule')}</em>
+          {summary(row.detail, t)}
+        </span>
+      )}
+    </span>
+  );
+}
+
+function Original({ history, row }) {
+  const { t, locale } = useI18n();
+  const { data, error, reload } = useHistory('message', { history, id: row.id });
+  const heading = useRef(null);
+  useLayoutEffect(() => {
+    heading.current?.focus();
+  }, []);
+  return (
+    <div className="rec-original">
+      <div className="rec-file">
+        <FileArt job={{ kind: 'download', name: row.name || '' }} />
+        <div>
+          <b tabIndex={-1} ref={heading}>
+            {row.name || t('tasks.message', { id: row.id })}
+          </b>
+          <small>
+            {formatSize(row.bytes, locale)} · {formatTime(row.date, locale)}
+          </small>
+        </div>
+      </div>
+      {data ? <p>{data.text || t('records.noText')}</p> : <Unavailable error={error} retry={reload} />}
+      <Reason row={row} />
+      {typeof data?.link === 'string' && /^https:\/\/t\.me\//i.test(data.link) && (
+        <a href={data.link} target="_blank" rel="noopener noreferrer" className="link-btn">
+          <ExternalLink size={16} />
+          {t('records.open')}
+        </a>
+      )}
+    </div>
+  );
+}
+
+function ResultList({ job, status, close }) {
+  const { t, locale, describe } = useI18n();
+  const history = job.history;
+  const [limit] = useState(() => (innerWidth < 790 ? (innerHeight < 700 ? 3 : 5) : 6));
+  const [offset, setOffset] = useState(0);
+  const [query, search] = useState('');
+  const [reason, choose] = useState('');
+  const [selected, pick] = useState(new Map());
+  const [queued, added] = useState(new Set());
+  const [peek, show] = useState(null);
+  const [feedback, say] = useState('');
+  const [confirm, ask] = useState(null);
+  const [busy, wait] = useState(false);
+  const [problem, warn] = useState('');
+  const [exporting, setExporting] = useState(false);
+  const exportController = useRef(null);
+  const focus = useRef(null);
+  const scroll = useRef(null);
+  const input = useRef(null);
+  const params = { history, status, reason, query: query.trim() };
+  const { data, loading, error, reload } = useHistory('page', { ...params, offset, limit }, query ? 240 : 0);
+  const total = data?.total ?? 0;
+  const rows = data?.items || [];
+  const filter = status === 'filtered';
+  const selectable = filter || status === 'failed';
+  const label = t('records.' + status);
+  const retryText = filter ? t('records.download') : t('common.retry');
+  const eligible = rows.filter((r) => !queued.has(r.id));
+  const marked = eligible.filter((r) => selected.has(r.id));
+  const reasons = Object.entries(data?.reasons || {}).map(([value, count]) => ({
+    value,
+    label: reasonLabel(value, t) + ' · ' + count.toLocaleString(locale),
+  }));
+  if (reason && !reasons.some((item) => item.value === reason))
+    reasons.push({ value: reason, label: reasonLabel(reason, t) });
+  const choices = [{ value: '', label: t('records.allReasons') }, ...reasons];
+  useEffect(() => () => exportController.current?.abort(), []);
+  useEffect(() => {
+    if (data && offset && offset >= total) setOffset(Math.max(0, Math.ceil(total / limit) - 1) * limit);
+  }, [total, data, limit, offset]);
+  useLayoutEffect(() => {
+    if (!peek && focus.current?.isConnected) focus.current.focus({ preventScroll: true });
+  }, [peek]);
+
+  function jump(value) {
+    say('');
+    setOffset(value);
+    scroll.current?.scrollTo({ top: 0, behavior: 'instant' });
+  }
+  function reset(q, code) {
+    jump(0);
+    search(q);
+    choose(code);
+    pick(new Map());
+  }
+  function toggle(items, on) {
+    const next = new Map(selected);
+    for (const row of items) {
+      if (on) next.set(row.id, row);
+      else next.delete(row.id);
+    }
+    if (next.size > MAX_RETRIES) {
+      say(t('records.max', { n: MAX_RETRIES }));
+      return;
+    }
+    pick(next);
+    say('');
+  }
+  function review(items) {
+    warn('');
+    ask({ items, key: requestKey() });
+  }
+  async function enqueue() {
+    if (!confirm || busy) return;
+    wait(true);
+    warn('');
+    const ids = confirm.items.map((r) => r.id);
+    try {
+      const result = await request('retry', { history, ids, key: confirm.key, confirm: true });
+      if (!Array.isArray(result.ids) || !Array.isArray(result.failed)) throw new Error('request_failed');
+      const accepted = confirm.items.filter((r) => !result.failed.includes(r.id));
+      added(new Set([...queued, ...accepted.map((r) => r.id)]));
+      toggle(accepted, false);
+      ask(null);
+      show(null);
+      say(
+        result.failed.length
+          ? t('records.partial', {
+              n: accepted.length,
+              ids: result.failed.map((id) => '#' + id).join(', '),
+            })
+          : t('records.added', { n: accepted.length }),
+      );
+    } catch (e) {
+      warn(e.message);
+    } finally {
+      wait(false);
+    }
+  }
+  async function downloadCSV() {
+    const controller = new AbortController();
+    exportController.current = controller;
+    setExporting(true);
+    say('');
+    try {
+      await exportHistory({
+        params,
+        selected: [...selected.values()],
+        total,
+        channel: job.channel || job.peer,
+        t,
+        locale,
+        signal: controller.signal,
+      });
+    } catch (e) {
+      if (!controller.signal.aborted) say(describe(e.message));
+    } finally {
+      setExporting(false);
+    }
+  }
+  function view(row, trigger) {
+    focus.current = trigger;
+    show(row);
+  }
+  const title = (
+    <>
+      {peek ? t('records.original') : label}
+      <span className="rec-total">
+        {peek ? '#' + peek.id : (job.results[status] || 0).toLocaleString(locale)}
+      </span>
+      <span className="rec-owner">{job.channel || job.peer}</span>
+    </>
+  );
+  const actions = peek ? (
+    <>
+      <button className="btn plain" onClick={() => show(null)}>
+        {t('common.back')}
+      </button>
+      {selectable && (
+        <button className="btn primary" disabled={queued.has(peek.id)} onClick={() => review([peek])}>
+          {queued.has(peek.id) ? t('records.queued') : retryText}
+        </button>
+      )}
+    </>
+  ) : (
+    <>
+      <Pages offset={offset} limit={limit} total={total} jump={jump} disabled={loading || exporting} />
+      {selectable ? (
+        <div className="rec-multi">
+          {!!selected.size && (
+            <button
+              className="rec-reset"
+              aria-label={t('records.unselect')}
+              title={t('records.unselect')}
+              onClick={() => pick(new Map())}
+            >
+              {selected.size}
+              <X size={14} />
+            </button>
+          )}
+          <button
+            className="btn primary"
+            disabled={!selected.size || loading || !!error}
+            onClick={() => review([...selected.values()])}
+          >
+            <Download size={16} />
+            {filter ? t('records.selected') : t('common.retry')}
+          </button>
+        </div>
+      ) : (
+        <button className="btn plain" onClick={close}>
+          {t('common.close')}
+        </button>
+      )}
+    </>
+  );
+
+  return (
+    <Modal
+      kind="result-list"
+      title={title}
+      back={!!peek}
+      onClose={() => (peek ? show(null) : close())}
+      actions={actions}
+    >
+      <div className="rec-body" hidden={!!peek}>
+        <div className="rec-tools">
+          <div className="rec-search">
+            <Search size={16} />
+            <input
+              ref={input}
+              placeholder={t('records.search')}
+              aria-label={t('records.search')}
+              value={query}
+              maxLength={100}
+              onChange={(e) => reset(e.target.value, reason)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape' && query) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  reset('', reason);
+                }
+              }}
+            />
+            {query && (
+              <IconButton
+                label={t('tasks.clearSearch')}
+                icon={X}
+                size={15}
+                onClick={() => {
+                  reset('', reason);
+                  input.current.focus();
+                }}
+              />
+            )}
+          </div>
+          {selectable && (
+            <Combo
+              icon={Filter}
+              label={t('records.reason')}
+              options={choices}
+              value={reason}
+              onChange={(v) => reset(query, v)}
+              compact
+            />
+          )}
+          <IconButton icon={RefreshCw} label={t('records.refresh')} disabled={loading} onClick={reload} />
+          <button
+            className="btn plain rec-export"
+            title={t('records.export')}
+            aria-label={t('records.export')}
+            onClick={downloadCSV}
+            disabled={exporting || !total}
+          >
+            <FileDown size={16} />
+            <span>{t('records.export')}</span>
+          </button>
+        </div>
+        <div className={'rec-table' + (selectable ? ' selectable' : '')} role="table" aria-label={label}>
+          <div role="row" className="rec-head">
+            {selectable && (
+              <div role="columnheader">
+                <CheckRow
+                  label={t('records.allPage')}
+                  checked={!!eligible.length && marked.length === eligible.length}
+                  partial={!!marked.length && marked.length < eligible.length}
+                  disabled={!eligible.length}
+                  toggle={(on) => toggle(eligible, on)}
+                />
+              </div>
+            )}
+            <div role="columnheader">
+              {t('records.file')}
+              <span className="rec-mobile"> · {total}</span>
+            </div>
+            <div role="columnheader" className="rec-wide">
+              {t('records.size')}
+            </div>
+            <div role="columnheader" className="rec-wide">
+              {t('records.reason')}
+            </div>
+            <div role="columnheader" className="rec-op">
+              {t('records.actions')}
+            </div>
+          </div>
+          <div role="rowgroup" ref={scroll} className="rec-rows" tabIndex={rows.length ? 0 : -1}>
+            {rows.map((row) => {
+              const seen = queued.has(row.id);
+              const open = (e) => view(row, e.currentTarget);
+              const name = row.name || t('tasks.message', { id: row.id });
+              const size = formatSize(row.bytes, locale);
+              return (
+                <div
+                  key={row.id}
+                  role="row"
+                  className={'rec-row' + (selected.has(row.id) ? ' is-picked' : '')}
+                >
+                  {selectable && (
+                    <div role="cell">
+                      <CheckRow
+                        label={t('records.select', { id: row.id })}
+                        checked={selected.has(row.id)}
+                        disabled={seen}
+                        toggle={(on) => toggle([row], on)}
+                      />
+                    </div>
+                  )}
+                  <div role="cell" className="rec-file">
+                    <FileArt job={{ name, kind: 'download' }} />
+                    <button onClick={open} title={name}>
+                      <strong>{name}</strong>
+                      <small>
+                        #{row.id}
+                        <span className="rec-wide"> · {formatTime(row.date, locale)}</span>
+                        <span className="rec-mobile"> · {size}</span>
+                      </small>
+                    </button>
+                  </div>
+                  <div className="rec-wide" role="cell">
+                    {size}
+                  </div>
+                  <div role="cell" className="rec-why">
+                    <Reason row={row} />
+                  </div>
+                  <div className="rec-op" role="cell">
+                    <button onClick={open} aria-label={t('records.view') + ' #' + row.id}>
+                      {t('records.view')}
+                    </button>
+                    {selectable && (
+                      <button
+                        disabled={seen}
+                        onClick={() => review([row])}
+                        aria-label={(seen ? t('records.queued') : retryText) + ' #' + row.id}
+                      >
+                        {seen ? <Check size={16} /> : <Download size={16} />}
+                        {seen ? t('records.queued') : retryText}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+        {!rows.length && (
+          <Unavailable error={error} retry={reload} empty={data && t('common.noMatches')}>
+            {(query || reason) && (
+              <button className="link-btn" onClick={() => reset('', '')}>
+                {t('tasks.clear')}
+              </button>
+            )}
+          </Unavailable>
+        )}
+        <div className="rec-note" role="status">
+          {exporting
+            ? t('records.exporting')
+            : feedback || (selected.size ? t('records.picked', { n: selected.size }) : t('records.onDemand'))}
+        </div>
+      </div>
+      {peek && <Original row={peek} history={history} />}
+      {confirm && (
+        <Confirm
+          title={t(filter ? 'records.override' : 'records.retry')}
+          close={() => !busy && ask(null)}
+          label={t('common.confirm')}
+          confirm={enqueue}
+          disabled={busy}
+        >
+          <p>
+            {confirm.items.length === 1
+              ? confirm.items[0].name || '#' + confirm.items[0].id
+              : t('records.picked', { n: confirm.items.length })}
+          </p>
+          <p>{t('records.confirm')}</p>
+          <ErrorLine>{describe(problem)}</ErrorLine>
+        </Confirm>
+      )}
+    </Modal>
+  );
+}

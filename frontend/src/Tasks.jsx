@@ -18,6 +18,8 @@ import {
 import { Combo, IconButton } from './Controls';
 import { NewTask } from './JobDialogs';
 import Details from './Details';
+import { HistoryButton } from './DownloadHistory';
+import { processed } from './historyData';
 import { actionFor, pendingVerification } from './jobs';
 import { useI18n } from './I18n';
 import { useMedia, Sheet, FileArt, Track, QuickAction, JobName } from './Parts';
@@ -71,6 +73,22 @@ function Info({ job: j, restored }) {
         <span className="pace">
           <b>{deliveryLabel(j)}</b>
           <span>{j.last != null ? when(j.last) : t('tasks.noHistory')}</span>
+        </span>
+      </>
+    );
+  if (j.state === 'done' && j.results && j.history)
+    return (
+      <>
+        <span className="progress-cell">
+          <span className="inline-value done-label">
+            <CheckCircle2 size={14} />
+            {t('records.processed', { n: processed(j) })}
+          </span>
+          <span>{t('records.saved')} · {j.results.saved}</span>
+        </span>
+        <span className="pace">
+          <b>{t('state.done')}</b>
+          <span>{t('records.filtered')} · {j.results.filtered}</span>
         </span>
       </>
     );
@@ -310,7 +328,7 @@ export default function Tasks({
   } = useI18n();
 
   const [sel, select] = useState(null),
-    [create, add] = useState(false),
+    [create, add] = useState(null),
     [filter, setFilter] = useState(empty),
     [folded, fold] = useState([]),
     [expanded, reveal] = useState(false),
@@ -452,13 +470,13 @@ export default function Tasks({
     return true;
   }
   async function submit(body) {
-    if (await dispatch(body, { create: true })) add(false);
+    if (await dispatch(body, { create: true })) add(null);
   }
-  const openNew = () => {
-    if (!ready) return;
+  const openNew = (prefill) => {
+    if (!ready && !prefill) return;
     clearError();
     notify('');
-    add(true);
+    add({ prefill });
   };
   const caption = {
     all: t('tasks.title'),
@@ -480,6 +498,7 @@ export default function Tasks({
     <Details
       key={job.id}
       {...{ job, change, held, close, mobile, ready, busy, clearError }}
+      useFilter={openNew}
       feedback={feedback || (mobile && syncMessage)}
       proxy={() => {
         close();
@@ -542,7 +561,7 @@ export default function Tasks({
             )}
             <button
               className="btn primary create-button"
-              onClick={openNew}
+              onClick={() => openNew()}
               disabled={!ready}
               aria-label={t('tasks.new')}
             >
@@ -624,7 +643,7 @@ export default function Tasks({
               <Inbox size={34} />
               <h2>{hasCriteria ? t('tasks.noMatches') : t('tasks.empty')}</h2>
               <p>{hasCriteria ? t('tasks.noMatchesHint') : t('tasks.emptyHint')}</p>
-              <button className="btn plain" onClick={hasCriteria ? clear : openNew}>
+              <button className="btn plain" onClick={hasCriteria ? clear : () => openNew()}>
                 {hasCriteria ? t('tasks.clearAll') : t('tasks.new')}
               </button>
             </div>
@@ -635,6 +654,9 @@ export default function Tasks({
             <span>{t('tasks.showing', { n: list.length })}</span>
             <span>{ready ? t('tasks.synced') : t('tasks.syncing')}</span>
           </div>
+          {downloadView && (engine.history || jobs.some((j) => j.history)) && (
+            <HistoryButton ready={ready} jobs={jobs} />
+          )}
           {compact && downloadView && <Pocket engine={engine} toggle={toggle} open={openSummary} />}
         </footer>
       </div>
@@ -682,10 +704,11 @@ export default function Tasks({
       {create && (
         <NewTask
           initial={kind}
+          prefill={create.prefill}
           settings={settings}
           close={() => {
             if (!busy) {
-              add(false);
+              add(null);
               clearError();
             }
           }}

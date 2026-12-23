@@ -171,6 +171,7 @@ class TaskNode:
         self.failed_download_task = 0
         self.success_download_task = 0
         self.skip_download_task = 0
+        self.filtered_before_queue = 0
         self.last_reply_time = time.time()
         self.last_edit_msg: str = ""
         self.total_download_byte = 0
@@ -251,6 +252,19 @@ class TaskNode:
         """Stop task"""
         self.is_stop_transmission = True
         self.pause(False)
+
+    def scan_failed(self, code):
+        if not self.web_job:
+            return
+        # A producer may fail between pages. Files already accepted by the
+        # workers must still be pausable until their final receipts arrive.
+        if self.task_type == TaskType.Download and not self.upload_telegram_chat_id and (
+            self.total_task > self.total_download_task
+        ):
+            self.web_job.scan_error = code
+            self.is_running = True
+        else:
+            self.web_job.error = code
 
     def record_download(self, mid: int, status: DownloadStatus):
         """Only config tasks use this map to checkpoint and rebuild retry lists."""

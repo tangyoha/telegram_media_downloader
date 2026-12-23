@@ -14,6 +14,7 @@
 !module/bot.py
 !module/cloud_drive.py
 !module/config_yaml.py
+!module/download_results.py
 !module/download_stat.py
 !module/engine_contract.py
 !module/filter.py
@@ -24,6 +25,7 @@
 !module/pyrogram_extension.py
 !module/runtime_check.py
 !module/state_files.py
+!module/task_history.py
 !module/topic_scope.py
 !module/user_client.py
 !module/user_delivery.py
@@ -31,6 +33,7 @@
 !module/user_message.py
 !module/web.py
 !module/web_downloads.py
+!module/web_history.py
 !utils/__init__.py
 !utils/file_management.py
 !utils/format.py

@@ -22,6 +22,7 @@ from rich.logging import RichHandler
 from module.app import Application, ChatDownloadConfig, DownloadStatus, TaskNode
 from module.config_yaml import ConfigError
 from module.bot import quiesce_bot, start_download_bot, stop_download_bot
+from module.download_results import begin_history, receipt, rejected
 from module.download_stat import begin_bot_attachment, update_download_status
 from module.language import _t
 from module.pyrogram_extension import (
@@ -492,6 +493,7 @@ async def download_task(
             node.cloud_drive_upload_stat_dict.pop(message.id, None)
 
     node.record_download(message.id, download_status)
+    receipt(app, node, message, download_status, file_name)
     if not node.bot and node.web_origin != "web":
         app.set_download_id(node, message.id, download_status)
         if download_status == DownloadStatus.FailedDownload:
@@ -736,6 +738,7 @@ async def consume_download(client, message, node):
         await download_task(node.client or client, message, node)
     except Exception as e:
         node.record_download(message.id, DownloadStatus.FailedDownload)
+        receipt(app, node, message, DownloadStatus.FailedDownload)
         if not node.bot and node.web_origin != "web":
             app.download_failed = True
             app.set_download_id(node, message.id, DownloadStatus.FailedDownload)
@@ -764,14 +767,20 @@ async def download_chat_task(
     client: pyrogram.Client,
     chat_download_config: ChatDownloadConfig,
     node: TaskNode,
+    *,
+    source=None,
 ):
     """Download all task"""
     if node.bot:
-        node.source_id = (await client.get_chat(node.chat_id)).id
+        source = await client.get_chat(node.chat_id)
     else:
-        source = await client.configured_chat(node.chat_id, "source")
-        node.source_id = source.id
+        # Web already checked and pinned the exact source before launching.
+        if source is None:
+            source = await client.configured_chat(node.chat_id, "source")
+        if node.source_id is not None and source.id != node.source_id:
+            raise ValueError("wrong_peer")
         node.has_protected_content = source.has_protected_content
+    node.source_id = source.id
     if node.upload_telegram_chat_id:
         from module.user_delivery import run_upload_history
 
@@ -783,6 +792,7 @@ async def download_chat_task(
             download_media,
             save_msg_to_file,
         )
+    begin_history(node, source, chat_download_config.download_filter, "channel")
     messages_iter = client.history(
         node.source_id or node.chat_id, limit=node.limit, end=node.end_offset_id,
         cursor=chat_download_config.last_read_message_id,ascending=True,
@@ -816,6 +826,9 @@ async def download_chat_task(
         # A missing retry is never marked done. An exception likewise leaves
         # the original ID pending, and aborts this scan before later messages.
         allowed = eligible(node, message)
+        reason = "unsupported" if not allowed else "filter"
+        if not allowed and node.source_topic_id and message.message_thread_id != node.source_topic_id:
+            reason = "scope"
         if allowed:
             meta_data = MetaData()
             cache = caption_key(node.chat_id, message)
@@ -849,7 +862,10 @@ async def download_chat_task(
             ):
                 return
         else:
-            node.record_download(message.id, DownloadStatus.SkipDownload)
+            rejected(
+                node, message, reason, chat_download_config.download_filter,
+                getattr(app, "download_filter", None),
+            )
             if not node.bot and node.web_origin != "web":
                 app.set_download_id(node, message.id, DownloadStatus.SkipDownload)
 
@@ -867,8 +883,7 @@ async def download_all_chat(client: pyrogram.Client):
                 app.task_registry.attach(value.node, "config")
             await download_chat_task(client, value, value.node)
         except Exception as e:
-            if value.node.web_job:
-                value.node.web_job.error = user_problem(e)
+            value.node.scan_failed(user_problem(e))
             app.download_failed = True
             logger.warning("History task failed {}", delivery_feedback(e))
         finally:

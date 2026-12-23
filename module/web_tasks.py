@@ -8,7 +8,12 @@ import uuid
 from collections import OrderedDict, deque
 from pathlib import Path
 
-from module.app import TaskNode, TaskType
+from loguru import logger
+
+from module.app import ChatDownloadConfig, TaskNode, TaskType
+from module.download_results import begin_history, single_allowed
+from module.task_history import TaskHistory
+from module.web_history import history_request
 from module.config_yaml import ConfigError
 from module.download_stat import get_download_state, set_download_state, DownloadState
 from utils.format import extract_info_from_link
@@ -40,6 +45,12 @@ class Job:
         self.request = request
         self.fingerprint = task_fingerprint(request) if request else None
         self.pending = None
+        self.ledger = None
+        self.history = None
+        self.results = None
+        self.results_dirty = False
+        self.scope = (request or {}).get("range", "one")
+        self.expression = (request or {}).get("filter", "")
         self.interrupted = False
         self.recovered = False
         self.id = uuid.uuid4().hex
@@ -47,6 +58,7 @@ class Job:
         self.version = 0
         self.tries = 0
         self.error = None
+        self.scan_error = None
         self.notice = None
         self.channel = ""
         self.activity = None
@@ -61,6 +73,10 @@ class Job:
         self.last_state = None
         node.web_origin = source
         node.web_job = self
+
+    def history_error(self, exc):
+        logger.warning("Download results unavailable ({})", type(exc).__name__)
+        self.history = self.ledger = None
 
     def pin_output(self, path):
         if self.pending:
@@ -157,12 +173,14 @@ class Job:
         if self.kind == "listen":
             return "active" if n.listener_cursor is not None else "waiting"
         if finished:
-            if n.failed_download_task or n.failed_forward_task:
+            if self.scan_error or n.failed_download_task or n.failed_forward_task:
                 return "failure"
             if (
                 self.source == "web"
                 and self.kind == "download"
                 and not n.success_download_task
+                and self.scope != "channel"
+                and not n.filtered_before_queue
                 and not self.verified_skip
                 and not any(a.status == "verified_skip" for a in self.progress.values())
             ):
@@ -244,15 +262,29 @@ class Job:
         if self.kind != "download":
             done = n.success_forward_task
             total = n.total_forward_task if state == "done" else 0
-        failure = self.error
+        failure = self.error or (self.scan_error if state == "failure" else None)
         if state == "failure" and not failure:
             failure = (
                 "listener_blocked"
                 if n.listener_blocked
-                else ("download_skipped" if n.skip_download_task else "download_failed")
+                else (
+                    "download_skipped"
+                    if n.skip_download_task and not n.failed_download_task
+                    else "download_failed"
+                )
             )
+        if self.history and (self.results_dirty or self.results is None):
+            try:
+                self.results = self.ledger.counts(self.history)
+                self.results_dirty = False
+            except Exception as exc:
+                self.history_error(exc)
         return dict(
             id=self.id,
+            history=self.history,
+            results=self.results if self.history else None,
+            filter=self.expression,
+            range=self.scope if self.kind == "download" else None,
             version=self.version,
             kind=self.kind,
             state=state,
@@ -274,7 +306,7 @@ class Job:
             tries=self.tries,
             files=n.total_task,
             completed=n.success_download_task,
-            skipped=n.skip_download_task + n.skip_forward_task,
+            skipped=n.skip_download_task + n.skip_forward_task + n.filtered_before_queue,
             verified=verified / MIB,
             restoredProgress=restored,
             failed=n.failed_download_task + n.failed_forward_task,
@@ -294,6 +326,12 @@ class TaskRegistry:
         self.background = set()
         self.listeners = WebListeners(client)
         self.downloads = WebDownloads(app, client)
+        self.scan = history
+        try:
+            self.ledger = TaskHistory(app, client, jobs=self.jobs)
+        except Exception as exc:
+            logger.warning("History disabled ({})", type(exc).__name__)
+            self.ledger = None
         self.closing = False
 
     def attach(self, node, source, request=None):
@@ -302,6 +340,7 @@ class TaskRegistry:
         job = Job(
             node, source, request, transfers=getattr(self.app, "web_transfers", None)
         )
+        job.ledger = self.ledger
         self.jobs[job.id] = job
         if len(self.jobs) > 300:
             for old in list(self.jobs.values()):
@@ -343,6 +382,11 @@ class TaskRegistry:
             await asyncio.gather(*tasks, return_exceptions=True)
         for job in self.jobs.values():
             job.finished.close()
+        if self.ledger:
+            try:
+                self.ledger.close()
+            except Exception as exc:
+                logger.warning("History flush failed ({})", type(exc).__name__)
 
     async def _sample(self):
         while not self.closing:
@@ -354,6 +398,14 @@ class TaskRegistry:
                 if r.status == "downloading"
             )
             self.samples.append([int(time.time()), speed / MIB])
+            if self.ledger:
+                try:
+                    self.ledger.flush()
+                except Exception as exc:
+                    logger.warning("History unavailable ({})", type(exc).__name__)
+                    self.ledger = None
+                    for job in self.jobs.values():
+                        job.ledger = job.history = None
             await asyncio.sleep(1)
 
     async def _monitor(self):
@@ -412,6 +464,13 @@ class TaskRegistry:
             if n.is_stop_transmission:
                 return
             if job.kind == "download":
+                if job.scope == "channel":
+                    rule = ChatDownloadConfig()
+                    rule.download_filter = job.expression
+                    await self.scan(self.client, rule, n, source=src)
+                    return
+                if job.recovered and job.expression:
+                    self._filter(job.expression)
                 message = await self.client.get_messages(src.id, n.start_offset_id)
                 if (
                     not message
@@ -424,6 +483,11 @@ class TaskRegistry:
                     return
                 if job.pending:
                     job.pending.pin_source(src.id, message)
+                begin_history(n, src, job.expression, "one")
+                if not await single_allowed(self.client, self.app, n, message, job.expression):
+                    n.is_running = True
+                    job.finish_download()
+                    return
                 if not await self.enqueue(message, n):
                     transfers = getattr(self.app, "web_transfers", None)
                     if n.is_stop_transmission or (transfers and transfers.closed):
@@ -466,7 +530,7 @@ class TaskRegistry:
         except Exception as exc:
             if n.is_stop_transmission or self.closing or not self.app.is_running:
                 return
-            job.error = exc.code if isinstance(exc, WebError) else user_problem(exc)
+            n.scan_failed(exc.code if isinstance(exc, WebError) else user_problem(exc))
             if (
                 job.recovered
                 and job.pending
@@ -479,11 +543,24 @@ class TaskRegistry:
                     job.error = blocked.code
             job.finish_download()
 
+    def _filter(self, value):
+        if not isinstance(value, str) or len(value) > 2048 or any(ord(c) < 32 for c in value):
+            raise WebError("invalid_filter")
+        if not value.strip():
+            return ""
+        try:
+            checked = self.app._checked_filter(value.strip(), "filter")
+        except (ConfigError, ValueError, OverflowError, RecursionError):
+            raise WebError("invalid_filter") from None
+        if len(checked) > 2048:
+            raise WebError("invalid_filter")
+        return checked
+
     @staticmethod
     def _spec(body):
         if (
             set(body)
-            - {"key", "kind", "peer", "link", "msg", "end", "dest", "mode", "confirm"}
+            - {"key", "kind", "peer", "link", "msg", "end", "dest", "mode", "confirm", "range"}
             or not isinstance(body.get("key"), str)
             or not re.fullmatch("[a-zA-Z0-9_-]{16,64}", body["key"])
         ):
@@ -492,6 +569,15 @@ class TaskRegistry:
         if not isinstance(kind, str) or kind not in TYPES:
             raise WebError("invalid_task")
         try:
+            # Only this explicit, confirmed request may start an unbounded scan.
+            if "range" in body:
+                if kind != "download" or body["range"] not in ("one", "channel"):
+                    raise WebError("invalid_task")
+                if body["range"] == "channel":
+                    if (set(body) != {"key", "kind", "peer", "confirm", "range"}
+                            or body["confirm"] is not True):
+                        raise WebError("confirmation_required")
+                    return dict(kind=kind, peer=peer(body["peer"]), msg=0, end=0, range="channel")
             if kind == "download" and body.get("link"):
                 url = body["link"]
                 if not isinstance(url, str) or not re.fullmatch(
@@ -540,8 +626,16 @@ class TaskRegistry:
             if j.source == "web" and j.state not in TERMINAL
         ]
 
-    def _create(self, body):
-        spec = self._spec(body)
+    def _create(self, body, *, retry_result=False):
+        if not isinstance(body, dict):
+            raise WebError("invalid_task")
+        request = dict(body)
+        if body.get("kind") != "download" and {"filter", "range"} & body.keys():
+            raise WebError("invalid_task")
+        expression = self._filter(request.pop("filter", ""))
+        spec = self._spec(request)
+        if expression:
+            spec["filter"] = expression
         key = digest(body["key"])
         fingerprint = task_fingerprint(spec)
         known = self.requests.get(key)
@@ -567,7 +661,7 @@ class TaskRegistry:
                 j
                 for j in self.jobs.values()
                 if j.fingerprint == fingerprint
-                and (j.pending or j in active or time.time() - j.created < 5)
+                and (j.pending or j in active or (not retry_result and time.time() - j.created < 5))
             ),
             None,
         )
@@ -585,7 +679,7 @@ class TaskRegistry:
     def _launch(self, spec, *, key=None, restored=None, retry=None):
         tries = retry.tries + 1 if retry else 0
         pending = restored
-        if spec["kind"] == "download" and not restored:
+        if spec["kind"] == "download" and spec.get("range") != "channel" and not restored:
             keys = (
                 [k for k, (_, jid) in self.requests.items() if jid == retry.id]
                 if retry
@@ -685,6 +779,8 @@ class TaskRegistry:
         return {"ok": True}
 
     async def dispatch(self, op, data):
+        if op == "history":
+            return await history_request(self, data)
         if op == "create":
             return self._create(data)
         if op == "control":
@@ -698,6 +794,7 @@ class TaskRegistry:
             views.append(row)
         return {
             "jobs": views,
+            "history": self.ledger is not None,
             "samples": list(self.samples),
             "paused": get_download_state() == DownloadState.StopDownload,
         }

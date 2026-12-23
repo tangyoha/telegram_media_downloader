@@ -136,6 +136,7 @@ module.exports = async function taskEdges({ page, visible, snap, languages }) {
     .getByText(/暂时无法读取频道/)
     .waitFor();
   await ui('.details').getByText('#0', { exact: true }).waitFor();
+  await languages.legacyDetails();
   assert.equal(await ui('.details .primary, .details .destructive, .details .link-btn').count(), 0);
   assert.doesNotMatch(await ui('.transfer.listen').innerText(), /#0|可重试/);
   Object.assign(listener, {

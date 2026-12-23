@@ -28,12 +28,14 @@ from module.app import (
     TaskNode,
     TaskType,
 )
+from module.download_results import begin_history, rejected
 from module.filter import Filter
 from module.language import Language, _t
 from module.state_files import atomic_yaml
 from module.user_client import RustUserClient, delivery_feedback, operator_can_access, user_problem
 from module.user_delivery import album_context, batches, forward_batch
 from module.user_listeners import ListenerStore
+from module.user_message import UserMessage
 from module.topic_scope import batch_link, resolve_topic, scope_label
 from module.pyrogram_extension import (
     parse_link,
@@ -780,12 +782,43 @@ async def direct_download(
 ):
     """Direct Download"""
 
+    # A forwarded Bot inbox copy has its own ID, even when it names a channel.
+    # Only a message resolved through the signed-in account can be reopened.
+    linked = (
+        link_peer is not None
+        and client is None
+        and isinstance(download_message, UserMessage)
+        and source is not None
+        and download_message.chat.id == source.id == chat_id
+    )
     rule = download_bot.download_rule(source, link_peer)
+    node = TaskNode(
+        chat_id=chat_id,
+        from_user_id=message.from_user.id,
+        limit=1,
+        bot=download_bot.bot,
+    )
+    node.client = client
+    if linked:
+        node.source_id = source.id
+        node.start_offset_id = node.end_offset_id = download_message.id
+
     if rule.download_filter:
         metadata = await _direct_metadata(
             download_bot, download_message, rule, from_link=link_peer is not None
         )
         if not download_bot.app.exec_filter(rule, metadata):
+            # Preserve the Bot's single reply and its task numbering. Capture
+            # the failed clause before any other command can reuse the parser.
+            registry = getattr(download_bot.app, "task_registry", None)
+            if linked and registry:
+                registry.attach(node, "bot")
+                begin_history(node, source, rule.download_filter, "one")
+                rejected(
+                    node, download_message, "filter", rule.download_filter,
+                    download_bot.app.download_filter,
+                )
+                node.is_running = True
             await download_bot.bot.send_message(
                 message.from_user.id,
                 _t("Skipped by download filter"),
@@ -798,19 +831,12 @@ async def direct_download(
         message.from_user.id, replay_message, reply_to_message_id=message.id
     )
 
-    node = TaskNode(
-        chat_id=chat_id,
-        from_user_id=message.from_user.id,
-        reply_message_id=last_reply_message.id,
-        replay_message=replay_message,
-        limit=1,
-        bot=download_bot.bot,
-        task_id=download_bot.gen_task_id(),
-    )
-
-    node.client = client
-
+    node.reply_message_id = last_reply_message.id
+    node.reply_message = replay_message
+    node.task_id = download_bot.gen_task_id()
     download_bot.add_task_node(node)
+    if linked:
+        begin_history(node, source, rule.download_filter, "one")
 
     await download_bot.add_download_task(
         download_message,
@@ -890,7 +916,11 @@ async def download_from_link(client: pyrogram.Client, message: pyrogram.types.Me
             download_message = await retry(
                 _bot.client.get_messages, args=(entity.id, message_id)
             )
-            if download_message:
+            if (
+                isinstance(download_message, UserMessage)
+                and download_message.chat.id == entity.id
+                and download_message.id == message_id
+            ):
                 await direct_download(
                     _bot, entity.id, message, download_message,
                     source=entity, link_peer=chat_id,

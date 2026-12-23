@@ -531,6 +531,29 @@ async function test() {
       await page.evaluate(() => [localStorage.length, sessionStorage.length, document.cookie]),
       [0, 0, ''],
     );
+    // A one-off filter goes through the live Flask API and SQLite. Selecting a
+    // template must neither download the excluded audio nor edit config.yaml.
+    const beforeFilter = read();
+    await btn('新建任务');
+    await field('消息链接或频道').fill('https://t.me/minios_news/355');
+    await btn('下载过滤器');
+    await page.getByRole('dialog').last().getByRole('button', { name: '常用模板' }).click();
+    await btn(/图片和视频/);
+    await snap('15-download-filter');
+    await btn('应用到本次下载');
+    await btn('创建任务');
+    const filtered = page.locator('.details [data-result=filtered]');
+    await filtered.filter({ hasText: '1' }).click();
+    await text('sample.mp3');
+    await text('媒体类型不符');
+    await snap('16-filtered-messages');
+    const [csv] = await Promise.all([page.waitForEvent('download'), btn('导出 CSV')]);
+    assert.match(fs.readFileSync(await csv.path(), 'utf8'), /sample\.mp3/);
+    await btn('查看原文 #355');
+    await text('Fixture audio description');
+    assert.equal(read(), beforeFilter);
+    await page.reload();
+    await title('任务队列');
     await require('./test-tasks.cjs')({ page, visible, snap, languages });
     assert.deepEqual(problems, []);
     assert.deepEqual(violations, []);

@@ -27,6 +27,7 @@ import { TextField, Secret, Combo, Modal, Toggle, Tick, Confirm, IconButton, Err
 import { sampleName, newChannel } from './settingsModel';
 import { useI18n, languages } from './I18n';
 import { ProxyForm } from './Proxy';
+import { FilterField } from './DownloadFilter';
 export const pages = [
   ['account', 'page.account', UserRound],
   ['proxy', 'page.proxy', Globe2],
@@ -124,7 +125,7 @@ function ChannelForm({ list, index, close, apply }) {
   function save() {
     setTried(true);
     if (!problem) {
-      const cleaned = { ...row, id: row.id.trim(), dest: row.dest.trim(), filter: row.filter.trim() };
+      const cleaned = { ...row, id: row.id.trim(), dest: row.dest.trim() };
       apply(index < 0 ? [...list, cleaned] : list.map((c, i) => (i === index ? cleaned : c)));
       close();
     }
@@ -172,7 +173,7 @@ function ChannelForm({ list, index, close, apply }) {
           inputMode="numeric"
           {...bind('limit')}
         />
-        <TextField label={t('channel.filter')} placeholder={t('channel.expression')} {...bind('filter')} />
+        <FilterField scope="channel" value={row.filter} onChange={(filter) => write({ ...row, filter })} />
         <TextField label={t('channel.dest')} placeholder={t('create.peer')} {...bind('dest')} />
         <small className="note">{t('channel.saveHint')}</small>
         <ErrorLine>{tried && problem}</ErrorLine>
@@ -458,6 +459,7 @@ function SettingsBody({ page, s, update, hasError, signed, login, logout, identi
                 hint={t('bot.allowHint')}
                 {...bind('allow')}
               />
+              <FilterField scope="bot" value={s.botFilter} onChange={(botFilter) => update({ botFilter })} />
             </>
           )}
         </Section>
