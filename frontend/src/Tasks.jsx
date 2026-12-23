@@ -20,7 +20,7 @@ import { NewTask } from './JobDialogs';
 import Details from './Details';
 import { HistoryButton } from './DownloadHistory';
 import { resultCount } from './historyData';
-import { actionFor, pendingVerification } from './jobs';
+import { actionFor, onlySkipped, pendingVerification } from './jobs';
 import { useI18n } from './I18n';
 import { useMedia, Sheet, FileArt, Track, QuickAction, JobName } from './Parts';
 import { Pocket, Speed, Snapshot, Filters, statusKeys } from './Activity';
@@ -108,21 +108,23 @@ function Info({ job: j, restored }) {
         </span>
       </>
     );
-  if (j.state === 'done')
+  if (j.state === 'done') {
+    const skipped = onlySkipped(j);
     return (
       <>
         <span className="progress-cell">
           <span className="inline-value done-label">
             <CheckCircle2 size={14} />
-            {t('tasks.complete')}
+            {skipped ? pair(j) : t('tasks.complete')}
           </span>
-          <span>{j.total > 0 ? bytes(j.total) : pair(j)}</span>
+          {!skipped && <span>{j.total > 0 ? bytes(j.total) : pair(j)}</span>}
         </span>
         <span className="pace">
           <b>{t('state.done')}</b>
         </span>
       </>
     );
+  }
   if (pendingVerification(j))
     return (
       <>

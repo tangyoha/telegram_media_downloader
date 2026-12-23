@@ -268,6 +268,10 @@ module.exports = async function taskEdges({ page, visible, snap, languages }) {
   await sync();
   await ui('.transfer .progress-cell').filter({ hasText: '待重试 2 条' }).waitFor();
   await ui('.details .rec-deferred').filter({ hasText: '下次运行此配置时会重新读取' }).waitFor();
+  Object.assign(file, { pendingRetry: 0, skipped: 1 });
+  await sync();
+  assert.equal(await ui('.transfer.download .progress-cell').textContent(), '已跳过 1 条');
+  assert.equal(await ui('.details .detail-numbers').textContent(), '已跳过 1 条');
   await btn('关闭详情').click();
   Object.assign(file, beforeDeferred, { pendingRetry: 0 });
   await sync();

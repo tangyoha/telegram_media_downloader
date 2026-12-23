@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { X, Trash2, Square, ChevronDown, ArrowDown, Clock3, ChevronRight } from 'lucide-react';
 import { IconButton, Confirm, ErrorLine } from './Controls';
-import { actionFor, pendingVerification } from './jobs';
+import { actionFor, onlySkipped, pendingVerification } from './jobs';
 import { useI18n } from './I18n';
 import { FileArt, FileName, Track, Status, actionIcon } from './Parts';
 import { DownloadResults } from './DownloadHistory';
@@ -68,7 +68,7 @@ export default function Details({
     'invalid_proxy',
     'proxy_credentials_required',
   ].includes(j.error);
-  const showProgress = file && j.total > 0 && (j.state !== 'waiting' || j.done > 0);
+  const showProgress = file && j.total > 0 && !onlySkipped(j) && (j.state !== 'waiting' || j.done > 0);
   const history = file && j.history && j.results;
   const metadata = (
     <>

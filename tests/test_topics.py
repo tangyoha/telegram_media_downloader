@@ -166,6 +166,12 @@ class TopicCommands(IpcFixture):
         self.e.messages.assert_not_awaited()
         self.assertFalse(self.b.task_node)
 
+    async def test_single_link_cannot_drop_a_mismatched_thread(self):
+        for link in ("source/41/78", "source/78?thread=41", "c/1234567890/41/78"):
+            with self.subTest(link=link):
+                await bot.download_from_link(self.bot, self.command("https://t.me/" + link))
+                self.assertEqual(queue_ids(), [])
+
     async def test_single_anchor_keeps_the_precise_message(self):
         await bot.download_from_link(self.bot, self.command("https://t.me/source/41/77"))
         self.assertEqual(queue_ids(), [77])

@@ -906,7 +906,7 @@ async def download_from_link(client: pyrogram.Client, message: pyrogram.types.Me
     link = text[0]
     if link.startswith(("t.me/", "telegram.me/", "www.t.me/", "www.telegram.me/")):
         link = "https://" + link
-    chat_id, message_id, _ = await parse_link(_bot.client, link)
+    chat_id, message_id, topic = await parse_link(_bot.client, link)
 
     entity = None
     if chat_id:
@@ -922,6 +922,9 @@ async def download_from_link(client: pyrogram.Client, message: pyrogram.types.Me
                 isinstance(download_message, UserMessage)
                 and download_message.chat.id == entity.id
                 and download_message.id == message_id
+                and (topic is None or (
+                    entity.is_forum and download_message.message_thread_id == topic
+                ))
             ):
                 await direct_download(
                     _bot, entity.id, message, download_message,

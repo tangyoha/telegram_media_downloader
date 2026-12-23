@@ -60,6 +60,9 @@ export function cleanTitle(text) {
   return /^(CON|PRN|AUX|NUL|(?:COM|LPT)[0-9¹²³])$/i.test(base.split('.')[0].trimEnd()) ? '_' + base : base;
 }
 
+// Compare like Python casefold(): expand sharp s, unify sigma forms and preserve dotless i.
+const folderKey = (name) => name.toLowerCase().replace(/[^\u0131]/gu, (c) => c.toUpperCase());
+
 // Simulate assignments in example order. Only the server knows previous folder reservations.
 export function topicFolders(items, mode) {
   const taken = new Set();
@@ -74,8 +77,8 @@ export function topicFolders(items, mode) {
     }
     const base = folder.endsWith(marker) ? folder : folder + marker;
     let suffix = folder === base ? 1 : 0;
-    while (taken.has(folder.toLowerCase())) folder = ++suffix === 1 ? base : base + '_' + suffix;
-    taken.add(folder.toLowerCase());
+    while (taken.has(folderKey(folder))) folder = ++suffix === 1 ? base : base + '_' + suffix;
+    taken.add(folderKey(folder));
     return folder;
   });
 }

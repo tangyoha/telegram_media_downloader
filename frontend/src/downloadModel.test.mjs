@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import { jobText } from './jobs.js';
 import * as model from './settingsModel.js';
 
 const fixture = new URL('../../tests/fixtures/download_model.json', import.meta.url);
@@ -23,4 +24,20 @@ test('archive examples disambiguate sanitized names and truncate on UTF-8 bounda
   const names = ['A/B', 'a_b (2)', 'a:b', '风'.repeat(54)];
   const items = names.map((name, i) => ({ id: [1, 3, 2, 4][i], name }));
   assert.deepEqual(model.topicFolders(items, 'name'), ['A_B', 'a_b (2)', 'a_b (2)_2', '风'.repeat(53)]);
+});
+
+test('archive collisions fold sharp s and final sigma while keeping dotless i distinct', () => {
+  const names = ['Straße', 'STRASSE', 'ΟΣ', 'οσ', 'ı', 'I'];
+  const items = names.map((name, i) => ({ id: i + 1, name }));
+  assert.deepEqual(model.topicFolders(items, 'name'), ['Straße', 'STRASSE (2)', 'ΟΣ', 'οσ (4)', 'ı', 'I']);
+});
+
+test('finished downloads without history report skipped files even without a file count', () => {
+  const { pair } = jobText((key, args) => args?.n ? key + ':' + args.n : key, 'en');
+  const job = { kind: 'download', state: 'done', skipped: 3, completed: 0, files: 1 };
+  assert.equal(pair(job), 'tasks.skipped:3');
+  assert.equal(pair({ ...job, files: 0 }), 'tasks.skipped:3');
+  assert.equal(pair({ ...job, total: 10 }), 'tasks.skipped:3');
+  for (const patch of [{ completed: 1 }, { state: 'waiting' }, { history: 'saved' }, { pendingRetry: 1 }])
+    assert.equal(pair({ ...job, ...patch }), 'tasks.files');
 });
