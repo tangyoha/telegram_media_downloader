@@ -35,8 +35,8 @@ setup(
     url="https://github.com/tangyoha/telegram_media_downloader",
     license="MIT",
     python_requires=">=3.11",
-    install_requires=requirements("runtime-requirements.txt")
-    + requirements("requirements-rust.txt"),
+    install_requires=requirements("requirements/runtime.txt")
+    + requirements("requirements/engine.txt"),
     py_modules=["media_downloader"],
     packages=["module", "utils", "module.examples"],
     package_dir={"module.examples": "examples"},

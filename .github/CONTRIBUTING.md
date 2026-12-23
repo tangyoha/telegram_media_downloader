@@ -15,16 +15,16 @@ python -m venv .venv
 
 Use CPython 3.11–3.15. Activate the environment with `. .venv/bin/activate` on Linux or macOS, or `.\.venv\Scripts\Activate.ps1` in PowerShell.
 
-Check [the engine version pin](./requirements-rust.txt) on your branch. If the version is still a candidate, follow [Engine wheels](./README.md#engine-wheels) to verify the matching wheel and put it in `wheelhouse/`. Install it separately so pip can still fetch the other dependencies from the public index.
+Check [the engine version pin](../requirements/engine.txt) on your branch. If the version is still a candidate, follow [Engine wheels](https://github.com/tangyoha/telegram_media_downloader/wiki/Source-EN) to verify the matching wheel and put it in `wheelhouse/`. Install it separately so pip can still fetch the other dependencies from the public index.
 
 ```sh
-python -m pip install -r runtime-requirements.txt -r dev-requirements.txt
-python -m pip install --only-binary=:all: --no-index --find-links=wheelhouse -r requirements-rust.txt
+python -m pip install -r requirements/runtime.txt -r requirements/dev.txt
+python -m pip install --only-binary=:all: --no-index --find-links=wheelhouse -r requirements/engine.txt
 ```
 
 When switching between candidates with the same version, keep only the verified wheel for your platform in `wheelhouse/` and add `--no-cache-dir --force-reinstall` to the second command.
 
-Once the pinned engine is available on PyPI for your platform, you can use `python -m pip install -r requirements.txt -r dev-requirements.txt` or `make dev_install` instead.
+Once the pinned engine is available on PyPI for your platform, you can use `python -m pip install -r requirements.txt -r requirements/dev.txt` or `make dev_install` instead.
 
 ## Check a change
 
@@ -36,7 +36,7 @@ python -m pytest -q tests
 python -m unittest discover -s ci -p test_engine_wheel.py -v
 ```
 
-`make check` runs the same Ruff command. The optional [pre-commit hook](./.pre-commit-config.yaml) runs the local Ruff installation on staged Python files. Follow [PEP 8](https://peps.python.org/pep-0008/), use type hints for new code, and document behavior that callers need to know.
+`make check` runs the same Ruff command. The optional [pre-commit hook](../.pre-commit-config.yaml) runs the local Ruff installation on staged Python files. Follow [PEP 8](https://peps.python.org/pep-0008/), use type hints for new code, and document behavior that callers need to know.
 
 ### React changes
 
@@ -63,7 +63,7 @@ python ci/verify.py test --versions 3.12 --wheelhouse wheelhouse
 
 Omit `--versions 3.12` to cover all five Python versions locally, or run `make test WHEELHOUSE=wheelhouse`. For a published engine, omit `--wheelhouse wheelhouse` or run `make test`. These checks create disposable environments. The 3.12 pass also verifies the installed application, Web startup and Rust worker.
 
-[Application CI](./.github/workflows/ci.yml) selects the engine source once for the entire run. Only a pull request with an unpublished engine can build the pinned candidate. If a release is partially available, CI waits for all five wheels. Public builds require matching SHA-256 digests from the release API and the installer index.
+[Application CI](./workflows/ci.yml) selects the engine source once for the entire run. Only a pull request with an unpublished engine can build the pinned candidate. If a release is partially available, CI waits for all five wheels. Public builds require matching SHA-256 digests from the release API and the installer index.
 
 CI covers Windows x64, Intel and Apple Silicon Macs, Linux AMD64 and Linux ARM64. It opens the unpacked Windows program, tests the desktop and mobile Web flows on Linux AMD64, and builds and tests the two native Docker images.
 

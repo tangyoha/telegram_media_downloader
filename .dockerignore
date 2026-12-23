@@ -1,11 +1,11 @@
 # Keep parent directories excluded. A !directory/ rule also admits unlisted descendants.
 **
 !Dockerfile
-!docker-entrypoint.sh
+!docker/entrypoint.sh
 !LICENSE
 !media_downloader.py
-!runtime-requirements.txt
-!requirements-rust.txt
+!requirements/runtime.txt
+!requirements/engine.txt
 !examples/config.example.yaml
 !examples/config.full.example.yaml
 !examples/data.example.yaml
