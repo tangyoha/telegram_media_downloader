@@ -94,12 +94,9 @@ def media_paths(
             caption = validate_title(caption)
             if not preview:
                 app.set_caption_name(cache, message.media_group_id, caption)
-                app.set_caption_entities(
-                    cache, message.media_group_id, message.caption_entities
-                )
         elif isinstance(message, UserMessage) and hasattr(message, "download_caption"):
             # The batch may already have checked an album with no usable caption.
-            caption = message.download_caption
+            caption = validate_title(message.download_caption) if message.download_caption else None
         else:
             caption = app.get_caption_name(cache, message.media_group_id)
 

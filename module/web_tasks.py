@@ -70,7 +70,7 @@ class Job:
         self.incomplete_stats = False
         self.totals = [0, 0, 0]
         self.last_file = ""
-        self.verified_skip = False
+        self.confirmed_skip = False
         self.runner = None
         self.last_state = None
         node.web_origin = source
@@ -112,7 +112,7 @@ class Job:
             row = item.snapshot(time.monotonic())
             contribution = (row["total_size"], row["down_byte"], row["verified_bytes"] or 0)
             self.last_file = row["file_name"] or self.last_file
-            self.verified_skip |= row["status"] == "verified_skip"
+            self.confirmed_skip |= row["status"] == "verified_skip"
             self.progress.pop(mid)
             if self.incomplete_stats:
                 continue
@@ -183,7 +183,7 @@ class Job:
                 and not n.success_download_task
                 and self.scope != "channel"
                 and not n.filtered_before_queue
-                and not self.verified_skip
+                and not self.confirmed_skip
                 and not any(a.status == "verified_skip" for a in self.progress.values())
             ):
                 return "failure"

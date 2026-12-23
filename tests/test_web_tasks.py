@@ -699,7 +699,8 @@ class EntrypointTests(unittest.TestCase):
         client.stop = AsyncMock()
         self.addCleanup(client.journal.close)
 
-        async def check():
+        async def check(producer):
+            await producer
             await asyncio.sleep(0.02)
             self.assertIsInstance(app.task_registry, TaskRegistry)
             self.assertTrue(app.task_registry.samples)

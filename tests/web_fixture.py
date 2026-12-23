@@ -192,8 +192,6 @@ async def run(root):
                     media = msg.media_info
                     msg.download_target, _, _ = await md._get_media_meta(
                         task_node.chat_id, msg, media, media.kind)
-                    task_node.stat(DownloadStatus.SuccessDownload)
-                    task_node.record_download(msg.id, DownloadStatus.SuccessDownload)
                     receipt(app, task_node, msg, DownloadStatus.SuccessDownload)
                 finally:
                     md.queue.task_done()

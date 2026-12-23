@@ -191,3 +191,4 @@ class UserMessage:
         self.caption_entities = rendered if is_caption else []
         self.entities = [] if is_caption else rendered
         self.receipt = None
+        self.filter_reason = None

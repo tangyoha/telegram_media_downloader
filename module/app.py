@@ -4,7 +4,6 @@ import asyncio
 import copy
 import os
 import time
-from asyncio import Lock
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -18,7 +17,7 @@ from ruamel import yaml
 from module.cloud_drive import CloudDrive, CloudDriveConfig
 from module.filter import Filter
 from module.forum_topics import FORMATS
-from module.language import Language, set_language
+from module.language import Language, _t, set_language
 from module.mounted_yaml import read_yaml_bytes
 from module.state_files import atomic_yaml
 from module.config_store import ConfigStore
@@ -59,15 +58,6 @@ class ForwardStatus(Enum):
     Forwarding = 4
     StopForward = 5
     CacheForward = 6
-
-
-class UploadStatus(Enum):
-    """Upload status"""
-
-    SkipUpload = 1
-    SuccessUpload = 2
-    FailedUpload = 3
-    Uploading = 4
 
 
 class TaskType(Enum):
@@ -195,11 +185,8 @@ class TaskNode:
         self.paused = asyncio.Event()
         self._resume.set()
         self.is_stop_transmission = False
-        self.media_group_ids: dict = {}
-        self.media_group_ids_lock: Lock = Lock()
         self.download_status: dict = {}
         self._recent_status = OrderedDict()
-        self.upload_status: dict = {}
         self.upload_stat_dict: dict = {}
         self.topic_id = topic_id
         # The destination topic (above) is independent of the read scope.
@@ -217,16 +204,6 @@ class TaskNode:
         self.listener_blocked = False
         self.listener_pause_notified = False
         self.cloud_drive_upload_stat_dict: dict = {}
-
-    def skip_msg_id(self, msg_id: int):
-        """Skip if message id out of range"""
-        if self.start_offset_id and msg_id < self.start_offset_id:
-            return True
-
-        if self.end_offset_id and msg_id > self.end_offset_id:
-            return True
-
-        return False
 
     def is_finish(self):
         """If is finish"""
@@ -386,37 +363,57 @@ class ChatDownloadConfig:
     HISTORY_END = 2**31
 
     def __init__(self):
-        self.ids_to_retry_dict: dict = {}
-
         # need storage
         self.download_filter: str = None
         self.ids_to_retry: list = []
         # A vanished member must not turn a pending upload into a partial album.
         self.retry_albums: set[tuple[int, ...]] = set()
+        self.retry_route: tuple[int, int] | None = None
         self.last_read_message_id = 0
         self.end_message_id = 0
         self.limit = 0
-        self.total_task: int = 0
         self.finish_task: int = 0
-        self.need_check: bool = False
         self.upload_telegram_chat_id: Union[int, str] = None
         self.node: TaskNode = TaskNode(0)
 
-    async def scan_history(self, client, node: TaskNode):
-        """Stop at the terminal checkpoint without suppressing pending retries."""
-        if self.last_read_message_id == self.HISTORY_END:
+    async def candidates(self, client, node: TaskNode):
+        """One ordered stream, with a fixed cursor even if a worker checkpoints."""
+        source = node.source_id or node.chat_id
+        target = node.upload_telegram_chat_id
+        route = (source, target) if target else None
+        # Only a plain legacy retry list may inherit the current destination.
+        # A known pending upload must never turn into a download or change peers.
+        if self.ids_to_retry and (
+            (self.retry_route and self.retry_route != route)
+            or (self.retry_albums and not self.retry_route)
+        ):
+            logger.warning("Pending uploads paused. Check retry_route in data.yaml before resuming.")
+            raise ValueError("retry_route_mismatch")
+        self.retry_route = route
+        cursor = self.last_read_message_id
+        retries = set(self.ids_to_retry)
+        older = sorted(mid for mid in retries if mid < cursor)
+        if older:
+            logger.info("{}...", _t("Downloading files failed during last run"))
+        for start in range(0, len(older), 128):
+            requested = older[start : start + 128]
+            found = await client.get_messages(source, requested)
+            node.pending_retry_ids.update(set(requested) - {row.id for row in found})
+            for row in found:
+                yield row
+        if cursor == self.HISTORY_END:
             return
         # IDs at or above the cursor are retried by this ordered scan. A
         # deleted message leaves a gap instead of returning a lookup error.
         unseen = {
-            mid for mid in self.ids_to_retry
-            if mid >= self.last_read_message_id
+            mid for mid in retries
+            if mid >= cursor
             and (not node.end_offset_id or mid <= node.end_offset_id)
         }
         count = last = 0
         async for row in client.history(
-            node.source_id or node.chat_id,
-            cursor=self.last_read_message_id,
+            source,
+            cursor=cursor,
             end=node.end_offset_id,
             limit=node.limit,
             ascending=True,
@@ -521,7 +518,6 @@ class Application:
         self.cloud_drive_config = CloudDriveConfig()
         self.hide_file_name = False
         self.caption_name_dict: dict = {}
-        self.caption_entities_dict: dict = {}
         self.max_concurrent_transmissions: int = 8
         self.enable_web = False
         self.web_host: str = DEFAULT_WEB_HOST
@@ -845,7 +841,6 @@ class Application:
         for peer, rule in self.chat_download_config.items():
             ids = set(rule.ids_to_retry) | pending.get(peer_key(peer), set()) | old
             rule.ids_to_retry = sorted(ids)
-            rule.ids_to_retry_dict = dict.fromkeys(ids, True)
 
     def assign_app_data(self, app_data: dict) -> bool:
         if not isinstance(app_data, dict):
@@ -854,7 +849,15 @@ class Application:
         self._merge_retries(app_data, rows)
         by_peer = {peer_key(row["chat_id"]): row for row in rows}
         for peer, rule in self.chat_download_config.items():
-            groups = by_peer.get(peer_key(peer), {}).get("retry_albums", [])
+            row = by_peer.get(peer_key(peer), {})
+            route = row.get("retry_route")
+            if "retry_route" in row and (
+                not isinstance(route, list) or len(route) != 2 or route[0] == route[1]
+                or any(type(i) is not int or not 0 < abs(i) < 2**63 for i in route)
+            ):
+                raise ConfigError("Invalid pending upload route")
+            rule.retry_route = tuple(route) if route else None
+            groups = row.get("retry_albums", [])
             if not isinstance(groups, list):
                 raise ConfigError("Invalid pending album list")
             remaining = set(rule.ids_to_retry)
@@ -956,29 +959,6 @@ class Application:
 
         return validate_title(res)
 
-    def need_skip_message(
-        self, download_config: ChatDownloadConfig, message_id: int
-    ) -> bool:
-        """if need skip download message.
-
-        Parameters
-        ----------
-        chat_id: str
-            Config.yaml defined
-
-        message_id: int
-            Readily to download message id
-        Returns
-        -------
-        bool
-        """
-        if message_id in download_config.ids_to_retry_dict:
-            # Retry IDs at or beyond this run's initial cursor are consumed
-            # only by the ordered scan, never by a look-ahead retry.
-            return message_id < download_config.node.start_offset_id
-
-        return False
-
     def exec_filter(self, download_config: ChatDownloadConfig, meta_data: MetaData):
         """
         Executes the filter on the given download configuration.
@@ -1020,26 +1000,22 @@ class Application:
             # pylint: disable = W0201
             unfinished_ids = set(value.ids_to_retry)
 
-            for it in value.ids_to_retry:
-                if value.node.download_status.get(
-                    it, DownloadStatus.FailedDownload
-                ) in [DownloadStatus.SuccessDownload, DownloadStatus.SkipDownload]:
-                    unfinished_ids.discard(it)
-
-            for _idx, _value in value.node.download_status.items():
-                if _value not in (
-                    DownloadStatus.SuccessDownload,
-                    DownloadStatus.SkipDownload,
-                ):
-                    unfinished_ids.add(_idx)
-
-            self.chat_download_config[key].ids_to_retry = sorted(unfinished_ids)
+            for mid, status in value.node.download_status.items():
+                if status in (DownloadStatus.SuccessDownload, DownloadStatus.SkipDownload):
+                    unfinished_ids.discard(mid)
+                else:
+                    unfinished_ids.add(mid)
+            value.ids_to_retry = sorted(unfinished_ids)
 
             if value.finish_task:
                 cursors[peer_key(key)] = value.last_read_message_id + 1
             row = persisted.pop(peer_key(key), {})
             row.setdefault("chat_id", key)
             row["ids_to_retry"] = value.ids_to_retry
+            if unfinished_ids and value.retry_route:
+                row["retry_route"] = list(value.retry_route)
+            else:
+                row.pop("retry_route", None)
             if value.retry_albums:
                 value.retry_albums = {
                     group for group in value.retry_albums if unfinished_ids.issuperset(group)
@@ -1165,39 +1141,11 @@ class Application:
 
         return str(self.caption_name_dict[chat_id][media_group_id])
 
-    def set_caption_entities(
-        self, chat_id: Union[int, str], media_group_id: Optional[str], caption_entities
-    ):
-        """
-        set caption entities map
-        """
-        if not media_group_id:
-            return
-
-        if chat_id in self.caption_entities_dict:
-            self.caption_entities_dict[chat_id][media_group_id] = caption_entities
-        else:
-            self.caption_entities_dict[chat_id] = {media_group_id: caption_entities}
-
-    def get_caption_entities(
-        self, chat_id: Union[int, str], media_group_id: Optional[str]
-    ):
-        """
-        get caption entities map
-        """
-        if (
-            not media_group_id
-            or chat_id not in self.caption_entities_dict
-            or media_group_id not in self.caption_entities_dict[chat_id]
-        ):
-            return None
-
-        return self.caption_entities_dict[chat_id][media_group_id]
-
     def set_download_id(
         self, node: TaskNode, message_id: int, download_status: DownloadStatus
     ):
-        """Set Download status"""
+        """Settle a configured result before advancing or flushing its cursor."""
+        node.record_download(message_id, download_status)
         if download_status is DownloadStatus.SuccessDownload:
             self.total_download_task += 1
 

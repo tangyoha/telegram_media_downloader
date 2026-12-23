@@ -210,6 +210,17 @@ class DeferredReads(IpcFixture):
         self.assertFalse(rule.node.pending_retry_ids)
         self.engine.deliver.assert_not_awaited()
 
+    async def test_album_error_is_not_a_valid_message_lookup_miss(self):
+        rule = self.rule(upload_telegram_chat_id=DST)
+        self.engine.content = [row(8, group_id="42"), row(9, group_id="42"), row(10)]
+        self.engine.album.side_effect = lambda chat, mid: self.engine.content[:1]
+        self.engine.messages.side_effect = Error("no_album")
+        await md.download_all_chat(self.client)
+        self.engine.messages.assert_awaited_once_with(SRC, [9])
+        self.assertTrue(self.app.download_failed)
+        self.assertFalse(rule.node.pending_retry_ids)
+        self.engine.deliver.assert_not_awaited()
+
     async def test_retry_and_limited_scan_rejoin_one_album(self):
         self.rule(upload_telegram_chat_id=DST, limit=1)
         self.engine.content = [row(8, group_id="42"), row(9, group_id="42"), row(10)]
@@ -221,6 +232,26 @@ class DeferredReads(IpcFixture):
         self.assertEqual(self.sent(), [[8, 9]])
         self.assertEqual(self.reload().last_read_message_id, 10)
         self.assertFalse(self.app.download_failed)
+
+    async def test_new_member_of_partial_retry_waits_for_whole_album(self):
+        self.rule(upload_telegram_chat_id=DST)
+        album = [row(mid, group_id="42") for mid in (8, 9, 10)]
+        self.engine.content = album[:2]
+        self.engine.album.side_effect = Error("no_album")
+        await md.download_all_chat(self.client)
+        self.assertEqual(self.reload().retry_albums, {(8, 9)})
+        self.engine.album.side_effect = self.engine.group
+        self.engine.content = album[1:]
+        await md.download_all_chat(self.client)
+        self.assertEqual(self.reload().retry_albums, {(8, 9, 10)})
+        self.engine.content = album[2:]
+        await md.download_all_chat(self.client)
+        self.engine.deliver.assert_not_awaited()
+        self.assertEqual(self.reload().ids_to_retry, [8, 9, 10])
+        self.engine.content = album
+        await md.download_all_chat(self.client)
+        self.assertEqual(self.sent(), [[8, 9, 10]])
+        self.assertFalse(self.reload().ids_to_retry)
 
     async def test_upload_missing_album_and_missing_old_retry_keep_new_messages(self):
         rule = self.rule(upload_telegram_chat_id="target")

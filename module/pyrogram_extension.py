@@ -155,28 +155,6 @@ def record_download_status(func):
     return inner
 
 
-async def report_bot_download_status(
-    client: pyrogram.Client,
-    node: TaskNode,
-    download_status: DownloadStatus,
-    download_size: int = 0,
-):
-    """
-    Sends a message with the current status of the download bot.
-
-    Parameters:
-        client (pyrogram.Client): The client instance.
-        node (TaskNode): The download task node.
-        download_status (DownloadStatus): The current download status.
-
-    Returns:
-        None
-    """
-    node.stat(download_status)
-    node.total_download_byte += download_size
-    await report_bot_status(client, node)
-
-
 async def report_bot_status(
     client: pyrogram.Client,
     node: TaskNode,

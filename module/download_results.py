@@ -9,7 +9,6 @@ from module.forum_topics import prepare_topic
 from module.pyrogram_extension import set_meta_data
 from module.topic_scope import eligible
 from module.user_message import UserMessage
-from utils.format import validate_title
 from utils.meta_data import MetaData
 
 
@@ -93,7 +92,8 @@ def record(node, message, status, reason, detail=""):
 def rejected(node, message, reason, expression="", engine=None):
     # These messages never enter the transfer queue. Increasing total_download_task
     # would let is_finish() complete too early or wait forever.
-    node.record_download(message.id, DownloadStatus.SkipDownload)
+    if node.web_origin != "config":
+        node.record_download(message.id, DownloadStatus.SkipDownload)
     node.filtered_before_queue += 1
     detail = ""
     if reason == "filter":
@@ -107,17 +107,31 @@ def rejected(node, message, reason, expression="", engine=None):
     record(node, message, "filtered", reason, detail)
 
 
-def receipt(app, node, message, status, filename=None):
+def receipt(app, node, message, status, filename=None, size=0):
+    """Settle one queued result after text, media and cloud operations."""
+    if node.web_origin == "config":
+        app.set_download_id(node, message.id, status)
+        if status is DownloadStatus.FailedDownload:
+            app.download_failed = True
+    else:
+        node.record_download(message.id, status)
+    if app.is_running:
+        node.stat(status)
+        node.total_download_byte += size
+    if not node.web_job:
+        return
     if status is DownloadStatus.SuccessDownload:
         record(node, message, "saved", "saved")
-    elif status is DownloadStatus.FailedDownload:
-        record(node, message, "failed", "failed")
-    elif filename or getattr(getattr(message, "receipt", None), "skipped", False):
+    elif status is DownloadStatus.SkipDownload and (
+        filename or getattr(getattr(message, "receipt", None), "skipped", False)
+    ):
+        node.web_job.confirmed_skip = True
         record(node, message, "existing", "exists")
+    elif status is DownloadStatus.SkipDownload and getattr(message, "filter_reason", None):
+        node.web_job.confirmed_skip = True
+        record(node, message, "filtered", message.filter_reason)
     else:
-        media = getattr(message, "media_info", None)
-        reason = "format" if media and media.kind in app.media_types else "type"
-        record(node, message, "filtered", reason)
+        record(node, message, "failed", "failed")
 
 
 async def single_allowed(client, app, node, message, expression):
@@ -135,9 +149,7 @@ async def single_allowed(client, app, node, message, expression):
         provider = (
             await album_context(client, node, [message], local_download=True) or message
         )
-    message.download_caption = (
-        validate_title(provider.caption) if provider.caption else None
-    )
+    message.download_caption = provider.caption
     metadata = MetaData()
     set_meta_data(metadata, message, message.download_caption)
     engine = app.download_filter

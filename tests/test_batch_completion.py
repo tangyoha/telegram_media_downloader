@@ -37,8 +37,8 @@ class BatchCompletionTests(IpcFixture):
 
     async def run_batch(self):
         async with asyncio.timeout(5):
-            await md.download_all_chat(self.client)
-            await md.run_until_all_task_finish()
+            producer = asyncio.create_task(md.download_all_chat(self.client))
+            await md.run_until_all_task_finish(producer)
         self.assertTrue(self.app.is_running)
         self.assertFalse(self.worker.done())
         self.assertTrue(self.app.chat_download_config["source"].node.is_finish())

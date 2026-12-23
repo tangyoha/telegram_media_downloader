@@ -124,13 +124,26 @@ async def batches(rows, *, on_album_tail=None):
         yield items
 
 
-async def album_context(client, node, rows, *, local_download=False):
+class _MissingAlbumMember(Exception):
+    """A configured upload lost a member before any delivery started."""
+
+
+async def album_context(client, node, rows, *, local_download=False, verify_missing=False):
     """Only a local read may use a protected sibling's existing caption."""
     group = rows[0].media_group_id
     if not group:
         return None
+
+    async def read(request, *, album=False):
+        try:
+            return await request
+        except Exception as exc:
+            if verify_missing and client.missing_read(exc, album=album):
+                raise _MissingAlbumMember from exc
+            raise
+
     source = node.source_id or node.chat_id
-    album = await client.get_media_group(source, rows[0].id)
+    album = await read(client.get_media_group(source, rows[0].id), album=True)
     if any(
         not isinstance(m, UserMessage)
         or m.chat.id != source
@@ -140,12 +153,17 @@ async def album_context(client, node, rows, *, local_download=False):
         raise ValueError("invalid_album")
     known = {m.id: m for m in album}
     if len(known) != len(album) or any(
-        m.id not in known
-        or known[m.id].media_group_id != group
+        known[m.id].media_group_id != group
         or known[m.id].edit_timestamp != m.edit_timestamp
         or caption_key(source, known[m.id]) != caption_key(source, m)
-        for m in rows
+        for m in rows if m.id in known
     ):
+        raise ValueError("source_changed")
+    missing = [m.id for m in rows if m.id not in known]
+    if missing:
+        # A truncated album response alone is not evidence of deletion.
+        if verify_missing and not await read(client.get_messages(source, missing)):
+            raise _MissingAlbumMember
         raise ValueError("source_changed")
     if node.listener_cursor is not None and node.web_origin != "web":
         # The Web poller uses a monotonic hold on the stream tail instead.
@@ -351,12 +369,12 @@ async def send_selected(client, app, node, rows, mode):
                 node.upload_stat_dict.pop(row.id, None)
 
 
-async def select_batch(client, app, node, rows):
+async def select_batch(client, app, node, rows, *, verify_missing=False):
     # Keep all in-scope rows for the listener's incomplete-album check.
     scoped = [row for row in rows if in_source(node, row)]
     if not scoped:
         return []
-    context = await album_context(client, node, scoped)
+    context = await album_context(client, node, scoped, verify_missing=verify_missing)
     return selected(app, node, scoped, context)
 
 
@@ -389,107 +407,91 @@ async def run_upload_history(client, app, node, rule, download, save_text):
         await node.wait_resume()
         return node.is_stop_transmission or not app.is_running
 
-    async def retry_rows():
-        ids = sorted(i for i in set(rule.ids_to_retry) if i < node.start_offset_id)
-        for start in range(0, len(ids), 128):
-            requested = ids[start : start + 128]
-            found = await client.get_messages(node.source_id, requested)
-            node.pending_retry_ids.update(set(requested) - {item.id for item in found})
-            for item in found:
-                yield item
-
-    async def scan():
-        async for row in rule.scan_history(client, node):
-            if not app.need_skip_message(rule, row.id):
-                yield row
-
     required = {mid: group for group in rule.retry_albums for mid in group}
 
-    def defer(rows: list[UserMessage], *, partial: bool = False) -> None:
-        # No send has begun. A partial set of local receipts cannot authorize
-        # a partial album, even if a later lookup also omits a missing member.
-        ids = tuple(row.id for row in rows)
-        if len(ids) > 1 and not partial:
-            rule.retry_albums.difference_update(required[i] for i in ids if i in required)
-            rule.retry_albums.add(ids)
+    def defer(ids: set[int]) -> None:
+        # A partial retry may meet a new sibling across the cursor. Remember
+        # the union, but only advance for messages actually read this time.
+        previous = {required[mid] for mid in ids if mid in required}
+        members = tuple(sorted(ids.union(*previous)))
+        if len(members) > 10:
+            raise ValueError("invalid_album")
+        if len(members) > 1:
+            rule.retry_albums.difference_update(previous)
+            rule.retry_albums.add(members)
+            required.update(dict.fromkeys(members, members))
         node.pending_retry_ids.update(ids)
-        for mid in ids:
-            node.record_download(mid, DownloadStatus.FailedDownload)
+        for mid in sorted(ids):
             app.set_download_id(node, mid, DownloadStatus.FailedDownload)
         app.update_config()
 
-    for stream in (retry_rows(), scan()):
-        async for rows in batches(stream):
-            await node.wait_resume()
-            if node.is_stop_transmission or not app.is_running:
-                return
-            ids = {row.id for row in rows}
-            if any(not ids.issuperset(required[mid]) for mid in ids if mid in required):
-                defer(rows, partial=True)
-                continue
-            try:
-                chosen = await select_batch(client, app, node, rows)
-            except Exception as exc:
-                if not rows[0].media_group_id or not client.missing_read(exc, album=True):
-                    raise
-                defer(rows)
-                continue
-            states = {row.id: DownloadStatus.SkipDownload for row in rows}
-            ready = []
-            for row in chosen:
-                if await stopped():
-                    return
-                state = DownloadStatus.SkipDownload
-                if row.media:
-                    start = partial(
-                        download, client, row, app.media_types, app.file_formats, node
-                    )
-                    try:
-                        result = (
-                            await transfers.submit(node, start)
-                            if transfers is not None
-                            else await start()
-                        )
-                    except Exception as exc:
-                        # The SDK may finish cancelling a paused read after the
-                        # operator stopped it. Leave the checkpoint untouched.
-                        if node.is_stop_transmission or not app.is_running:
-                            return
-                        if not client.missing_read(exc):
-                            raise
-                        defer(rows)
-                        ready = None
-                        break
-                    if result is None or await stopped():
-                        return
-                    state, _ = result
-                elif row.text and app.enable_download_txt:
-                    await prepare_topic(client, app, node, row, reserve=True)
-                    state, _ = await save_text(app, node.chat_id, row)
-                if state not in (
-                    DownloadStatus.SuccessDownload,
-                    DownloadStatus.SkipDownload,
-                ):
-                    raise ValueError("download_incomplete")
-                states[row.id] = state
-                if row.receipt or not row.media:
-                    ready.append(row)
-            if ready is None:
-                continue
+    async for rows in batches(rule.candidates(client, node)):
+        await node.wait_resume()
+        if node.is_stop_transmission or not app.is_running:
+            return
+        ids = {row.id for row in rows}
+        if any(not ids.issuperset(required[mid]) for mid in ids if mid in required):
+            defer(ids)
+            continue
+        try:
+            chosen = await select_batch(client, app, node, rows, verify_missing=True)
+        except _MissingAlbumMember:
+            defer(ids)
+            continue
+        states = {row.id: DownloadStatus.SkipDownload for row in rows}
+        ready = []
+        for row in chosen:
             if await stopped():
                 return
-            if ready:
+            state = DownloadStatus.SkipDownload
+            if row.media:
+                start = partial(
+                    download, client, row, app.media_types, app.file_formats, node
+                )
                 try:
-                    await send_selected(
-                        client, app, node, ready, "upload" if ready[0].media else "copy"
+                    result = (
+                        await transfers.submit(node, start)
+                        if transfers is not None
+                        else await start()
                     )
-                except DeliveryNotStarted:
+                except Exception as exc:
+                    # The SDK may finish cancelling a paused read after the
+                    # operator stopped it. Leave the checkpoint untouched.
+                    if node.is_stop_transmission or not app.is_running:
+                        return
+                    if not client.missing_read(exc):
+                        raise
+                    defer(ids)
+                    ready = None
+                    break
+                if result is None or await stopped():
                     return
-            for row in rows:
-                node.download_status[row.id] = states[row.id]
-                app.set_download_id(node, row.id, states[row.id])
-            # A restart must never mistake an accepted upload for an ordinary
-            # download retry (especially after optional local cleanup).
-            app.update_config()
-    rule.need_check = True
+                state, _ = result
+            elif row.text and app.enable_download_txt:
+                await prepare_topic(client, app, node, row, reserve=True)
+                state, _ = await save_text(app, node.chat_id, row)
+            if state not in (
+                DownloadStatus.SuccessDownload,
+                DownloadStatus.SkipDownload,
+            ):
+                raise ValueError("download_incomplete")
+            states[row.id] = state
+            if row.receipt or not row.media:
+                ready.append(row)
+        if ready is None:
+            continue
+        if await stopped():
+            return
+        if ready:
+            try:
+                await send_selected(
+                    client, app, node, ready, "upload" if ready[0].media else "copy"
+                )
+            except DeliveryNotStarted:
+                return
+        for row in rows:
+            app.set_download_id(node, row.id, states[row.id])
+        # A restart must never mistake an accepted upload for an ordinary
+        # download retry (especially after optional local cleanup).
+        app.update_config()
     node.is_running = True

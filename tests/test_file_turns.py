@@ -178,7 +178,7 @@ class TestQueue(unittest.IsolatedAsyncioTestCase):
         q = schedule(self, consume)
         app = NS(
             web_transfers=q, is_running=True, restart_program=False, enable_web=False,
-            bot_token=None, chat_download_config={1: NS(need_check=True)},
+            bot_token=None,
         )
         await q.put((1, TaskNode(1)))
         await started.wait()
@@ -511,7 +511,6 @@ class TestDeliveryTurns(IpcFixture):
         await q.join()
         first, second = self.app.chat_download_config.values()
         self.assertTrue(self.app.download_failed)
-        self.assertTrue(first.need_check and second.need_check)
         self.assertEqual((first.finish_task, second.finish_task), (0, 1))
         self.assertEqual(e.download.await_args.args[:2], (DISC, 3))
 

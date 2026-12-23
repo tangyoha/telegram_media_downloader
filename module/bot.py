@@ -44,7 +44,7 @@ from module.pyrogram_extension import (
     retry,
     set_meta_data,
 )
-from utils.format import replace_date_time, validate_title
+from utils.format import replace_date_time
 from utils.meta_data import MetaData
 
 # pylint: disable = C0301, R0902
@@ -763,7 +763,7 @@ async def _direct_metadata(download_bot, message, rule, *, from_link):
         if sibling:
             caption = sibling.caption
     metadata = MetaData()
-    set_meta_data(metadata, message, validate_title(caption) if caption else None)
+    set_meta_data(metadata, message, caption)
     if not from_link and getattr(message, "forward_from_chat", None):
         # Telegram assigns a new ID and date to the copy in the Bot's inbox.
         metadata.message_id = getattr(message, "forward_from_message_id", None)

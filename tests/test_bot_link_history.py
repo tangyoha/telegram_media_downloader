@@ -68,6 +68,13 @@ class BotLinkHistoryTests(IpcFixture):
         self.assertEqual(md.queue.get_nowait()[0].id, 9)
         md.queue.task_done()
 
+    async def test_link_filter_reads_literal_url_before_path_cleanup(self):
+        self.rule(download_filter="caption == r'(?s).*https://.*'")
+        self.engine.content = [row(8, text="source: https://t.me/source/8")]
+        await self.link()
+        await self.consume()
+        self.assertEqual(self.engine.download.await_count, 1)
+
     async def test_user_link_receipts_are_pinned_to_the_message_and_job(self):
         for status in ("saved", "existing"):
             await self.link()

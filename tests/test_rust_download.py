@@ -319,10 +319,15 @@ class ReleaseBoundary(unittest.IsolatedAsyncioTestCase):
             for message_id in (8, 9):
                 await work.put((NS(id=message_id), node))
             saved = []
+
+            def settle(task, mid, status):
+                task.record_download(mid, status)
+                saved.append((mid, status))
+
             app = NS(
                 is_running=True,
                 download_failed=False,
-                set_download_id=lambda _, mid, status: saved.append((mid, status)),
+                set_download_id=settle,
             )
             with (
                 patch.object(md, "app", app),
@@ -365,7 +370,7 @@ class ReleaseBoundary(unittest.IsolatedAsyncioTestCase):
             patch.object(md, "queue", queue),
             patch.object(md, "download_task", side_effect=FileExistsError),
             patch(
-                "module.pyrogram_extension.report_bot_status", new_callable=AsyncMock
+                "media_downloader.report_bot_status", new_callable=AsyncMock
             ) as progress,
         ):
             task = asyncio.create_task(md.worker(None))

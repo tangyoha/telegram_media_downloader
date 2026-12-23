@@ -32,7 +32,7 @@ from module.pyrogram_extension import (
     filename_extension,
     get_extension,
     record_download_status,
-    report_bot_download_status,
+    report_bot_status,
     set_meta_data,
     update_cloud_upload_stat,
 )
@@ -369,8 +369,6 @@ async def download_task(
         download_status, file_name = await save_msg_to_file(
             app, node.chat_id, message, web_job=node.web_job
         )
-        if node.web_job and download_status is DownloadStatus.SkipDownload and file_name:
-            node.web_job.verified_skip = True
 
     file_size = os.path.getsize(file_name) if file_name else 0
 
@@ -410,20 +408,7 @@ async def download_task(
         finally:
             node.cloud_drive_upload_stat_dict.pop(message.id, None)
 
-    node.record_download(message.id, download_status)
-    receipt(app, node, message, download_status, file_name)
-    if not node.bot and node.web_origin != "web":
-        app.set_download_id(node, message.id, download_status)
-        if download_status == DownloadStatus.FailedDownload:
-            app.download_failed = True
-
-    if app.is_running:
-        await report_bot_download_status(
-            node.bot,
-            node,
-            download_status,
-            file_size,
-        )
+    receipt(app, node, message, download_status, file_name, file_size)
 
 
 # pylint: disable = R0915,R0914
@@ -488,6 +473,8 @@ async def download_media(
             if rust:
                 if app.enable_download_txt and message.text and not message.media:
                     await prepare_topic(client, app, node, message, reserve=True)
+                else:
+                    message.filter_reason = "type"
                 return DownloadStatus.SkipDownload, None
             message = await fetch_message(client, message)
         for _type in media_types:
@@ -497,6 +484,7 @@ async def download_media(
             if rust:
                 # Filter on the original file before claiming a durable topic name.
                 if not _can_download(_type, file_formats, media_format(_media, _type), _media):
+                    message.filter_reason = "format"
                     return DownloadStatus.SkipDownload, None
                 await prepare_topic(client, app, node, message, reserve=True)
             file_name, temp_file_name, file_format = await _get_media_meta(
@@ -670,16 +658,10 @@ async def consume_download(client, message, node):
             return
         await download_task(node.client or client, message, node)
     except Exception as e:
-        node.record_download(message.id, DownloadStatus.FailedDownload)
         receipt(app, node, message, DownloadStatus.FailedDownload)
-        if not node.bot and node.web_origin != "web":
-            app.download_failed = True
-            app.set_download_id(node, message.id, DownloadStatus.FailedDownload)
         logger.error("Download task failed ({})", user_problem(e))
-        if app.is_running:
-            await report_bot_download_status(
-                node.bot, node, DownloadStatus.FailedDownload, 0
-            )
+    if app.is_running:
+        await report_bot_status(node.bot, node)
     # Cancellation exits before here. During drain, IPC errors can resemble a
     # regular failure, so settlement also checks the application lifecycle.
     if node.web_job and node.web_origin == "web":
@@ -726,34 +708,16 @@ async def download_chat_task(
             save_msg_to_file,
         )
     begin_history(node, source, chat_download_config.download_filter, "channel")
-    messages_iter = chat_download_config.scan_history(client, node)
-
     chat_download_config.node = node
-
-
-    async def candidates():
-        retry_ids = chat_download_config.ids_to_retry
-        retry_ids = sorted(i for i in set(retry_ids) if i < node.start_offset_id)
-        if retry_ids:
-            logger.info(f"{_t('Downloading files failed during last run')}...")
-            pending = await client.get_messages(
-                chat_id=node.source_id or node.chat_id, message_ids=retry_ids
-            )
-            node.pending_retry_ids.update(set(retry_ids) - {row.id for row in pending})
-            for retry in pending:
-                yield retry, True
-        async for current in messages_iter:
-            yield current, False
 
     # Share only the current album, never a prior task's cached caption.
     album_key = album_row = None
     unavailable_album = False
-    async for message, retrying in candidates():
+    async for message in chat_download_config.candidates(client, node):
         await node.wait_resume()
         if node.is_stop_transmission or not app.is_running:
             return
-        if not retrying and app.need_skip_message(chat_download_config, message.id):
-            continue
+        retrying = message.id < node.start_offset_id
         # Apply a source constraint before reading or populating caption caches.
         # Never evaluate a missing album caption as empty or reuse a stale one.
         await prepare_topic(client, app, node, message)
@@ -782,14 +746,12 @@ async def download_chat_task(
                             unavailable_album = True
                 if unavailable_album:
                     failed = DownloadStatus.FailedDownload
-                    node.record_download(message.id, failed)
                     if not node.bot and node.web_origin == "config":
                         node.pending_retry_ids.add(message.id)
                         app.set_download_id(node, message.id, failed)
                     else:
                         # Manual tasks have no automatic retry checkpoint.
                         node.total_task += 1
-                        node.stat(failed)
                         receipt(app, node, message, failed)
                     continue
                 if message.caption:
@@ -797,11 +759,7 @@ async def download_chat_task(
                 provider = album_row or message
             caption = provider.caption
             if caption:
-                caption = validate_title(caption)
-                app.set_caption_name(cache, message.media_group_id, caption)
-                app.set_caption_entities(
-                    cache, message.media_group_id, provider.caption_entities
-                )
+                app.set_caption_name(cache, message.media_group_id, validate_title(caption))
             message.download_caption = caption
             set_meta_data(meta_data, message, caption)
             allowed = app.exec_filter(chat_download_config, meta_data)
@@ -818,8 +776,6 @@ async def download_chat_task(
             if not node.bot and node.web_origin != "web":
                 app.set_download_id(node, message.id, DownloadStatus.SkipDownload)
 
-    chat_download_config.need_check = True
-    chat_download_config.total_task = node.total_task
     node.is_running = True
 
 
@@ -836,7 +792,6 @@ async def download_all_chat(client: pyrogram.Client):
             app.download_failed = True
             logger.warning("History task failed {}", delivery_feedback(e))
         finally:
-            value.need_check = True
             count = len(value.node.pending_retry_ids)
             if count:
                 logger.warning("{} messages deferred for the next configured run", count)
@@ -851,7 +806,6 @@ async def download_all_chat(client: pyrogram.Client):
         for key, value in app.chat_download_config.items():
             if not app.is_running:
                 break
-            value.need_check = False
             value.node = TaskNode(
                 chat_id=key,
                 upload_telegram_chat_id=value.upload_telegram_chat_id,
@@ -862,14 +816,16 @@ async def download_all_chat(client: pyrogram.Client):
             group.create_task(scan(value))
 
 
-async def run_until_all_task_finish():
-    """A stopped or failed message must not stall shutdown or lose an upload."""
+async def run_until_all_task_finish(producer=None):
+    """A headless run ends after the producer and the transfer queue have drained."""
     while app.is_running and not app.restart_program:
-        if (
-            not getattr(app, "enable_web", False)
-            and not app.bot_token
-            and all(chat.need_check for chat in app.chat_download_config.values())
-        ):
+        if producer is not None:
+            if not producer.done():
+                await asyncio.wait([producer], timeout=1)
+                continue
+            producer.result()
+            producer = None
+        if not getattr(app, "enable_web", False) and not app.bot_token:
             try:
                 transfers = getattr(app, "web_transfers", None) or queue
                 await asyncio.wait_for(transfers.join(), timeout=1)
@@ -998,8 +954,9 @@ def main():
             _run_tracked(app.task_registry.start(), control_tasks)
             web.controller.ready(app.task_registry)
         ready = True
-        control_tasks.append(app.loop.create_task(download_all_chat(client)))
-        _run_tracked(run_until_all_task_finish(), control_tasks)
+        producer = app.loop.create_task(download_all_chat(client))
+        control_tasks.append(producer)
+        _run_tracked(run_until_all_task_finish(producer), control_tasks)
     except KeyboardInterrupt:
         logger.info(_t("KeyboardInterrupt"))
     except asyncio.CancelledError:
