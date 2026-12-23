@@ -1,30 +1,36 @@
-# Telegram Media Downloader Wiki
+# Telegram Media Downloader
 
-**3.0.0** · [发行说明 / Release](https://github.com/tangyoha/telegram_media_downloader/releases/tag/v3.0.0) · [中文说明](https://github.com/tangyoha/telegram_media_downloader/blob/v3.0.0/README_CN.md) · [English README](https://github.com/tangyoha/telegram_media_downloader/blob/v3.0.0/README.md)
+**[第一次下载](https://github.com/tangyoha/telegram_media_downloader/wiki/First-Download) · [First download](https://github.com/tangyoha/telegram_media_downloader/wiki/First-Download-EN) · [升级到 3.0](https://github.com/tangyoha/telegram_media_downloader/wiki/Upgrade-3.0) · [Upgrade to 3.0](https://github.com/tangyoha/telegram_media_downloader/wiki/Upgrade-3.0-EN)**
 
-## 安装与配置 · Installation
+第一次使用时，选一行安装，再跟着首次下载教程完成 Telegram 登录。已有配置或任务，先按升级指南备份。
 
-| 场景 | 中文 | English |
+For a new install, pick a platform below and follow the first download guide. For an existing setup, start with the upgrade guide.
+
+## 安装 · Install
+
+[正式版 3.0.0 / Release](https://github.com/tangyoha/telegram_media_downloader/releases/tag/v3.0.0) 需要手动准备配置。下一版预览会在全新目录生成配置和管理密码。
+
+Version 3.0.0 requires manual setup. The next release preview creates a configuration and password on the first run in a fresh directory.
+
+| 平台 · Platform | 中文 | English |
 | --- | --- | --- |
-| Docker Compose | [拉取镜像、登录和升级](https://github.com/tangyoha/telegram_media_downloader/wiki/Docker) | [Docker setup and upgrades](https://github.com/tangyoha/telegram_media_downloader/wiki/Docker-English) |
-| 群晖 NAS | [群晖部署](https://github.com/tangyoha/telegram_media_downloader/wiki/使用群晖的docker安装-telegram_media_downloader) | [Docker host networking](https://github.com/tangyoha/telegram_media_downloader/wiki/Docker-English#1-check-the-host) |
-| Windows x64 | [免安装包](https://github.com/tangyoha/telegram_media_downloader/blob/v3.0.0/README_CN.md#windows) | [Windows bundle](https://github.com/tangyoha/telegram_media_downloader/blob/v3.0.0/README.md#windows) |
-| 源码运行 | [源码运行](https://github.com/tangyoha/telegram_media_downloader/blob/v3.0.0/README_CN.md#源码运行) | [Run from source](https://github.com/tangyoha/telegram_media_downloader/blob/v3.0.0/README.md#from-source) |
-| YAML | [配置问题](https://github.com/tangyoha/telegram_media_downloader/wiki/config.yaml配置问题) | [Configuration reference](https://github.com/tangyoha/telegram_media_downloader/blob/v3.0.0/examples/config.full.example.yaml) |
+| Windows x64 | [下载、校验与启动](https://github.com/tangyoha/telegram_media_downloader/wiki/Windows) | [Download, verify and launch](https://github.com/tangyoha/telegram_media_downloader/wiki/Windows-EN) |
+| macOS · Linux | [源码与 Python 环境](https://github.com/tangyoha/telegram_media_downloader/wiki/Source) | [Python and source setup](https://github.com/tangyoha/telegram_media_downloader/wiki/Source-EN) |
+| Docker | [Compose 安装](https://github.com/tangyoha/telegram_media_downloader/wiki/Docker) · [群晖 NAS](https://github.com/tangyoha/telegram_media_downloader/wiki/使用群晖的docker安装-telegram_media_downloader) | [Docker Compose](https://github.com/tangyoha/telegram_media_downloader/wiki/Docker-English) |
+| 2.x → 3.0 | [四平台升级与回滚](https://github.com/tangyoha/telegram_media_downloader/wiki/Upgrade-3.0) | [Upgrade and rollback](https://github.com/tangyoha/telegram_media_downloader/wiki/Upgrade-3.0-EN) |
 
-新用户可通过 Web 扫码或手机号登录。已有安装请保留配置、进度、授权目录、密钥和会话。Docker 3.0.0 使用 Host 网络。升级前请阅读[备份说明](https://github.com/tangyoha/telegram_media_downloader/wiki/Docker#升级与备份)。
+## 使用 · Use
 
-For a new installation, sign in from the web app by QR code or phone. The 3.0.0 Compose setup uses host networking. [Back up the original files and volumes before upgrading](https://github.com/tangyoha/telegram_media_downloader/wiki/Docker-English#backups-and-upgrades).
-
-## 使用指南 · Guides
-
-| 功能 | 中文 | English |
+| 任务 · Task | 中文 | English |
 | --- | --- | --- |
-| 批量下载 | [频道与消息范围](https://github.com/tangyoha/telegram_media_downloader/blob/v3.0.0/README_CN.md#批量下载) | [Batch downloads](https://github.com/tangyoha/telegram_media_downloader/blob/v3.0.0/README.md#batch-downloads) |
-| 过滤器 | [如何使用过滤器](https://github.com/tangyoha/telegram_media_downloader/wiki/如何使用过滤器) | [How to use filters](https://github.com/tangyoha/telegram_media_downloader/wiki/How-to-use-Filter) |
-| Bot | [如何使用机器人下载](https://github.com/tangyoha/telegram_media_downloader/wiki/如何使用机器人下载) | [How to download using a Bot](https://github.com/tangyoha/telegram_media_downloader/wiki/How-to-Download-Using-Robots) |
-| 网盘上传 | [配置 rclone](https://github.com/tangyoha/telegram_media_downloader/wiki/如何使用Rclone上传网盘) | [Rclone uploads](https://github.com/tangyoha/telegram_media_downloader/wiki/Rclone) |
+| 01 | [解锁、扫码、下载第一个文件](https://github.com/tangyoha/telegram_media_downloader/wiki/First-Download) | [Unlock, sign in and save a file](https://github.com/tangyoha/telegram_media_downloader/wiki/First-Download-EN) |
+| 02 | [批量、筛选和转发](https://github.com/tangyoha/telegram_media_downloader/wiki/Download-Guide) | [Batch downloads, filters and forwarding](https://github.com/tangyoha/telegram_media_downloader/wiki/Download-Guide-EN) |
+| 03 | [设置 Bot、授权与监听](https://github.com/tangyoha/telegram_media_downloader/wiki/Bot-Guide) | [Bot setup, permissions and listeners](https://github.com/tangyoha/telegram_media_downloader/wiki/Bot-Guide-EN) |
+| 04 | [文件命名、保存路径和队列](https://github.com/tangyoha/telegram_media_downloader/wiki/Configuration) | [Files, paths and scheduling](https://github.com/tangyoha/telegram_media_downloader/wiki/Configuration-EN) |
+| 05 | [上传网盘](https://github.com/tangyoha/telegram_media_downloader/wiki/如何使用Rclone上传网盘) | [Cloud uploads](https://github.com/tangyoha/telegram_media_downloader/wiki/Rclone) |
+| 06 | [代理、远程访问和 403](https://github.com/tangyoha/telegram_media_downloader/wiki/Network) | [Proxies, remote access and HTTP 403](https://github.com/tangyoha/telegram_media_downloader/wiki/Network-EN) |
+| 07 | [续传、备份和故障排查](https://github.com/tangyoha/telegram_media_downloader/wiki/Recovery) | [Resume, restore and troubleshoot](https://github.com/tangyoha/telegram_media_downloader/wiki/Recovery-EN) |
 
-[旧版 Windows 教程](https://github.com/tangyoha/telegram_media_downloader/wiki/window-简单安装使用)和[旧版中文教程](https://github.com/tangyoha/telegram_media_downloader/wiki/中文教程)可供历史版本查阅。早期 Bot 和过滤器示例请与 [3.0.0 说明](https://github.com/tangyoha/telegram_media_downloader/blob/v3.0.0/README_CN.md#bot)对照使用。
+[中文 README](https://github.com/tangyoha/telegram_media_downloader/blob/master/README_CN.md) · [English README](https://github.com/tangyoha/telegram_media_downloader/blob/master/README.md) · [反馈问题 / Issues](https://github.com/tangyoha/telegram_media_downloader/issues)
 
-Use the versioned README for current Windows and source installation instructions. Check older Bot and filter examples against the [3.0.0 documentation](https://github.com/tangyoha/telegram_media_downloader/blob/v3.0.0/README.md#bot).
+报告问题时请遮盖 API Hash、密码、验证码、二维码、Bot Token 及私有消息链接。Keep credentials, QR codes and private links out of bug reports.

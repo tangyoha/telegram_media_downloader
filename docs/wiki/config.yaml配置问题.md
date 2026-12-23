@@ -7,7 +7,7 @@
 - [Docker 教程](https://github.com/tangyoha/telegram_media_downloader/wiki/Docker)使用三个文件。服务与挂载写在 `docker-compose.yaml` 里，下载规则和 Web 设置写在 `config.yaml` 里，重试记录保存在 `data.yaml`。后两个文件均须预先创建并允许写入。已有安装请直接备份原文件，不要用模板覆盖。
 - 示例中的 `chat: []` 表示不自动读取频道历史。仅使用浏览器时可以保留空列表，另行启用 Web 并设置独立密码。Web 和 Bot 均关闭时，批量任务完成后程序会退出。
 - 默认的 `save_path: ./downloads` 在容器内对应 `/app/downloads`。修改宿主机保存目录时，调整 Compose 的下载挂载。NAS 或 Windows 上的宿主机路径不能直接用作容器内的保存路径。
-- [代理怎么填](https://github.com/tangyoha/telegram_media_downloader/wiki/Docker#代理填在哪里) · [管理页 403 与端口问题](https://github.com/tangyoha/telegram_media_downloader/wiki/Docker#常见故障) · [网盘上传设置](https://github.com/tangyoha/telegram_media_downloader/wiki/如何使用Rclone上传网盘)
+- [代理怎么填](https://github.com/tangyoha/telegram_media_downloader/wiki/Network#telegram-代理应该填什么) · [管理页 403 与端口问题](https://github.com/tangyoha/telegram_media_downloader/wiki/Network#遇到-403-怎么查) · [网盘上传设置](https://github.com/tangyoha/telegram_media_downloader/wiki/如何使用Rclone上传网盘)
 
 ## 下载gif
 
@@ -21,4 +21,4 @@ media_types: [audio, photo, video, document, voice, video_note]
 
 ## 修改配置后
 
-终端编辑前先停机，避免程序保存进度时与手动编辑冲突。YAML 使用空格缩进，同一级键只写一次，布尔值使用不加引号的 `true` 和 `false`。如果通过 Web 修改设置，按页面的重启提示操作。升级时保留 `chat` 内的读取位置和 `data.yaml` 中的重试列表，参见[升级与备份](https://github.com/tangyoha/telegram_media_downloader/wiki/Docker#升级与备份)。
+终端编辑前先停机，避免程序保存进度时与手动编辑冲突。YAML 使用空格缩进，同一级键只写一次，布尔值使用不加引号的 `true` 和 `false`。如果通过 Web 修改设置，按页面的重启提示操作。升级时保留 `chat` 内的读取位置和 `data.yaml` 中的重试列表，参见[升级与备份](https://github.com/tangyoha/telegram_media_downloader/wiki/Upgrade-3.0#先做一份能还原的备份)。

@@ -51,6 +51,6 @@ ssh -N -L 8050:127.0.0.1:8050 user@nas
 ## 群晖上常见的问题
 
 - **旧教程的 8050 映射到 5000 后出现 403**。在 3.0.0 使用 Host 网络，直接将应用的 `web_port` 设为 8050。用同一个端口访问。Bridge 兼容修复不在 3.0.0 中。
-- **电脑能访问 Telegram，NAS 登录却超时**。Host 模式下的 `127.0.0.1` 是 NAS 本机。若代理在电脑上，要填电脑的局域网地址和实际代理端口，并只允许受信任的设备连接。参见[代理对照](https://github.com/tangyoha/telegram_media_downloader/wiki/Docker#代理填在哪里)。
+- **电脑能访问 Telegram，NAS 登录却超时**。Host 模式下的 `127.0.0.1` 是 NAS 本机。若代理在电脑上，要填电脑的局域网地址和实际代理端口，并只允许受信任的设备连接。参见[代理对照](https://github.com/tangyoha/telegram_media_downloader/wiki/Network#telegram-代理应该填什么)。
 - **下载文件找不到**。默认 `./downloads:/app/downloads` 左边是项目目录中的子目录。改存其他共享文件夹时，仅把左边换成 NAS 的实际目录并确认写权限，保留右边的容器路径。旧文件和隐藏的 `.tdl-*` 断点需停机迁移。
-- **更新后要求重新登录**。先停机核对项目名和卷，原来的 `/state`、`/keys`、`/app/sessions` 要一起保留。升级前备份原项目、两个 YAML、卷和下载目录。避免执行项目清理或删除卷。详见[升级与备份](https://github.com/tangyoha/telegram_media_downloader/wiki/Docker#升级与备份)。
+- **更新后要求重新登录**。先停机核对项目名和卷，原来的 `/state`、`/keys`、`/app/sessions` 要一起保留。升级前备份原项目、两个 YAML、卷和下载目录。避免执行项目清理或删除卷。详见[升级与备份](https://github.com/tangyoha/telegram_media_downloader/wiki/Upgrade-3.0#先做一份能还原的备份)。
