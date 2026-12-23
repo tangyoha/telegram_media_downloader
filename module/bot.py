@@ -23,12 +23,13 @@ import utils
 from module.app import (
     Application,
     ChatDownloadConfig,
+    DownloadStatus,
     QueryHandler,
     QueryHandlerStr,
     TaskNode,
     TaskType,
 )
-from module.download_results import begin_history, rejected, single_caption
+from module.download_results import begin_history, receipt, rejected, single_caption
 from module.forum_topics import prepare_topic
 from module.filter import Filter
 from module.language import Language, _t
@@ -245,11 +246,15 @@ class DownloadBot:
         """Update reply message"""
         while self.is_running:
             for key, value in self.task_node.copy().items():
-                if value.is_running and not value.listener_blocked and not value.listener_needs_check:
-                    await report_bot_status(self.bot, value)
-
-            for key, value in self.task_node.copy().items():
-                if value.is_finish():
+                # Only remove tasks already finished when the update began.
+                # A task completing during an edit still needs its final reply.
+                finished = value.is_finish()
+                if (
+                    value.is_running and not value.is_stop_transmission
+                    and not value.listener_blocked and not value.listener_needs_check
+                ):
+                    await report_bot_status(self.bot, value, immediate_reply=finished)
+                if finished:
                     self.remove_task_node(key)
             await asyncio.sleep(3)
 
@@ -793,16 +798,37 @@ async def direct_download(
     registry = getattr(download_bot.app, "task_registry", None) if linked else None
     if linked:
         node.source_id = source.id
+        node.start_offset_id = node.end_offset_id = download_message.id
         # History attaches after the filter. Resolve the topic before the
         # parser runs so recording a rejection needs no intervening await.
-        await prepare_topic(
-            download_bot.client, download_bot.app, node, download_message,
-            track_history=bool(getattr(registry, "ledger", None)),
-        )
-        await single_caption(
-            download_bot.client, download_bot.app, node, download_message, rule.download_filter
-        )
-        node.start_offset_id = node.end_offset_id = download_message.id
+        try:
+            await prepare_topic(
+                download_bot.client, download_bot.app, node, download_message,
+                track_history=bool(getattr(registry, "ledger", None)),
+            )
+            await single_caption(
+                download_bot.client, download_bot.app, node, download_message, rule.download_filter
+            )
+        except Exception as exc:
+            if not download_bot.is_running or not download_bot.app.is_running:
+                return
+            # This verified message will never reach a worker. Settle it once
+            # without allocating a Bot task number or sending a progress reply.
+            code = user_problem(exc)
+            if registry:
+                registry.attach(node, "bot")
+                begin_history(node, source, rule.download_filter, "one")
+                node.total_task = 1
+                receipt(
+                    download_bot.app, node, download_message, DownloadStatus.FailedDownload
+                )
+                node.scan_failed(code)
+                node.is_running = True
+            await download_bot.bot.send_message(
+                message.from_user.id, f"Download failed ({code})",
+                reply_to_message_id=message.id,
+            )
+            return
 
     if rule.download_filter:
         metadata = _direct_metadata(download_message, from_link=linked)

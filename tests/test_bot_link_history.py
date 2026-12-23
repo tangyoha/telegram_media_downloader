@@ -11,7 +11,7 @@ from module.app import DownloadStatus
 from module.user_message import UserMessage
 from module.web_tasks import TaskRegistry
 from tests.test_topics import forum_row
-from tests.test_user_ipc import DST, OWNER, SRC, IpcFixture, row, settings
+from tests.test_user_ipc import DST, OWNER, SRC, Error, IpcFixture, row, settings
 
 
 class BotLinkHistoryTests(IpcFixture):
@@ -120,6 +120,43 @@ class BotLinkHistoryTests(IpcFixture):
             self.assertIn("fresh_title", item["path"])
             self.engine.album.assert_awaited_once_with(SRC, 9)
 
+    async def test_verified_link_album_error_replies_once_and_records_failure(self):
+        self.app.file_name_prefix = ["message_id", "caption"]
+        self.engine.content = [row(8, group_id="42", text="")]
+        self.engine.album.side_effect = Error("no_album")
+        await self.link(8)
+        self.bot.send_message.assert_awaited_once_with(
+            OWNER, "Download failed (Error)", reply_to_message_id=19
+        )
+        self.assertTrue(md.queue.empty())
+        self.assertFalse(self.handler.task_node)
+        self.assertEqual(self.handler.task_id, 0)
+        (job,) = self.registry.jobs.values()
+        self.assertEqual((job.state, job.snapshot()["msg"]), ("failure", 8))
+        self.assertEqual((job.node.total_task, job.node.failed_download_task), (1, 1))
+        self.assertTrue(job.node.is_finish())
+        self.assertEqual(self.store.get(job.id)["results"]["failed"], 1)
+        self.assertEqual(self.store.lookup(job.id, 8)["status"], "failed")
+        self.engine.download.assert_not_awaited()
+
+        self.bot.send_message.reset_mock()
+        with patch.object(self.app, "task_registry", None):
+            await self.link(8)
+        self.bot.send_message.assert_awaited_once_with(
+            OWNER, "Download failed (Error)", reply_to_message_id=19
+        )
+        self.assertEqual(self.store.list_tasks()["total"], 1)
+
+    async def test_cancelled_link_album_read_is_not_a_failed_download(self):
+        self.app.file_name_prefix = ["message_id", "caption"]
+        self.engine.content = [row(8, group_id="42", text="")]
+        self.engine.album.side_effect = asyncio.CancelledError()
+        with self.assertRaises(asyncio.CancelledError):
+            await self.link(8)
+        self.bot.send_message.assert_not_awaited()
+        self.assertFalse(self.registry.jobs)
+        self.assertTrue(md.queue.empty())
+
     def inbox_attachment(self):
         self.app.temp_save_path = str(self.root / "temp")
         self.app.file_name_prefix = ["message_id", "caption", "file_name"]
@@ -193,6 +230,37 @@ class BotLinkHistoryTests(IpcFixture):
         self.assertEqual(node.web_job.state, "stopped")
         self.assertEqual(self.bot.download_media.await_count, 2)
         self.app.upload_file.assert_not_awaited()
+
+    async def poll_replies_once(self):
+        with (
+            patch("module.bot.asyncio.sleep", side_effect=asyncio.CancelledError),
+            self.assertRaises(asyncio.CancelledError),
+        ):
+            await self.handler.update_reply_message()
+
+    async def test_fast_cloud_failure_gets_final_reply_before_task_removal(self):
+        msg = self.inbox_attachment()
+        self.app.cloud_drive_config.enable_upload_file = True
+        self.app.upload_file = AsyncMock(return_value=False)
+        with patch("module.bot.time.time", return_value=1700000000.0):
+            await bot.download_forward_media(self.bot, msg)
+            node = await self.consume()
+            self.assertEqual(node.web_job.state, "failure")
+            await self.poll_replies_once()
+        self.bot.edit_message_text.assert_awaited_once()
+        caller, mid, status = self.bot.edit_message_text.await_args.args
+        self.assertEqual((caller, mid), (OWNER, node.reply_message_id))
+        self.assertIn(f"❌ {bot._t('Failed')}: 1", status)
+        self.assertFalse(self.handler.task_node)
+
+    async def test_final_reply_already_sent_by_worker_is_not_repeated(self):
+        await self.link()
+        self.handler.task_node[1].last_reply_time = 0
+        await self.consume()
+        self.bot.edit_message_text.assert_awaited_once()
+        await self.poll_replies_once()
+        self.bot.edit_message_text.assert_awaited_once()
+        self.assertFalse(self.handler.task_node)
 
     async def test_user_link_receipts_are_pinned_to_the_message_and_job(self):
         for status in ("saved", "existing"):
