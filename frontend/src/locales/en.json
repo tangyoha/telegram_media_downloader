@@ -161,6 +161,8 @@
   "time.minutes": "{n} min ago",
   "time.hours": "{n} h ago",
   "tasks.verify": "Verify on resume",
+  "tasks.restoredProgress": "Saved progress · Verify on resume",
+  "tasks.awaitingVerification": "Saved progress · Awaiting verification",
   "tasks.files": "Files · {done} / {total}",
   "tasks.waitInfo": "Waiting for file info",
   "tasks.message": "Message #{id}",

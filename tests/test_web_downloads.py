@@ -15,7 +15,13 @@ from module.user_client import RustUserClient
 from module.user_message import UserMessage
 from tests.test_user_ipc import row
 from module.app import DownloadStatus, TaskNode
-from module.download_stat import DownloadState, get_download_state, set_download_state
+from module.download_stat import (
+    DownloadState,
+    begin_download,
+    get_download_state,
+    record_download_progress,
+    set_download_state,
+)
 from module.web_downloads import WebDownloads, digest
 from module.web_login import WebError
 from module.web_tasks import TaskRegistry
@@ -235,6 +241,112 @@ class TestDownloadRecovery(unittest.IsolatedAsyncioTestCase):
         await job.runner
         self.queue.assert_awaited_once()
         self.assertEqual(job.state, "active")
+
+    async def test_paused_bytes_survive_restart_until_live_progress_takes_over(self):
+        self.message.media_info.file_size = 1024**3
+        job = self.submit(request())
+        await job.runner
+        self.control(job, "pause")
+
+        for _ in range(2):
+            (job,) = await self.restart()
+            (view,) = (await self.r.dispatch("tasks", {}))["jobs"]
+            self.assertEqual(view["state"], "paused")
+            self.assertEqual((view["done"], view["total"]), (376, 1024))
+            self.assertTrue(view["restoredProgress"])
+            self.assertEqual((view["rate"], view["verified"], view["completed"]), (0, 0, 0))
+            self.client.configured_chat.assert_not_awaited()
+            self.queue.assert_not_awaited()
+
+        # The worker may accept fewer bytes when it validates the partial file.
+        attempts = []
+
+        async def rechecked(message, node):
+            node.total_task = 1
+            attempts.append(begin_download(node, message.id, "item", 1024**3, "document:35"))
+            return True
+
+        self.queue.side_effect = rechecked
+        self.control(job, "resume")
+        # Resolving the message and validating the parts can take several seconds.
+        (checking,) = (await self.r.dispatch("tasks", {}))["jobs"]
+        self.assertEqual((checking["done"], checking["total"]), (376, 1024))
+        self.assertTrue(checking["restoredProgress"])
+        await job.runner
+        (pending,) = (await self.r.dispatch("tasks", {}))["jobs"]
+        self.assertEqual((pending["done"], pending["total"]), (376, 1024))
+        self.assertTrue(pending["restoredProgress"])
+        record_download_progress(
+            128 * 1024**2, 1024**3, self.message.id, "item", 0, job.node, attempts[0]
+        )
+        (view,) = (await self.r.dispatch("tasks", {}))["jobs"]
+        attempts[0].finish("cancelled")
+        self.assertEqual((view["done"], view["total"]), (128, 1024))
+        self.assertFalse(view.get("restoredProgress"))
+
+    async def test_pause_again_before_the_first_event_keeps_the_last_snapshot(self):
+        self.message.media_info.file_size = 1024**3
+        job = self.submit(request())
+        await job.runner
+        self.r.control({"action": "pause_downloads"})
+        (job,) = await self.restart()
+        self.assertEqual(job.snapshot()["done"], 376)
+        self.control(job, "resume")
+        self.control(job, "pause")
+        self.r.control({"action": "pause_downloads"})
+        self.r.control({"action": "resume_downloads"})
+        (job,) = await self.restart()
+        self.assertEqual(job.snapshot()["done"], 376)
+        self.assertTrue(job.snapshot()["restoredProgress"])
+        self.client.configured_chat.assert_not_awaited()
+
+    async def test_old_or_invalid_snapshot_keeps_task_paused_without_claiming_bytes(self):
+        job = self.submit(request())
+        await job.runner
+        self.control(job, "pause")
+        self.db.execute("UPDATE web_download_progress SET done=total+1")
+        (job,) = await self.restart()
+        self.assertEqual(job.state, "paused")
+        self.assertFalse(job.snapshot()["restoredProgress"])
+        self.assertEqual(job.snapshot()["done"], 0)
+        # Simulate an existing 3.0.1 journal with no display table.
+        self.db.execute("DROP TABLE web_download_progress")
+        (job,) = await self.restart()
+        self.assertEqual(job.state, "paused")
+        self.assertFalse(job.snapshot()["restoredProgress"])
+        self.assertEqual(job.snapshot()["total"], 0)
+        self.client.configured_chat.assert_not_awaited()
+
+    async def test_snapshot_cleanup_and_rollback_follow_the_original_control(self):
+        self.message.media_info.file_size = 1024**3
+        job = self.submit(request())
+        await job.runner
+        self.db.execute(
+            """CREATE TRIGGER fail_snapshot BEFORE INSERT ON web_download_progress
+               BEGIN SELECT RAISE(ABORT, 'no space'); END"""
+        )
+        with self.assertRaisesRegex(WebError, "recovery_storage"):
+            self.control(job, "pause")
+        self.assertEqual(job.state, "active")
+        self.db.execute("DROP TRIGGER fail_snapshot")
+        (job,) = await self.restart()
+        await job.runner
+        self.assertEqual(job.state, "active")
+        self.control(job, "pause")
+        self.app.date_format = "%Y"
+        (blocked,) = await self.restart()
+        self.assertEqual(blocked.state, "failure")
+        self.assertFalse(blocked.snapshot()["restoredProgress"])
+        replacement = self.r.jobs[self.control(blocked, "retry")["id"]]
+        self.control(replacement, "pause")
+        (job,) = await self.restart()
+        self.assertEqual(job.state, "paused")
+        self.assertFalse(job.snapshot()["restoredProgress"])
+        self.control(job, "resume")
+        await job.runner
+        self.control(job, "pause")
+        self.control(job, "stop")
+        self.assertEqual(self.db.execute("SELECT count(*) FROM web_download_progress").fetchone()[0], 0)
 
     async def test_global_and_individual_pause_do_not_leak_to_other_origins(self):
         job = self.submit(request())

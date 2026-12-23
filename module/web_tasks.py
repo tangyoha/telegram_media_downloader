@@ -201,6 +201,16 @@ class Job:
             actions.append("stop")
         return actions
 
+    def pause_snapshot(self):
+        if not self.pending or self.pending.blocked:
+            return
+        attempt = self.progress.get(self.pending.spec["msg"])
+        if attempt and attempt.status == "downloading":
+            yield self.pending.token, attempt.down_byte, attempt.total_size
+        elif self.pending.last_progress:
+            # Resume followed by pause before the worker reported any bytes.
+            yield self.pending.token, *self.pending.last_progress
+
     def snapshot(self):
         self._settle()
         n = self.node
@@ -222,6 +232,14 @@ class Job:
             if state == "active":
                 rate += row["download_speed"]
             current = row["file_name"]
+        # A restored producer waits for resume before reading any Telegram metadata.
+        # Never seed the live attempt or verified counters with historical bytes.
+        restored = False
+        if state not in TERMINAL and self.pending and self.pending.last_progress:
+            attempt = self.progress.get(self.pending.spec["msg"])
+            if (not attempt and not total) or (attempt and attempt.status == "pending"):
+                done, total = self.pending.last_progress
+                restored = True
         total, done, rate = total / MIB, done / MIB, rate / MIB
         if self.kind != "download":
             done = n.success_forward_task
@@ -258,6 +276,7 @@ class Job:
             completed=n.success_download_task,
             skipped=n.skip_download_task + n.skip_forward_task,
             verified=verified / MIB,
+            restoredProgress=restored,
             failed=n.failed_download_task + n.failed_forward_task,
             cursor=n.listener_cursor,
             last=None
@@ -598,7 +617,10 @@ class TaskRegistry:
     def control(self, data):
         action = data.get("action")
         if action in ("pause_downloads", "resume_downloads"):
-            self.downloads.pause_all(action == "pause_downloads")
+            self.downloads.set_pause(
+                action == "pause_downloads",
+                (row for job in self.jobs.values() for row in job.pause_snapshot()),
+            )
             set_download_state(
                 DownloadState.StopDownload
                 if action == "pause_downloads"
@@ -655,7 +677,9 @@ class TaskRegistry:
             if action == "pause" and queue and not queue.can_pause(node):
                 raise WebError("queue_full", 409)
             if job.pending:
-                self.downloads.update(job.pending.token, paused=int(action == "pause"))
+                self.downloads.set_pause(
+                    action == "pause", job.pause_snapshot(), token=job.pending.token
+                )
             node.pause(action == "pause")
         job.version += 1
         return {"ok": True}
