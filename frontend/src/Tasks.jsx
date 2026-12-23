@@ -63,6 +63,22 @@ function Info({ job: j, restored }) {
         </span>
       </>
     );
+  if (j.state === 'done' && j.pendingRetry > 0)
+    return (
+      <>
+        <span className="progress-cell">
+          <span className="inline-value">
+            <CircleAlert size={14} />
+            {status(j)}
+          </span>
+          {f && j.results && <span>{t('records.processed', { n: processed(j) })}</span>}
+          {!f && <span>{t('tasks.forwarded', { n: j.done })}</span>}
+        </span>
+        <span className="pace">
+          <b>{f ? t('records.saved') + ' · ' + (j.results?.saved ?? j.completed) : deliveryLabel(j)}</b>
+        </span>
+      </>
+    );
   if (!f)
     return (
       <>

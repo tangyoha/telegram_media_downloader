@@ -656,6 +656,8 @@
   "records.title": "Сведения о загрузке",
   "records.results": "Результаты загрузки",
   "records.processed": "Обработано {n}",
+  "records.pendingRetry": "К повтору {n}",
+  "records.pendingRetryNote": "Отложенные сообщения ({n}) будут прочитаны повторно при следующем запуске этой конфигурации.",
   "records.saved": "Загружено",
   "records.filtered": "Отфильтровано",
   "records.existing": "Уже сохранено",

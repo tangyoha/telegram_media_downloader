@@ -146,9 +146,13 @@ Open **Filtered out** in task details to search by reason, filename or message I
 
 With web management enabled, `sessions/user-v2.db` stores download history per account. Results include the message ID, date, topic, filename, relative path, size, outcome and filter conditions. With `hide_file_name` enabled, new entries omit filenames and paths. The UI hides both fields in prior results and disables archive browsing. Original text is fetched from Telegram on demand and may become unavailable. History expires 30 days after the last update. Clearing an inactive task in download history leaves files and progress intact.
 
+Configured tasks show a separate pending retry count when an earlier message cannot be read or an album or file is confirmed missing before delivery. The scan continues without counting these messages as processed. Download history preserves the count for each run. The next run of that configuration reads the messages and applies the filters again. For pending album uploads, `retry_albums` in `data.yaml` tracks the known members so the app can wait for the whole group. Manual Web and Bot tasks leave the configuration’s retries unchanged.
+
+An rclone dry run does not count as a successful upload. With deletion enabled, the app keeps the original and reports an upload failure if the destination points to the source or it cannot verify a separate copy.
+
 ### Forum topic selection and archiving
 
-Choose an entire channel in the new download dialog and enter a forum group. Search topics by name or ID and select across pages. All topics are included by default. Combine a selection with other download filters. If Telegram cannot list topics, enter IDs manually. Single messages use their source topic.
+Choose an entire channel in the new download dialog and enter a forum group. Search topics by name or ID and select across pages. Enter `2026` to match titles containing those digits as well as topic ID 2026. Enter `#2026` to look up the ID alone. All topics are included by default. Combine a selection with other download filters. If Telegram cannot list topics, enter IDs manually. Single messages use their source topic.
 
 Enable topic folders for one task, or change the default layout in settings. Topic folders are off by default. This example produces paths such as `Photography/Landscapes (42)/2026_12/`. Ordinary channels skip the topic level.
 
@@ -158,7 +162,8 @@ topic_folder_format: title_id
 ```
 
 - Use `title_id` for title and ID, `title` for title alone with an ID on collision, or `id` for `Topic_42`. Missing titles fall back to the ID.
-- The journal remembers the first assigned folder per account, group, topic and naming mode. Renamed topics reuse their folder. Changing mode or layout leaves existing files in place.
+- Filtered messages do not reserve folders. The journal remembers the first assigned folder per account, group, topic and naming mode. Renamed topics reuse their folder. Changing mode or layout leaves existing files in place.
+- Folder names are checked across modes within each account and group. If another topic already owns `Topic_42` in an older journal, ID mode assigns topic 42 a separate folder such as `Topic_42 (42)`. If older records already assign a folder to multiple topics, downloads to that folder fail. Retry with another naming mode.
 - Select a topic in task details to inspect its results. The archive browser lists saved and verified existing files from that task's receipts. It never scans the disk. Paths for filtered or failed items are projections. Clearing history preserves files and folder assignments.
 
 ## Guides

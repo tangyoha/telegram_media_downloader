@@ -25,7 +25,10 @@ export function jobText(t, locale) {
   const stateLabels = labels('state', ['all', 'active', 'waiting', 'paused', 'failure', 'done', 'stopped']);
   const sourceLabels = { all: t('source.all'), bot: 'Bot', config: t('source.config'), web: 'Web' };
   const actions = labels('common', ['pause', 'resume', 'retry', 'stop', 'remove']);
-  const status = (j) => (j.state === 'active' ? t('state.' + j.kind) : stateLabels[j.state]);
+  function status(j) {
+    if (j.state === 'done' && j.pendingRetry > 0) return t('records.pendingRetry', { n: j.pendingRetry });
+    return j.state === 'active' ? t('state.' + j.kind) : stateLabels[j.state];
+  }
   const decimal = (digits) =>
     new Intl.NumberFormat(locale, {
       minimumFractionDigits: digits,

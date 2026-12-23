@@ -53,6 +53,16 @@
   font-size: 15px;
   font-weight: 620;
 }
+.rec-deferred {
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.rec-index .rec-deferred {
+  grid-column: 1 / -1;
+  margin: 0 8px 6px;
+}
 .rec-caption span,
 .rec-rule,
 .rec-retention,

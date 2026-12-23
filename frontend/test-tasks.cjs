@@ -263,7 +263,14 @@ module.exports = async function taskEdges({ page, visible, snap, languages }) {
   await btn('任务详情 · 频道任务').click();
   assert.doesNotMatch(await ui('.details').innerText(), /NaN|Infinity|#0|名额已满|校验通过/);
   assert.equal(await ui('.details .primary, .details .destructive').count(), 0);
+  const beforeDeferred = { ...file };
+  Object.assign(file, { state: 'done', error: null, pendingRetry: 2, completed: 0, from: 'config' });
+  await sync();
+  await ui('.transfer .progress-cell').filter({ hasText: '待重试 2 条' }).waitFor();
+  await ui('.details .rec-deferred').filter({ hasText: '下次运行此配置时会重新读取' }).waitFor();
   await btn('关闭详情').click();
+  Object.assign(file, beforeDeferred, { pendingRetry: 0 });
+  await sync();
   await ui('.create-button').click();
   await page.getByLabel('消息链接或频道', { exact: true }).fill('https://t.me/minios_news/354');
   failOnce = true;

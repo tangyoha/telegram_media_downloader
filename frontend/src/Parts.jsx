@@ -72,6 +72,7 @@ export function Status({ job: j }) {
     jobs: { status },
   } = useI18n();
 
+  const state = j.state === 'done' && j.pendingRetry > 0 ? 'waiting' : j.state;
   const Icon = {
     active: { listen: Radio, forward: Forward, download: ArrowDown }[j.kind],
     waiting: Clock3,
@@ -79,9 +80,9 @@ export function Status({ job: j }) {
     done: Check,
     failure: CircleAlert,
     stopped: CircleStop,
-  }[j.state];
+  }[state];
   return (
-    <span className={'status ' + j.state + ' ' + j.kind}>
+    <span className={'status ' + state + ' ' + j.kind}>
       <Icon aria-hidden="true" size={14} />
       {status(j)}
     </span>

@@ -569,6 +569,15 @@ async function test() {
     await page.locator('.tp-row').filter({ hasText: '航拍与延时' }).waitFor();
     assert.ok(await page.locator('.tp-row').filter({ hasText: '风光摄影' }).locator('input').isChecked());
     await snap('17-topic-picker');
+    // A leading # switches from name-or-ID search to a strict ID lookup.
+    const topicSearch = page.locator('.tp-search input');
+    for (const query of ['42', '#42']) {
+      const response = page.waitForResponse((res) => res.url().endsWith('/api/tasks/topics'));
+      await topicSearch.fill(query);
+      assert.equal((await response).request().postDataJSON().query, query);
+      await page.locator('.tp-row').filter({ hasText: '风光摄影' }).waitFor();
+      assert.ok(await page.locator('.tp-row input').isChecked());
+    }
     const applyDialog = () => page.locator('dialog').last().locator('.modal-foot .primary').click();
     await applyDialog();
     await page.locator('.tp-item').last().click();

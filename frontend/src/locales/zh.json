@@ -656,6 +656,8 @@
   "records.title": "下载任务详情",
   "records.results": "下载结果",
   "records.processed": "已处理 {n} 条",
+  "records.pendingRetry": "待重试 {n} 条",
+  "records.pendingRetryNote": "本次有 {n} 条消息待重试，下次运行此配置时会重新读取。",
   "records.saved": "下载成功",
   "records.filtered": "已过滤",
   "records.existing": "已存在",

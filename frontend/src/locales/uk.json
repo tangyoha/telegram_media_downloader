@@ -656,6 +656,8 @@
   "records.title": "Відомості про завантаження",
   "records.results": "Результати завантаження",
   "records.processed": "Оброблено {n}",
+  "records.pendingRetry": "До повтору {n}",
+  "records.pendingRetryNote": "Відкладені повідомлення ({n}) буде прочитано повторно під час наступного запуску цієї конфігурації.",
   "records.saved": "Завантажено",
   "records.filtered": "Відфільтровано",
   "records.existing": "Уже збережено",

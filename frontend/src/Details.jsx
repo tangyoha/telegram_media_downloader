@@ -131,6 +131,9 @@ export default function Details({
             )}
           </div>
         </div>
+        {!history && j.pendingRetry > 0 && (
+          <p className="rec-deferred">{t('records.pendingRetryNote', { n: j.pendingRetry })}</p>
+        )}
         {(j.error || (feedback && !confirm && !mobile)) && (
           <div className="detail-error">
             <ErrorLine>{(!confirm && !mobile && feedback) || describe(j.error)}</ErrorLine>

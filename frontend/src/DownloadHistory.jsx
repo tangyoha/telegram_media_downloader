@@ -68,6 +68,9 @@ export function DownloadResults({ job, useFilter, past }) {
           <h3>{t('records.results')}</h3>
           <span>{t('records.processed', { n: processed(job).toLocaleString(locale) })}</span>
         </div>
+        {job.pendingRetry > 0 && (
+          <p className="rec-deferred">{t('records.pendingRetryNote', { n: job.pendingRetry })}</p>
+        )}
         {statuses.map((k) => {
           const Icon = resultIcons[k];
           return (
@@ -225,6 +228,7 @@ function HistoryList({ close, jobs }) {
                 </strong>
                 <small>
                   {formatTime(r.created, locale)} · {sourceLabels[r.source]}
+                  {r.pendingRetry > 0 && ' · ' + t('records.pendingRetry', { n: r.pendingRetry })}
                 </small>
               </span>
               <span>{t('records.processed', { n: processed(r).toLocaleString(locale) })}</span>

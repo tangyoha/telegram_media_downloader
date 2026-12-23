@@ -656,6 +656,8 @@
   "records.title": "Download details",
   "records.results": "Download results",
   "records.processed": "{n} processed",
+  "records.pendingRetry": "{n} pending retry",
+  "records.pendingRetryNote": "Messages deferred in this run ({n}) will be read again the next time this configuration runs.",
   "records.saved": "Downloaded",
   "records.filtered": "Filtered out",
   "records.existing": "Already saved",

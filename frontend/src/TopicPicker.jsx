@@ -87,7 +87,8 @@ export function TopicPicker({ value, topics, apply, close, canClear = false, val
   const [offset, more] = useState(0);
   const [result, write] = useState(null);
   const [attempt, retry] = useState(0);
-  const term = search.trim().replace(/^#/, '');
+  const term = search.trim();
+  const manualId = term.replace(/^#/, '');
   const { peer, remember, forum, failed } = topics;
   const remote = !!(peer && forum && !failed && (term || offset || attempt));
   const current = remote ? (result?.term === term ? result : null) : topics;
@@ -127,7 +128,7 @@ export function TopicPicker({ value, topics, apply, close, canClear = false, val
   }, [peer, term, remote, offset, attempt, remember]);
   function searchFor(next) {
     type(next);
-    if (next.trim().replace(/^#/, '') === term) return;
+    if (next.trim() === term) return;
     more(0);
     write(null);
   }
@@ -190,15 +191,15 @@ export function TopicPicker({ value, topics, apply, close, canClear = false, val
         {search && <IconButton label={t('picker.reset')} icon={X} onClick={() => searchFor('')} />}
       </div>
       {manual && <p className="note tp-limited">{t('picker.limited')}</p>}
-      {manual && isTopicId(term) && !draft.includes(term) && (
+      {manual && isTopicId(manualId) && !draft.includes(manualId) && (
         <button
           className="link-btn"
           onClick={() => {
-            toggle(term);
+            toggle(manualId);
             searchFor('');
           }}
         >
-          {t('common.add')} #{term}
+          {t('common.add')} #{manualId}
         </button>
       )}
       <div className="tp-bulk">
