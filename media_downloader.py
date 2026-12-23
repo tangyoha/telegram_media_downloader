@@ -376,34 +376,27 @@ async def download_task(
         # User delivery is batched by run_upload_history, never by a worker.
         raise RuntimeError("unexpected_user_delivery_route")
 
-    # rclone upload
-    ipc_cloud = (
-        isinstance(client, RustUserClient)
-        and app.cloud_drive_config.enable_upload_file
-        and not node.upload_telegram_chat_id
-    )
-    if ipc_cloud and not file_name and message.receipt:
-        file_name = str(message.receipt.path)
-    if ipc_cloud and file_name and (not app.is_running or node.is_stop_transmission):
-        download_status = DownloadStatus.FailedDownload
+    # Only a verified local result is eligible for a cloud retry. Rust
+    # supplies its own receipt. Bot attachments and text return the path.
+    cloud = app.cloud_drive_config.enable_upload_file
     if (
-        app.is_running
-        and not node.is_stop_transmission
-        and not node.upload_telegram_chat_id
-        and (
-            download_status is DownloadStatus.SuccessDownload
-            or (ipc_cloud and file_name)
-        )
+        cloud and not file_name and download_status is DownloadStatus.SkipDownload
+        and isinstance(client, RustUserClient) and message.receipt
+        and message.receipt.skipped
+    ):
+        file_name = str(message.receipt.path)
+    if cloud and file_name and download_status in (
+        DownloadStatus.SuccessDownload, DownloadStatus.SkipDownload
     ):
         ui_file_name = file_name
         if app.hide_file_name:
             ui_file_name = f"****{os.path.splitext(file_name)[-1]}"
         try:
-            if await app.upload_file(
+            if app.is_running and not node.is_stop_transmission and await app.upload_file(
                 file_name, update_cloud_upload_stat, (node, message.id, ui_file_name)
             ):
                 node.upload_success_count += 1
-            elif ipc_cloud:
+            else:
                 download_status = DownloadStatus.FailedDownload
         finally:
             node.cloud_drive_upload_stat_dict.pop(message.id, None)
@@ -578,6 +571,8 @@ async def download_media(
                     if await asyncio.to_thread(_same_attachment, Path(file_name), partial, media_size):
                         # The full attachment was transferred to staging, not reused.
                         attempt.finish("verified_skip", 0)
+                        if app.cloud_drive_config.enable_upload_file:
+                            return DownloadStatus.SkipDownload, file_name
                         return DownloadStatus.SkipDownload, None
                     logger.error("Existing file content mismatch for message {}", message.id)
                     return DownloadStatus.FailedDownload, None

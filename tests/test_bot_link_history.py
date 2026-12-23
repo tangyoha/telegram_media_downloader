@@ -1,12 +1,16 @@
 """Single Bot links are user-session results. Bot inbox copies never are."""
 
+import asyncio
+from pathlib import Path
 from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock, patch
 
 import media_downloader as md
 from module import bot
+from module.app import DownloadStatus
 from module.user_message import UserMessage
 from module.web_tasks import TaskRegistry
+from tests.test_topics import forum_row
 from tests.test_user_ipc import DST, OWNER, SRC, IpcFixture, row, settings
 
 
@@ -74,6 +78,121 @@ class BotLinkHistoryTests(IpcFixture):
         await self.link()
         await self.consume()
         self.assertEqual(self.engine.download.await_count, 1)
+
+    async def test_filtered_forum_link_keeps_topic_without_topic_folders(self):
+        self.rule(download_filter="file_size > 1MB")
+        self.engine.forums.add(SRC)
+        self.engine.content = [forum_row(81, 42), forum_row(82, 42)]
+        self.engine.forum_topics = AsyncMock(
+            return_value=dict(topics=[dict(id=42, title="Science")], next=None)
+        )
+        self.assertNotIn("topic", self.app.file_path_prefix)
+        with patch.object(self.app, "task_registry", None):
+            await self.link(81)
+        self.engine.forum_topics.assert_not_awaited()
+        for mid in (81, 82):
+            await self.link(mid)
+            job = next(reversed(self.registry.jobs.values()))
+            item = self.store.lookup(job.id, mid)
+            self.assertEqual((item["status"], item["reason"]), ("filtered", "size"))
+            self.assertEqual((item["topicId"], item["topicName"]), (42, "Science"))
+            self.assertNotIn("Science", item["path"])
+        self.engine.forum_topics.assert_awaited_once()
+        self.assertTrue(md.queue.empty())
+        self.assertFalse(self.handler.task_node)
+
+    async def test_single_link_names_only_from_current_album(self):
+        self.engine.content = [
+            row(8, group_id="a", text="fresh/title"),
+            row(9, group_id="a", text=""),
+        ]
+        self.app.set_caption_name(SRC, "a", "stale")
+        await self.link(9)
+        await self.consume()
+        self.engine.album.assert_not_awaited()
+        for expression in ("", "caption == 'fresh/title'"):
+            self.rule(download_filter=expression)
+            self.app.file_name_prefix = ["message_id", "caption"]
+            self.engine.album.reset_mock()
+            await self.link(9)
+            node = await self.consume()
+            item = self.store.lookup(node.web_job.id, 9)
+            self.assertIn("fresh_title", item["path"])
+            self.engine.album.assert_awaited_once_with(SRC, 9)
+
+    def inbox_attachment(self):
+        self.app.temp_save_path = str(self.root / "temp")
+        self.app.file_name_prefix = ["message_id", "caption", "file_name"]
+        msg = self.command("")
+        msg.chat = NS(id=OWNER, title=None)
+        msg.media = NS(value="document")
+        msg.media_group_id = "inbox"
+        msg.document = NS(file_name="private.txt", file_size=4)
+        msg.empty, msg.date = False, None
+        self.bot.get_messages = AsyncMock(return_value=msg)
+
+        async def receive(message, *, file_name, **kwargs):
+            Path(file_name).write_bytes(b"test")
+            return file_name
+
+        self.bot.download_media = AsyncMock(side_effect=receive)
+        return msg
+
+    async def test_inbox_cloud_failure_and_retry_require_verified_attachment(self):
+        msg = self.inbox_attachment()
+        self.app.cloud_drive_config.enable_upload_file = True
+        self.app.upload_file = AsyncMock(side_effect=[False, False, True])
+        self.engine.forum_topics = AsyncMock()
+        await bot.download_forward_media(self.bot, msg)
+        failed = await self.consume()
+        target = Path(self.app.upload_file.await_args.args[0])
+        self.assertEqual(target.read_bytes(), b"test")
+        self.assertEqual(failed.web_job.state, "failure")
+        self.assertIs(failed.download_status[msg.id], DownloadStatus.FailedDownload)
+        self.assertEqual((failed.failed_download_task, failed.upload_success_count), (1, 0))
+
+        msg.forward_from_chat = NS(id=SRC, username="source")
+        await bot.download_forward_media(self.bot, msg)
+        self.assertEqual((await self.consume()).web_job.state, "failure")
+        await bot.download_forward_media(self.bot, msg)
+        retried = await self.consume()
+        self.assertEqual(retried.web_job.state, "done")
+        self.assertEqual((retried.skip_download_task, retried.upload_success_count), (1, 1))
+        self.assertEqual(self.app.upload_file.await_count, 3)
+        self.assertEqual(Path(self.app.upload_file.await_args.args[0]), target)
+
+        target.write_bytes(b"diff")
+        await bot.download_forward_media(self.bot, msg)
+        conflict = await self.consume()
+        self.assertEqual(conflict.web_job.state, "failure")
+        self.assertEqual(target.read_bytes(), b"diff")
+        self.assertEqual(self.app.upload_file.await_count, 3)
+        self.engine.album.assert_not_awaited()
+        self.engine.messages.assert_not_awaited()
+        self.engine.forum_topics.assert_not_awaited()
+        self.assertEqual(self.store.list_tasks()["total"], 0)
+
+    async def test_inbox_local_only_and_stopped_jobs_do_not_upload(self):
+        msg = self.inbox_attachment()
+        self.app.upload_file = AsyncMock(return_value=False)
+        for status in (DownloadStatus.SuccessDownload, DownloadStatus.SkipDownload):
+            await bot.download_forward_media(self.bot, msg)
+            node = await self.consume()
+            self.assertEqual(node.web_job.state, "done")
+            self.assertIs(node.download_status[msg.id], status)
+
+        self.app.cloud_drive_config.enable_upload_file = True
+        await bot.download_forward_media(self.bot, msg)
+        node = self.handler.task_node[self.handler.task_id]
+        node.pause(True)
+        work = asyncio.create_task(self.consume())
+        await asyncio.sleep(0)
+        self.assertFalse(work.done())
+        node.stop_transmission()
+        await asyncio.wait_for(work, 2)
+        self.assertEqual(node.web_job.state, "stopped")
+        self.assertEqual(self.bot.download_media.await_count, 2)
+        self.app.upload_file.assert_not_awaited()
 
     async def test_user_link_receipts_are_pinned_to_the_message_and_job(self):
         for status in ("saved", "existing"):

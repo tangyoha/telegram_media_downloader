@@ -28,13 +28,13 @@ from module.app import (
     TaskNode,
     TaskType,
 )
-from module.download_results import begin_history, rejected
+from module.download_results import begin_history, rejected, single_caption
 from module.forum_topics import prepare_topic
 from module.filter import Filter
 from module.language import Language, _t
 from module.state_files import atomic_yaml
 from module.user_client import RustUserClient, delivery_feedback, operator_can_access, user_problem
-from module.user_delivery import album_context, batches, forward_batch
+from module.user_delivery import batches, forward_batch
 from module.user_listeners import ListenerStore
 from module.user_message import UserMessage
 from module.topic_scope import batch_link, resolve_topic, scope_label
@@ -750,20 +750,10 @@ async def add_filter(client: pyrogram.Client, message: pyrogram.types.Message):
     )
 
 
-async def _direct_metadata(download_bot, message, rule, *, from_link):
+def _direct_metadata(message, *, from_link):
     """Match history filters without changing the message used for transfer."""
-    caption = getattr(message, "caption", None)
-    if (
-        from_link and not caption and message.media_group_id
-        and "caption" in rule.download_filter
-    ):
-        sibling = await album_context(
-            download_bot.client, TaskNode(message.chat.id), [message], local_download=True
-        )
-        if sibling:
-            caption = sibling.caption
     metadata = MetaData()
-    set_meta_data(metadata, message, caption)
+    set_meta_data(metadata, message, message.download_caption if from_link else None)
     if not from_link and getattr(message, "forward_from_chat", None):
         # Telegram assigns a new ID and date to the copy in the Bot's inbox.
         metadata.message_id = getattr(message, "forward_from_message_id", None)
@@ -800,20 +790,26 @@ async def direct_download(
         bot=download_bot.bot,
     )
     node.client = client
+    registry = getattr(download_bot.app, "task_registry", None) if linked else None
     if linked:
         node.source_id = source.id
-        await prepare_topic(download_bot.client, download_bot.app, node, download_message)
+        # History attaches after the filter. Resolve the topic before the
+        # parser runs so recording a rejection needs no intervening await.
+        await prepare_topic(
+            download_bot.client, download_bot.app, node, download_message,
+            track_history=bool(getattr(registry, "ledger", None)),
+        )
+        await single_caption(
+            download_bot.client, download_bot.app, node, download_message, rule.download_filter
+        )
         node.start_offset_id = node.end_offset_id = download_message.id
 
     if rule.download_filter:
-        metadata = await _direct_metadata(
-            download_bot, download_message, rule, from_link=link_peer is not None
-        )
+        metadata = _direct_metadata(download_message, from_link=linked)
         if not download_bot.app.exec_filter(rule, metadata):
             # Preserve the Bot's single reply and its task numbering. Capture
             # the failed clause before any other command can reuse the parser.
-            registry = getattr(download_bot.app, "task_registry", None)
-            if linked and registry:
+            if registry:
                 registry.attach(node, "bot")
                 begin_history(node, source, rule.download_filter, "one")
                 rejected(

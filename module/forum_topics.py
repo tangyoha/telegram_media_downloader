@@ -318,7 +318,7 @@ def catalog(client):
     return store
 
 
-async def prepare_topic(client, app, node, message, *, reserve=False):
+async def prepare_topic(client, app, node, message, *, reserve=False, track_history=False):
     """Use only a verified source forum, never the upload destination thread."""
     from module.user_message import UserMessage
 
@@ -331,7 +331,7 @@ async def prepare_topic(client, app, node, message, *, reserve=False):
     grouped = "topic" in message.archive["order"]
     mode = message.archive["mode"]
     # Avoid Telegram metadata RPCs for untracked downloads that need no title.
-    track = getattr(getattr(node, "web_job", None), "ledger", None)
+    track = track_history or getattr(getattr(node, "web_job", None), "ledger", None)
     if not track and not grouped:
         return
     store = catalog(client)
