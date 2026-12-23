@@ -77,6 +77,49 @@ class BatchCompletionTests(IpcFixture):
         self.assertEqual(restored.ids_to_retry, [])
         self.assertEqual(restored.last_read_message_id, 10)
 
+    async def test_invalid_lookup_only_defers_bad_ids_and_keeps_scanning(self) -> None:
+        def lookup(peer: int, ids: list[int]) -> list:
+            if 5 in ids:
+                raise Error("MESSAGE_IDS_EMPTY")
+            if 7 in ids:
+                raise Error("message_id_invalid")
+            return self.engine.lookup_ids(peer, ids)
+
+        self.config.ids_to_retry = [4, 5, 6, 7]
+        self.app.update_config()
+        self.app.load_config()
+        self.engine.messages.side_effect = lookup
+        self.engine.download.side_effect = self.engine.save
+        self.engine.content = [row(i) for i in (4, 6, 8, 9)]
+        await self.run_batch()
+        self.assertFalse(self.app.download_failed)
+        calls = self.engine.download.await_args_list
+        self.assertEqual([call.args[1] for call in calls], [4, 6, 8, 9])
+        self.app.update_config()
+        self.app.load_config()
+        restored = self.app.chat_download_config["source"]
+        self.assertEqual(restored.last_read_message_id, 10)
+        self.assertEqual(restored.ids_to_retry, [5, 7])
+
+        self.engine.content.extend([row(5), row(7)])
+        self.engine.messages.side_effect = self.engine.lookup_ids
+        await self.run_batch()
+        self.assertEqual([call.args[1] for call in calls], [4, 6, 8, 9, 5, 7])
+        self.app.update_config()
+        self.app.load_config()
+        restored = self.app.chat_download_config["source"]
+        self.assertEqual(restored.last_read_message_id, 10)
+        self.assertEqual(restored.ids_to_retry, [])
+
+    async def test_unrelated_lookup_errors_do_not_split_or_discard_retries(self) -> None:
+        for code in ("channel_private", "query_failed", "flood_wait", "rpc_bad_request"):
+            with self.subTest(code=code):
+                self.engine.messages.reset_mock()
+                self.engine.messages.side_effect = Error(code)
+                with self.assertRaisesRegex(Error, code):
+                    await self.client.get_messages(SRC, [4, 5])
+                self.engine.messages.assert_awaited_once_with(SRC, [4, 5])
+
     async def test_web_history_separates_failed_and_saved_messages(self):
         self.app.enable_web = True
         registry = self.app.task_registry = TaskRegistry(

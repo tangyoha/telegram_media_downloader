@@ -100,6 +100,7 @@ class RustUserClient:
                     "Old media_downloader.session found. Stop the old client, back up and move its user session files, then sign in with Rust."
                 )
         Journal, UserClient, UserError, _ = _sdk()
+        self._user_error = UserError
         proxy = engine_proxy(app.proxy)
         self.journal = Journal(Path(app.session_file_path) / "user-v2.db")
         try:
@@ -233,14 +234,35 @@ class RustUserClient:
                 raise ValueError("configured_peer_changed")
         return chat
 
+    async def _retry_rows(self, chat_id: int, ids: list[int]) -> list[dict | None]:
+        """Isolate invalid IDs while retaining missing retries in the checkpoint."""
+        try:
+            return await self.engine.messages(chat_id, ids)
+        except self._user_error as exc:
+            if str(exc).lower() not in ("message_ids_empty", "message_id_invalid"):
+                raise
+            if len(ids) == 1:
+                return [None]
+
+        mid = len(ids) // 2
+        left = await self._retry_rows(chat_id, ids[:mid])
+        right = await self._retry_rows(chat_id, ids[mid:])
+        return left + right
+
     async def get_messages(self, chat_id, message_ids):
         single = isinstance(message_ids, int)
         chat_id = await self._pin(chat_id)
         identifiers = [message_ids] if single else list(message_ids)
         result = []
-        # A large retry set must not become a single IPC frame.
-        for pos in range(0, len(identifiers), 128):
-            rows = await self.engine.messages(chat_id, identifiers[pos : pos + 128])
+        # Match the engine's read window so splitting a rejected batch never
+        # repeats unrelated successful RPCs. Single-message lookups stay strict.
+        for pos in range(0, len(identifiers), 32):
+            batch = identifiers[pos : pos + 32]
+            rows = (
+                await self.engine.messages(chat_id, batch)
+                if single
+                else await self._retry_rows(chat_id, batch)
+            )
             result.extend(UserMessage(row) for row in rows if row is not None)
         if any(row.chat.id != chat_id for row in result):
             raise ValueError("wrong_peer")
