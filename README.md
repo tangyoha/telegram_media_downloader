@@ -41,7 +41,9 @@ Save Telegram media to disk or cloud storage. Paste a message link into the web 
 
 ![Task queue and download details in English, using sample data](./screenshot/task-queue-en.png)
 
-**Web language (after v3.0.0).** The web interface follows your browser and supports English, Simplified Chinese, Russian and Ukrainian. Use the language menu in the upper right, even before signing in. Your choice stays in this browser. Select **Use browser language** to switch back to automatic detection. The screenshot shows this upcoming version.
+**Web preview for the next release after v3.0.0.** The task queue fills the window. On desktop, you can scroll the list and task details independently while the toolbar stays in view.
+
+The web app follows your browser language and supports English, Simplified Chinese, Russian and Ukrainian. You can switch languages in the upper right before or after signing in. Your choice stays in this browser. Select **Use browser language** to restore automatic detection.
 
 | What you want to do | Where to start |
 | --- | --- |

@@ -75,7 +75,7 @@ export default function Details({
         <h2 tabIndex={-1}>{t('details.title')}</h2>
         <IconButton label={t('details.close')} icon={X} onClick={close} />
       </header>
-      <div className="detail-scroll" data-base-ui-swipe-ignore="">
+      <div className="detail-scroll" data-base-ui-swipe-ignore="" tabIndex={0}>
         <div className="detail-id">
           <FileArt job={j} />
           <div>

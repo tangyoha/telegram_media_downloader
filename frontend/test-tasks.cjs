@@ -112,6 +112,17 @@ module.exports = async function taskEdges({ page, visible, snap, languages }) {
   release();
   await synced();
   await ui('.empty-chart').waitFor();
+  const original = tasks;
+  await require('./test-layout.cjs')({
+    page, active, languages, snap,
+    render: async (snapshot) => {
+      tasks = snapshot;
+      await sync();
+    },
+  });
+  assert.equal(writes.length, 0);
+  tasks = original;
+  await sync();
   await page.keyboard.press('/');
   await ui('.finder input:focus').waitFor();
   await page.keyboard.press('Escape');

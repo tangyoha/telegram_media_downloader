@@ -1,16 +1,40 @@
-/* Queue: content first, with a separate persistent inspector on wide screens. */
+/* Only the signed-in queue fills the viewport. The sign-in and settings pages
+   use the document's normal scroll and width. */
+.task-page {
+  --page: calc(100% - clamp(28px, 5vw, 96px));
+  --rail: clamp(282px, 24vw, 412px);
+  display: grid;
+  grid-template: auto minmax(0, 1fr) / minmax(0, 1fr);
+  height: 100vh;
+  height: 100dvh;
+  min-height: 0;
+}
+html:has(.task-page) {
+  scrollbar-gutter: auto;
+}
 .workspace-main {
   width: var(--page);
-  margin: auto;
+  min-height: 0;
+  margin-inline: auto;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) var(--rail);
-  gap: clamp(36px, 4.6vw, 66px);
-  align-items: start;
-  padding: 40px 0 max(40px, env(safe-area-inset-bottom));
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr) var(--rail);
+  gap: clamp(24px, 2.5vw, 48px);
+  padding-block: clamp(14px, 2.6vh, 30px) max(18px, env(safe-area-inset-bottom));
 }
 .queue-pane {
   min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
   container: queue / inline-size;
+}
+.queue-pane > :is(.list-head, .mobile-tools, .filter-box, .queue-foot) {
+  flex: none;
+}
+.queue-messages {
+  flex: 0 1 auto;
+  max-height: 35%;
+  overflow: auto;
 }
 .list-head,
 .list-tools,
@@ -154,7 +178,7 @@
 .paused-alert {
   gap: 10px;
   min-height: 41px;
-  margin-top: 18px;
+  margin-top: 10px;
   font-size: 13px;
   color: var(--muted);
   padding: 1px 12px;
@@ -170,8 +194,13 @@
   background: #fff6e6;
   color: #8b4a10;
 }
+.paused-alert span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
 .applied button,
 .paused-alert button {
+  flex: none;
   margin-left: auto;
   color: var(--blue);
   gap: 5px;
@@ -179,8 +208,19 @@
   font-weight: 550;
   min-height: 35px;
 }
+.paused-alert button {
+  color: #075bad;
+}
 .all-batches {
-  margin-block: 24px 6px;
+  /* Reserve space for the row selection and focus rings outside the text columns. */
+  --bleed: 12px;
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scroll-padding-block: 6px;
+  margin: 14px calc(0px - var(--bleed)) 0;
+  padding: 3px var(--bleed) 10px;
 }
 .batch + .batch {
   margin-top: 22px;
@@ -206,7 +246,7 @@
 }
 .fold .total {
   font-size: 13px;
-  color: #737b87;
+  color: var(--muted);
   font-weight: 500;
   margin-left: 2px;
 }
@@ -218,7 +258,6 @@
   padding: 0;
 }
 .transfer {
-  --bleed: 12px;
   position: relative;
   margin-inline: calc(0px - var(--bleed));
   padding-inline: var(--bleed);
@@ -454,15 +493,17 @@
 .quick.resume svg.current {
   margin-left: 2px;
 }
+.queue-summary {
+  display: contents;
+}
 .queue-foot {
-  margin: 27px 0 0;
   border-top: 1px solid var(--hair);
-  padding-top: 16px;
+  padding-top: 12px;
   font-size: 12px;
   color: #636c79;
 }
 .empty-state {
-  padding: 80px 0 90px;
+  padding: clamp(16px, 9vh, 80px) 0;
   text-align: center;
   display: grid;
   justify-items: center;
@@ -589,10 +630,14 @@
     0 0 0 3px #8b92a746;
 }
 .inspect-rail {
-  position: sticky;
-  top: 22px;
   min-width: 0;
-  align-self: start;
+  min-height: 0;
+}
+.rail-inner {
+  height: 100%;
+  padding: 2px 3px 6px;
+  overflow: auto;
+  overscroll-behavior: contain;
 }
 .speed-block,
 .activity-card,
@@ -801,16 +846,7 @@
 .filter-state[aria-pressed='true'] b {
   color: inherit;
 }
-.inspect-rail .inspector {
-  height: auto;
-  max-height: calc(100dvh - 46px);
-  position: relative;
-  top: 0;
-  overflow: hidden;
-}
 .inspector .details {
-  max-height: inherit;
-  height: auto;
   --inset: 20px;
 }
 .inspector .details header {

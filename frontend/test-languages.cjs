@@ -33,6 +33,7 @@ module.exports = ({ page, context, url, read, snap, title, text, field }) => {
     assert.deepEqual({ requests, config: read(), url: page.url() }, before);
   }
   return {
+    select: (code) => select(page, code),
     async defaults() {
       const tab = await context.newPage();
       tab.setDefaultTimeout(6000);

@@ -154,7 +154,10 @@ function TaskRow({ job: j, change, blocked, selected, choose }) {
     .filter(Boolean)
     .join(', ');
   return (
-    <li data-row-id={j.id} className={'transfer ' + j.kind + ' ' + j.state + (selected ? ' selected' : '')}>
+    <li
+      data-row-id={j.id}
+      className={'transfer ' + j.kind + ' ' + j.state + (selected ? ' selected' : '')}
+    >
       <button
         className="transfer-body"
         aria-label={t('tasks.inspect', { name: title(j) })}
@@ -311,7 +314,8 @@ export default function Tasks({
     [mobilePanel, setPanel] = useState(false);
   const mobile = useMedia('(max-width:879px)'),
     compact = useMedia('(max-width:670px)');
-  const input = useRef(null),
+  const listRef = useRef(null),
+    input = useRef(null),
     restore = useRef(null),
     meterButton = useRef(null);
   const { jobs, paused: held } = engine,
@@ -331,6 +335,9 @@ export default function Tasks({
     statusKeys.map((k) => [k, k === 'all' ? pre.length : pre.filter((j) => j.state === k).length]),
   );
   const hasCriteria = filter.query || filter.source !== 'all' || filter.status !== 'all';
+  // The open mobile search already shows the query and its clear button.
+  const showCriteria =
+    hasCriteria && (!compact || !expanded || filter.status !== 'all' || filter.source !== 'all');
   const downloadView = kind === 'all' || kind === 'download',
     toggle = ready ? () => dispatch({ action: held ? 'resume_downloads' : 'pause_downloads' }) : null;
   const close = () => {
@@ -346,6 +353,7 @@ export default function Tasks({
     (lastId.current && row(lastId.current)?.querySelector('.transfer-body')) ||
     (restore.current?.isConnected ? restore.current : document.querySelector('.create-button'));
   const patch = (fields) => {
+    listRef.current?.scrollTo({ top: 0, behavior: 'instant' });
     setFilter((prev) => ({ ...prev, ...fields }));
     close();
     fold([]);
@@ -371,7 +379,6 @@ export default function Tasks({
   const changeStatus = (status) => {
     patch({ status });
     setPanel(false);
-    window.scrollTo({ top: 0, behavior: 'instant' });
   };
   const clear = () => {
     patch(empty);
@@ -436,6 +443,7 @@ export default function Tasks({
           document.querySelector('.clear-all') ||
           document.querySelector('.create-button');
         focus?.focus({ preventScroll: true });
+        focus?.scrollIntoView({ block: 'nearest' });
       });
     }
     return true;
@@ -555,44 +563,41 @@ export default function Tasks({
             )}
           </div>
         )}
-        {hasCriteria && (
-          <div className="applied">
-            <span>
-              {[
-                filter.status !== 'all' && stateLabels[filter.status],
-                filter.source !== 'all' && sourceLabels[filter.source],
-                filter.query,
-              ]
-                .filter(Boolean)
-                .join(' · ')}
-            </span>
-            <button className="clear-all" onClick={clear}>
-              {t('tasks.clear')}
-              <X size={14} />
-            </button>
-          </div>
-        )}
-        {feedback && !create && !job && !mobilePanel && (
-          <div className="task-error" role="alert">
-            {feedback}
-            <IconButton label={t('tasks.dismiss')} icon={X} onClick={clearError} />
-          </div>
-        )}
-        {heldHint && (
-          <div className="paused-alert">
-            <Pause size={15} />
-            <span>{t('tasks.held')}</span>
-            <button onClick={toggle} disabled={!toggle}>
-              {t('activity.resume')}
-            </button>
-          </div>
-        )}
-        <div className="all-batches">
-          {compact && downloadView && (
-            <div className={'mobile-tools inset-tools' + (!list.length ? ' no-rows' : '')}>
-              <Pocket engine={engine} toggle={toggle} open={openSummary} />
+        <div className="queue-messages">
+          {showCriteria && (
+            <div className="applied">
+              <span>
+                {[
+                  filter.status !== 'all' && stateLabels[filter.status],
+                  filter.source !== 'all' && sourceLabels[filter.source],
+                  filter.query,
+                ]
+                  .filter(Boolean)
+                  .join(' · ')}
+              </span>
+              <button className="clear-all" onClick={clear}>
+                {t('tasks.clear')}
+                <X size={14} />
+              </button>
             </div>
           )}
+          {feedback && !create && !job && !mobilePanel && (
+            <div className="task-error" role="alert">
+              {feedback}
+              <IconButton label={t('tasks.dismiss')} icon={X} onClick={clearError} />
+            </div>
+          )}
+          {heldHint && (
+            <div className="paused-alert">
+              <Pause size={15} />
+              <span>{t('tasks.held')}</span>
+              <button onClick={toggle} disabled={!toggle}>
+                {t('activity.resume')}
+              </button>
+            </div>
+          )}
+        </div>
+        <div className="all-batches" ref={listRef} role="region" aria-label={caption} tabIndex={0}>
           {statusKeys.slice(1).map((k) => (
             <Group
               key={k}
@@ -623,8 +628,11 @@ export default function Tasks({
           )}
         </div>
         <footer className="queue-foot">
-          <span>{t('tasks.showing', { n: list.length })}</span>
-          <span>{ready ? t('tasks.synced') : t('tasks.syncing')}</span>
+          <div className="queue-summary">
+            <span>{t('tasks.showing', { n: list.length })}</span>
+            <span>{ready ? t('tasks.synced') : t('tasks.syncing')}</span>
+          </div>
+          {compact && downloadView && <Pocket engine={engine} toggle={toggle} open={openSummary} />}
         </footer>
       </div>
       {mobile ? (
@@ -661,7 +669,11 @@ export default function Tasks({
         </>
       ) : (
         <aside className="inspect-rail" aria-label={job ? t('details.title') : t('tasks.overview')}>
-          {job ? <div className="inspector">{details}</div> : <div className="rail-inner">{sidebar}</div>}
+          {job ? (
+            <div className="inspector">{details}</div>
+          ) : (
+            <div className="rail-inner">{sidebar}</div>
+          )}
         </aside>
       )}
       {create && (

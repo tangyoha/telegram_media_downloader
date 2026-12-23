@@ -1,12 +1,7 @@
 @media (max-width: 1200px) {
   :root {
     --page: 94vw;
-    --rail: 285px;
     --mast: 65px;
-  }
-  .workspace-main {
-    gap: 32px;
-    padding-top: 32px;
   }
   .mast-inner {
     gap: 12px;
@@ -47,12 +42,6 @@
     padding-inline: 10px;
     font-size: 13.5px;
     gap: 6px;
-  }
-  .workspace-main {
-    gap: 24px;
-  }
-  :root {
-    --rail: 266px;
   }
   .inspect-rail .speed-main strong {
     font-size: 33px;
@@ -156,8 +145,8 @@
     --mast: 60px;
   }
   .workspace-main {
-    display: block;
-    padding-top: 24px;
+    grid-template-columns: minmax(0, 1fr);
+    padding-block: 12px max(10px, env(safe-area-inset-bottom));
   }
   .mast-inner .brand strong span {
     display: none;
@@ -171,7 +160,7 @@
   }
   .mobile-tools {
     min-height: 44px;
-    margin-top: 14px;
+    margin-top: 5px;
     color: #4c5663;
   }
   .status-trigger,
@@ -216,7 +205,7 @@
   }
   .applied,
   .paused-alert {
-    margin-block: 6px 12px;
+    margin-block: 6px 0;
   }
   .sheet-dim,
   .sheet-frame {
@@ -416,7 +405,7 @@
     height: 15px;
   }
   .workspace-main {
-    padding-block: 12px max(30px, env(safe-area-inset-bottom));
+    padding-block: 6px max(4px, env(safe-area-inset-bottom));
   }
   .queue-title {
     gap: 8px;
@@ -448,26 +437,6 @@
     color: var(--muted);
     margin-left: -4px;
   }
-  .all-batches {
-    position: relative;
-  }
-  .all-batches .inset-tools {
-    position: absolute;
-    right: 0;
-    top: 0;
-    margin: 0;
-    border: 0;
-    z-index: 2;
-    height: 42px;
-    min-height: 42px;
-  }
-  .all-batches .inset-tools.no-rows {
-    position: relative;
-    justify-content: end;
-  }
-  .inset-tools + .batch h2 {
-    height: 42px;
-  }
   .progress-caption {
     font-size: 13px;
   }
@@ -490,7 +459,7 @@
     gap: 5px;
   }
   .filter-box.entered {
-    margin-block: 12px;
+    margin-block: 6px;
   }
   .filter-box.entered .finder {
     flex: 1;
@@ -504,13 +473,9 @@
   .origin-filter .combo-open {
     height: 40px;
   }
-  .mobile-tools {
-    margin-top: 4px;
-    min-height: 44px;
-    border-bottom: 1px solid var(--hair);
-  }
   .all-batches {
-    margin-top: 2px;
+    --bleed: 9px;
+    margin-top: 6px;
     border-top: 1px solid var(--hair);
     padding-top: 0;
   }
@@ -525,14 +490,30 @@
   .batch h2 {
     min-height: 34px;
   }
-  .transfer {
-    --bleed: 9px;
-  }
   .transfer::before {
     inset: 1px 0;
   }
   .queue-foot {
-    gap: 8px;
+    gap: 6px;
+    min-height: 44px;
+    padding-top: 0;
+  }
+  .task-page ~ :is(.notice-wrap, .network-notice) {
+    bottom: calc(56px + env(safe-area-inset-bottom, 0px));
+  }
+  .queue-foot:has(.pocket) .queue-summary {
+    display: grid;
+    min-width: 0;
+    line-height: 1.4;
+  }
+  .queue-foot .pocket {
+    min-width: 0;
+  }
+  .queue-foot .pocket-rate {
+    min-width: 0;
+  }
+  .queue-foot .pocket-rate b {
+    white-space: nowrap;
   }
 }
 @media (max-width: 600px) {
@@ -762,5 +743,97 @@
   }
   .bottom-dialog {
     max-height: 96dvh;
+  }
+}
+
+/* Fit the overview above the fold on laptop displays. The right column
+   still scrolls independently on a short window or at larger text sizes. */
+@media (min-width: 880px) and (max-height: 800px) {
+  .workspace-main {
+    padding-block: 14px max(12px, env(safe-area-inset-bottom));
+  }
+  .inspect-rail .speed-chart {
+    height: clamp(54px, 10vh, 80px);
+  }
+  .inspect-rail .time-scale {
+    margin-bottom: 10px;
+  }
+  .inspect-rail .capacity {
+    padding-block: 10px;
+  }
+  .inspect-rail .filter-list {
+    margin-top: 16px;
+  }
+  .inspect-rail .filter-state {
+    height: 35px;
+  }
+  .inspector .detail-actions {
+    padding-block: 10px;
+  }
+  .all-batches {
+    margin-top: 8px;
+  }
+  .batch + .batch {
+    margin-top: 12px;
+  }
+}
+@media (max-height: 500px) {
+  .task-page {
+    --mast: 46px;
+  }
+  .workspace-main {
+    padding-block: 4px max(4px, env(safe-area-inset-bottom));
+  }
+  .queue-pane .filter-box.entered,
+  .all-batches {
+    margin-block: 2px;
+  }
+  .queue-foot {
+    padding-top: 0;
+  }
+  .task-page .task-tabs {
+    margin-bottom: 2px;
+  }
+  .queue-pane .mobile-tools {
+    margin-top: 0;
+  }
+  .task-page .queue-messages {
+    max-height: 24%;
+  }
+}
+
+@media (min-width: 880px) and (max-height: 650px) {
+  .inspect-rail .filter-list nav {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 4px;
+  }
+  .inspect-rail .filter-state {
+    gap: 5px;
+    padding-inline: 8px;
+    font-size: 13px;
+    text-align: left;
+  }
+  .inspect-rail .filter-state svg {
+    display: none;
+  }
+}
+@media (min-width: 460px) and (max-width: 670px) and (max-height: 480px) {
+  .task-page .mast-inner {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+  }
+  .task-page .mast-inner .brand strong,
+  .task-page .language-switch .combo-open span {
+    display: none;
+  }
+  .task-page .task-tabs {
+    grid-area: 1 / 2;
+    margin: 0;
+  }
+  .task-page .task-tabs button {
+    font-size: 12px;
+    padding-inline: 2px;
+  }
+  .task-page .mast-actions {
+    grid-column: 3;
   }
 }
