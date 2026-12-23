@@ -23,7 +23,7 @@ Paste a Telegram message link into the web app to save photos, videos and files.
 
 **[Windows](#windows) · [Docker](#docker) · [Linux and macOS](#linux-and-macos) · [Source](#from-source) · [First download](#first-download) · [Upgrade to 3.0](https://github.com/tangyoha/telegram_media_downloader/wiki/Upgrade-3.0-EN) · [Guides](https://github.com/tangyoha/telegram_media_downloader/wiki/Home)**
 
-> The [3.0.0 release](https://github.com/tangyoha/telegram_media_downloader/releases/tag/v3.0.0) requires [manual setup](https://github.com/tangyoha/telegram_media_downloader/wiki/Home). Automatic setup and the multilingual interface below are a preview of the next release.
+> [Download 3.0.1](https://github.com/tangyoha/telegram_media_downloader/releases/tag/v3.0.1) for Windows, Linux and macOS or [install with Docker](#docker). New installations create their own configuration on first launch.
 
 <table>
   <tr>
@@ -49,17 +49,17 @@ Pick one option for a fresh install. The app creates your configuration and an *
 
 ### Windows
 
-Extract the entire Windows x64 ZIP to a writable folder. Double-click **`tdl.exe`** and keep its console open. Your browser opens automatically. Find `web_login_secret` in `config.yaml` beside the executable.
+Download the [Windows x64 ZIP](https://github.com/tangyoha/telegram_media_downloader/releases/download/v3.0.1/telegram-media-downloader-3.0.1-windows-x64.zip), verify it and extract the entire archive to a writable folder. Double-click **`tdl.exe`** and keep its console open. Your browser opens automatically. Find `web_login_secret` in `config.yaml` beside the executable.
 
 [Download and verify the Windows bundle](https://github.com/tangyoha/telegram_media_downloader/wiki/Windows-EN) · [Sign in and download](#first-download)
 
 <details>
 <summary>Verify the ZIP with SHA256SUMS in PowerShell</summary>
 
-Save both files from the same build together and replace `VERSION` with the actual version. Run this before extracting.
+Save [SHA256SUMS](https://github.com/tangyoha/telegram_media_downloader/releases/download/v3.0.1/SHA256SUMS) beside the ZIP and run this before extracting.
 
 ```powershell
-$zip = 'telegram-media-downloader-VERSION-windows-x64.zip'
+$zip = 'telegram-media-downloader-3.0.1-windows-x64.zip'
 $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash
 $entry = @(Get-Content -LiteralPath .\SHA256SUMS | Where-Object { $_.EndsWith("  $zip") })
 if ($entry.Count -eq 1 -and $entry[0] -eq "$hash  $zip") { 'SHA-256 OK' } else { throw 'SHA-256 mismatch' }
@@ -69,17 +69,17 @@ if ($entry.Count -eq 1 -and $entry[0] -eq "$hash  $zip") { 'SHA-256 OK' } else {
 
 ### Linux and macOS
 
-The new archives include Python and the Rust worker. The [3.0.0 release](https://github.com/tangyoha/telegram_media_downloader/releases/tag/v3.0.0) only offers a Windows ZIP. For a [release](https://github.com/tangyoha/telegram_media_downloader/releases) with native archives, download `SHA256SUMS` and the archive for your machine.
+The archives include Python and the Rust worker. Choose your package below and download [SHA256SUMS](https://github.com/tangyoha/telegram_media_downloader/releases/download/v3.0.1/SHA256SUMS). [Check your architecture and installation steps](https://github.com/tangyoha/telegram_media_downloader/wiki/Native-Packages-EN)
 
 | System | x64 (Intel or AMD) | ARM64 |
 | --- | --- | --- |
-| Linux, glibc 2.28+ | `-linux-x64.tar.gz` | `-linux-arm64.tar.gz` |
-| macOS | `-macos-x64.tar.gz` | `-macos-arm64.tar.gz` (Apple Silicon) |
+| Linux, glibc 2.28+ | [linux-x64.tar.gz](https://github.com/tangyoha/telegram_media_downloader/releases/download/v3.0.1/telegram-media-downloader-3.0.1-linux-x64.tar.gz) | [linux-arm64.tar.gz](https://github.com/tangyoha/telegram_media_downloader/releases/download/v3.0.1/telegram-media-downloader-3.0.1-linux-arm64.tar.gz) |
+| macOS | [macos-x64.tar.gz](https://github.com/tangyoha/telegram_media_downloader/releases/download/v3.0.1/telegram-media-downloader-3.0.1-macos-x64.tar.gz) | [macos-arm64.tar.gz](https://github.com/tangyoha/telegram_media_downloader/releases/download/v3.0.1/telegram-media-downloader-3.0.1-macos-arm64.tar.gz) (Apple Silicon) |
 
 macOS archives have no Apple Developer ID signature or notarization. In a new writable directory, set `archive` to the actual filename.
 
 ```sh
-archive='telegram-media-downloader-VERSION-linux-x64.tar.gz'
+archive='telegram-media-downloader-3.0.1-linux-x64.tar.gz'
 if command -v sha256sum >/dev/null; then
   sha256sum "$archive"
 else
@@ -97,11 +97,12 @@ Open the URL printed in the terminal. Find `web_login_secret` in `tdl/config.yam
 
 ### Docker
 
-Use Docker Compose v2. Run these commands in the source directory containing `docker/quick.yaml`.
+For a new installation, save the [quick setup file](https://raw.githubusercontent.com/tangyoha/telegram_media_downloader/v3.0.1/docker/quick.yaml) as `docker-compose.yaml` in an **empty directory**. Use Docker Compose v2 to pull the 3.0.1 image. For an existing deployment, [follow the upgrade guide](https://github.com/tangyoha/telegram_media_downloader/wiki/Upgrade-3.0-EN#docker).
 
 ```sh
-docker compose --project-directory . -f docker/quick.yaml up -d --build
-docker compose --project-directory . -f docker/quick.yaml logs -f
+docker compose pull
+docker compose up -d --no-build
+docker compose logs -f
 ```
 
 Open the address printed in the logs. Find `web_login_secret` in `settings/config.yaml`. Press Ctrl+C to stop following the logs and leave the service running. [Docker guide](https://github.com/tangyoha/telegram_media_downloader/wiki/Docker-English) · [Synology NAS in Chinese](https://github.com/tangyoha/telegram_media_downloader/wiki/使用群晖的docker安装-telegram_media_downloader)

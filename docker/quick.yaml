@@ -2,6 +2,7 @@
 # From the repository root: docker compose --project-directory . -f docker/quick.yaml up -d --build
 services:
   telegram_media_downloader:
+    image: tangyoha/telegram_media_downloader:3.0.1
     build:
       context: .
       args:

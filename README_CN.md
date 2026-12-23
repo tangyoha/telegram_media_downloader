@@ -23,7 +23,7 @@
 
 **[Windows](#windows) · [Docker](#docker) · [Linux 和 macOS](#linux-和-macos) · [源码](#源码运行) · [第一次下载](#第一次下载) · [升级到 3.0](https://github.com/tangyoha/telegram_media_downloader/wiki/Upgrade-3.0) · [中文教程](https://github.com/tangyoha/telegram_media_downloader/wiki/Home)**
 
-> [正式版 3.0.0](https://github.com/tangyoha/telegram_media_downloader/releases/tag/v3.0.0) 的安装包和镜像需要先准备配置。[按正式版安装](https://github.com/tangyoha/telegram_media_downloader/wiki/Home)　以下免配置启动和多语言界面为下一版预览。
+> [下载 3.0.1](https://github.com/tangyoha/telegram_media_downloader/releases/tag/v3.0.1)（Windows、Linux、macOS）或[使用 Docker 部署](#docker)。全新安装首次启动会自动生成配置。
 
 <table>
   <tr>
@@ -49,17 +49,17 @@
 
 ### Windows
 
-将 Windows x64 ZIP 完整解压到可写目录，双击 **`tdl.exe`**。保留终端窗口，浏览器会自动打开。管理密码在同目录的 `config.yaml` 中，找到 `web_login_secret` 即可。
+下载 [Windows x64 ZIP](https://github.com/tangyoha/telegram_media_downloader/releases/download/v3.0.1/telegram-media-downloader-3.0.1-windows-x64.zip)，校验后完整解压到可写目录，双击 **`tdl.exe`**。保留终端窗口，浏览器会自动打开。管理密码在同目录的 `config.yaml` 中，找到 `web_login_secret` 即可。
 
 [Windows 下载与校验](https://github.com/tangyoha/telegram_media_downloader/wiki/Windows) · [下一步，登录并下载](#第一次下载)
 
 <details>
 <summary>用 PowerShell 和 SHA256SUMS 校验 ZIP</summary>
 
-将同一次构建的两个文件放在一起，把 `VERSION` 换成实际版本号，再运行以下命令。校验通过后再解压。
+将 [SHA256SUMS](https://github.com/tangyoha/telegram_media_downloader/releases/download/v3.0.1/SHA256SUMS) 与 ZIP 放在同一目录，运行以下命令。校验通过后再解压。
 
 ```powershell
-$zip = 'telegram-media-downloader-VERSION-windows-x64.zip'
+$zip = 'telegram-media-downloader-3.0.1-windows-x64.zip'
 $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash
 $entry = @(Get-Content -LiteralPath .\SHA256SUMS | Where-Object { $_.EndsWith("  $zip") })
 if ($entry.Count -eq 1 -and $entry[0] -eq "$hash  $zip") { 'SHA-256 OK' } else { throw 'SHA-256 mismatch' }
@@ -69,17 +69,17 @@ if ($entry.Count -eq 1 -and $entry[0] -eq "$hash  $zip") { 'SHA-256 OK' } else {
 
 ### Linux 和 macOS
 
-新包已内置 Python 和 Rust 引擎。[3.0.0 正式版](https://github.com/tangyoha/telegram_media_downloader/releases/tag/v3.0.0) 只提供 Windows 独立包。在提供以下文件的[发布页](https://github.com/tangyoha/telegram_media_downloader/releases)下载与系统匹配的压缩包和 `SHA256SUMS`。
+独立包已内置 Python 和 Rust 引擎。选择下表中的安装包，同时下载 [SHA256SUMS](https://github.com/tangyoha/telegram_media_downloader/releases/download/v3.0.1/SHA256SUMS)。[查看架构和安装说明](https://github.com/tangyoha/telegram_media_downloader/wiki/Native-Packages)
 
 | 系统 | x64（Intel 或 AMD） | ARM64 |
 | --- | --- | --- |
-| Linux，glibc 2.28 及以上 | `-linux-x64.tar.gz` | `-linux-arm64.tar.gz` |
-| macOS | `-macos-x64.tar.gz` | `-macos-arm64.tar.gz`（Apple Silicon） |
+| Linux，glibc 2.28 及以上 | [linux-x64.tar.gz](https://github.com/tangyoha/telegram_media_downloader/releases/download/v3.0.1/telegram-media-downloader-3.0.1-linux-x64.tar.gz) | [linux-arm64.tar.gz](https://github.com/tangyoha/telegram_media_downloader/releases/download/v3.0.1/telegram-media-downloader-3.0.1-linux-arm64.tar.gz) |
+| macOS | [macos-x64.tar.gz](https://github.com/tangyoha/telegram_media_downloader/releases/download/v3.0.1/telegram-media-downloader-3.0.1-macos-x64.tar.gz) | [macos-arm64.tar.gz](https://github.com/tangyoha/telegram_media_downloader/releases/download/v3.0.1/telegram-media-downloader-3.0.1-macos-arm64.tar.gz)（Apple Silicon） |
 
 macOS 包未经 Apple Developer ID 签名或公证。将两个文件放在新建的可写目录，把 `archive` 改成实际文件名。
 
 ```sh
-archive='telegram-media-downloader-VERSION-linux-x64.tar.gz'
+archive='telegram-media-downloader-3.0.1-linux-x64.tar.gz'
 if command -v sha256sum >/dev/null; then
   sha256sum "$archive"
 else
@@ -97,11 +97,12 @@ tar -xzf "$archive" && cd tdl && ./tdl --check-runtime && ./tdl
 
 ### Docker
 
-在包含 `docker/quick.yaml` 的完整源码目录运行。需要 Docker Compose v2。
+新安装使用 Docker Compose v2。在**空目录**中将 [快速启动配置](https://raw.githubusercontent.com/tangyoha/telegram_media_downloader/v3.0.1/docker/quick.yaml) 另存为 `docker-compose.yaml`，再拉取 3.0.1 镜像。已有安装请先看[升级指南](https://github.com/tangyoha/telegram_media_downloader/wiki/Upgrade-3.0#docker)。
 
 ```sh
-docker compose --project-directory . -f docker/quick.yaml up -d --build
-docker compose --project-directory . -f docker/quick.yaml logs -f
+docker compose pull
+docker compose up -d --no-build
+docker compose logs -f
 ```
 
 打开日志里的地址，在 `settings/config.yaml` 查看 `web_login_secret`。按 Ctrl+C 可退出日志，容器继续运行。[Docker 详细教程](https://github.com/tangyoha/telegram_media_downloader/wiki/Docker) · [群晖 NAS](https://github.com/tangyoha/telegram_media_downloader/wiki/使用群晖的docker安装-telegram_media_downloader)

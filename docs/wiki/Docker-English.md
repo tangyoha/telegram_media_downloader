@@ -2,37 +2,34 @@
 
 [Home](https://github.com/tangyoha/telegram_media_downloader/wiki/Home) · [中文](https://github.com/tangyoha/telegram_media_downloader/wiki/Docker) · [Networking and proxies](https://github.com/tangyoha/telegram_media_downloader/wiki/Network-EN)
 
-**Already running the downloader? Read the [upgrade guide](https://github.com/tangyoha/telegram_media_downloader/wiki/Upgrade-3.0-EN)** and keep the same directory, project name and mounts. For a new installation, pick the route that matches your files.
+**Already running the downloader? Read the [upgrade guide](https://github.com/tangyoha/telegram_media_downloader/wiki/Upgrade-3.0-EN)** and keep the original directory, project name, volumes and network mode. Use the quick start below only for new installations.
 
-| What you have | How it starts | First run |
-| --- | --- | --- |
-| Complete preview source tree containing `docker/quick.yaml` | Local build with bridge networking | Generates the configuration and web password |
-| [Released v3.0.0](https://github.com/tangyoha/telegram_media_downloader/releases/tag/v3.0.0) | Docker Hub image with host networking | Prepare the configuration and progress files yourself |
+## New installation with the 3.0.1 image
 
 Use Linux x86_64, arm64 or Docker Desktop running Linux containers. Check that `docker compose version` reports Compose v2.
 
-## New installation with the preview source
-
-Open a terminal in the **full source tree** containing `Dockerfile` and `docker/quick.yaml`. You can start without preparing any YAML files. This Compose file is standalone. Run every command from the project root with `--project-directory . -f docker/quick.yaml` so Compose uses the original project name, volumes and host paths.
+Open a terminal in an **empty private directory**. Save the [3.0.1 quick start file](https://raw.githubusercontent.com/tangyoha/telegram_media_downloader/v3.0.1/docker/quick.yaml) as `docker-compose.yaml` or use the first command below to download it. Continue only after each command succeeds.
 
 ```sh
-docker compose --project-directory . -f docker/quick.yaml up -d --build
+curl -fL https://raw.githubusercontent.com/tangyoha/telegram_media_downloader/v3.0.1/docker/quick.yaml -o docker-compose.yaml
+docker compose config --quiet
+docker compose pull
+docker compose up -d --no-build
+docker compose logs --tail=60 telegram_media_downloader
 ```
 
-After the build, check the startup instructions. The logs give you the address and tell you where to find the password. The password stays out of the logs.
+This file pins `tangyoha/telegram_media_downloader:3.0.1` from [Docker Hub](https://hub.docker.com/r/tangyoha/telegram_media_downloader). To follow stable releases, use `image: tangyoha/telegram_media_downloader:latest`. Back up before running `pull` and `up` for each update. The file includes a `build:` section for source builds. Use `--no-build` when you have only this file.
 
-```sh
-docker compose --project-directory . -f docker/quick.yaml logs --tail=60 telegram_media_downloader
-```
+On first start, the downloader creates `config.yaml` and `data.yaml` under `./settings/` in this directory. The startup logs tell you the address and where to find the password.
 
 1. Open [http://127.0.0.1:5000/](http://127.0.0.1:5000/) on the computer running Docker. For a remote server or NAS, set up an SSH tunnel using the [networking guide](https://github.com/tangyoha/telegram_media_downloader/wiki/Network-EN).
 2. Open `./settings/config.yaml` locally and find `web_login_secret`. Enter the **8-character random web password** inside the quotes. Keep this password separate from your Telegram two-step verification password.
-3. Follow [Your first download](https://github.com/tangyoha/telegram_media_downloader/wiki/First-Download-EN) to enter your Telegram app credentials, sign in and save a small attachment. Look in `downloads/` under the source directory. The preview requires at least 8 characters when changing the web password. A longer, unique random password is recommended.
+3. Follow [Your first download](https://github.com/tangyoha/telegram_media_downloader/wiki/First-Download-EN) to enter your Telegram app credentials, sign in and save a small attachment. Look in `downloads/` under the project directory. The web console requires at least 8 characters when changing the web password. A longer, unique random password is recommended.
 
 If host file permissions prevent you from reading the file, use **your own private terminal** to view this one setting while the container is running. The command displays the password on screen. Keep its output out of screen recordings, logs and support requests.
 
 ```sh
-docker compose --project-directory . -f docker/quick.yaml exec -T telegram_media_downloader grep '^web_login_secret:' /app/settings/config.yaml
+docker compose exec -T telegram_media_downloader grep '^web_login_secret:' /app/settings/config.yaml
 ```
 
 ### Where downloads appear on the host
@@ -45,29 +42,47 @@ The default bind mount is `./downloads:/app/downloads`. The left side is a host 
 | `downloads/videos` | `/app/downloads/videos` | `./downloads/videos` |
 | `videos` | `/app/videos` | Outside the mount. Files may disappear when you recreate the container |
 
-To store downloads on a NAS, change only the host side, for example `/volume1/Telegram:/app/downloads`. Keep the Web folder at `./downloads` or leave `save_path: /app/downloads` in YAML. Stop the service and copy existing files, including hidden checkpoints, before changing the mount. Check the resolved paths with `docker compose --project-directory . -f docker/quick.yaml config` in a private terminal. This command may show secrets from your environment.
+To store downloads on a NAS, change only the host side, for example `/volume1/Telegram:/app/downloads`. Keep the Web folder at `./downloads` or leave `save_path: /app/downloads` in YAML. Stop the service and copy existing files, including hidden checkpoints, before changing the mount. Check the resolved paths with `docker compose config` in a private terminal. This command may show secrets from your environment.
 
 ### If port 5000 is in use
 
-Create or edit `.env` in the source directory. Set this one line and preserve everything else.
+Create or edit `.env` in the project directory. Set this one line and preserve everything else.
 
 ```dotenv
 TMD_WEB_PORT=15000
 ```
 
-Run the same `up -d --build` command again and open [http://127.0.0.1:15000/](http://127.0.0.1:15000/). Keep the generated container settings `web_host: 0.0.0.0` and `web_port: 5000`. The host publishes only on loopback. Docker Desktop needs no host networking for this setup. Keep the published port local.
+Run the same `docker compose up -d --no-build` command again and open [http://127.0.0.1:15000/](http://127.0.0.1:15000/). Keep the generated container settings `web_host: 0.0.0.0` and `web_port: 5000`. The host publishes only on loopback. Docker Desktop needs no host networking for this setup. Keep the published port local.
 
 ### Manage the service
 
 ```sh
-docker compose --project-directory . -f docker/quick.yaml ps -a
-docker compose --project-directory . -f docker/quick.yaml stop
-docker compose --project-directory . -f docker/quick.yaml start
+docker compose ps -a
+docker compose stop
+docker compose start
 ```
 
 Choose one line to check status, stop or start again. The configuration and progress files generated under `settings/` are reused after a restart. If the downloader finds existing data without its configuration, restore the original configuration before proceeding.
 
-## Released v3.0.0 image
+## Optional local build from source
+
+Run these commands in the full source tree containing `Dockerfile` and `docker/quick.yaml`. The local build reuses the image tag, so pull again before switching back to the published image. Keep `--project-directory . -f docker/quick.yaml` on every command to reuse the same project name, volumes and host paths.
+
+```sh
+docker compose --project-directory . -f docker/quick.yaml up -d --build
+docker compose --project-directory . -f docker/quick.yaml logs --tail=60 telegram_media_downloader
+```
+
+## Keep your existing installation intact
+
+- **Stop the original Compose service and back up first.** Keep your directory, project name, original `-f` arguments, mounts and `TMD_CONFIG_DIR`. Avoid switching directories or creating a separate configuration to try the quick start. Do not run `docker compose down -v`, which deletes project volumes. Run a single instance that writes to this data.
+- Back up both YAML files, the user profile and recovery records at `/state`, the matching key at `/keys`, bot sessions and task records at `/app/sessions`, and `downloads/` including hidden `.tdl-*` files. If a recreated container asks you to sign in again, check the original volume mounts first.
+- **Upgrading from 3.0.0?** Keep the original `network_mode: host` and port settings. Change only `image:` to `tangyoha/telegram_media_downloader:3.0.1`. Run `docker compose pull` and `docker compose up -d --no-build` in the original project. For 2.x, follow the [migration guide](https://github.com/tangyoha/telegram_media_downloader/wiki/Upgrade-3.0-EN) first.
+- The 3.0.1 source files `docker-compose.yaml` (bridge) and `docker/host.yaml` (host) still use two individual file mounts. For standalone host networking, use `docker compose --project-directory . -f docker/host.yaml` from the project root. Preserve any existing custom directory mounts. Keep the records under `/state` if a single-file write was interrupted.
+- If the download folder supports neither exclusive rename nor hard links, stop, back up and migrate files and checkpoints before switching to the matching volume override. In a source checkout, append `-f docker/media.yaml` after your original base file. For a standalone file, see the [recovery guide](https://github.com/tangyoha/telegram_media_downloader/wiki/Recovery-EN). Keep the same combination on every command. Existing files do not move to the named volume automatically.
+
+<details>
+<summary>Legacy v3.0.0 manual setup and host networking</summary>
 
 `tangyoha/telegram_media_downloader:3.0.0` uses host networking. It predates automatic setup and bridge port support. For Docker Desktop, use 4.34 or later, sign in and turn on **Settings → Resources → Network → Enable host networking**, then apply and restart. This feature is incompatible with Enhanced Container Isolation. See [Docker host networking](https://docs.docker.com/engine/network/drivers/host/#docker-desktop).
 
@@ -116,11 +131,6 @@ The same Compose project’s volumes retain authorization. With the web console 
 
 </details>
 
-## Keep your existing installation intact
-
-- **Stop the original Compose service and back up first.** Keep your directory, project name, original `-f` arguments, mounts and `TMD_CONFIG_DIR`. Avoid switching directories or creating a separate configuration to try the quick start. Do not run `docker compose down -v`, which deletes project volumes. Run a single instance that writes to this data.
-- Back up both YAML files, the user profile and recovery records at `/state`, the matching key at `/keys`, bot sessions and task records at `/app/sessions`, and `downloads/` including hidden `.tdl-*` files. If a recreated container asks you to sign in again, check the original volume mounts first.
-- The preview source files `docker-compose.yaml` and `docker/host.yaml` still use two individual file mounts. For standalone host networking, use `docker compose --project-directory . -f docker/host.yaml` from the project root. Preserve any existing custom directory mounts. Keep the records under `/state` if a single-file write was interrupted.
-- If the download folder supports neither exclusive rename nor hard links, stop, back up and migrate files and checkpoints before switching to the matching volume override. Append `-f docker/media.yaml` (or `-f docker-compose.media.yaml` on v3.0.0) after your original base file and use the same combination on every command. Existing files do not move to the named volume automatically.
+</details>
 
 [Upgrade to 3.0](https://github.com/tangyoha/telegram_media_downloader/wiki/Upgrade-3.0-EN) · [Recover downloads](https://github.com/tangyoha/telegram_media_downloader/wiki/Recovery-EN) · [Proxies, remote access and 403 errors](https://github.com/tangyoha/telegram_media_downloader/wiki/Network-EN)

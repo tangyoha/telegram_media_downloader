@@ -1,10 +1,10 @@
-# Rclone cloud uploads · 3.0.0
+# Rclone cloud uploads · 3.0.1
 
 [中文](https://github.com/tangyoha/telegram_media_downloader/wiki/如何使用Rclone上传网盘) · [Docker setup](https://github.com/tangyoha/telegram_media_downloader/wiki/Docker-English) · [Previous guide](https://github.com/tangyoha/telegram_media_downloader/wiki/Rclone/_history)
 
 ## Docker
 
-The release image includes rclone. Prepare the Compose file, `config.yaml` and `data.yaml` and pull the image as shown in the Docker guide. **Mount the rclone configuration directory before authorizing cloud access** so that credentials survive one-off containers.
+The release image includes rclone. Follow the Docker guide for the first launch. Quick setup creates `./settings/config.yaml`. With individual file mounts, edit the original `config.yaml` on the host. **Mount the rclone configuration directory before authorizing cloud access** so that credentials survive one-off containers.
 
 1. In the project directory, stop any running instance with `docker compose stop`. For a fresh setup, create a private directory with `mkdir -m 700 rclone-config`. Append this entry to the service's existing `volumes:` list in `docker-compose.yaml`. Keep all other mounts.
 
@@ -55,6 +55,6 @@ The release image includes rclone. Prepare the Compose file, `config.yaml` and `
 
 ## Native installation
 
-For Windows or source installations, [install rclone](https://rclone.org/downloads/), run `rclone config` and `rclone listremotes` as the user running the downloader and set `rclone_path` to the actual executable, for example `'D:\rclone\rclone.exe'` on Windows. Native installations do not need a container mount.
+For Windows, Linux, macOS or source installations, [install rclone](https://rclone.org/downloads/), run `rclone config` and `rclone listremotes` as the user running the downloader and set `rclone_path` to the actual executable, for example `'D:\rclone\rclone.exe'` on Windows. Native installations do not need a container mount.
 
 [Google Drive video from the original guide](https://www.youtube.com/watch?v=Sp9lG_BYlSg) · Credit to the original video creator. The screens may differ from the current release.
