@@ -1343,6 +1343,8 @@ async def check_new_messages(
                     _t("Listener paused. Position saved. Check the source before registering again or use /stop."),
                 )
             return node.listener_cursor
+        if node.listener_cursor == ChatDownloadConfig.HISTORY_END - 1:
+            return node.listener_cursor
         # Do not split an album at the poll budget. Cursor 0 denotes
         # an empty chat at registration and must include the first item.
         history = client.history(node.source_id, cursor=node.listener_cursor + 1)

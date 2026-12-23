@@ -19,7 +19,7 @@ _RUN = """id, history, peer, channel, chat_id, source, expr, scope, created,
           CASE WHEN scope='one' THEN
               (SELECT mid FROM download_results WHERE run=download_runs.id LIMIT 1)
           END,
-          forum, archive, saved, filtered, existing, failed"""
+          forum, archive, pending_retry, saved, filtered, existing, failed"""
 _ITEM = "mid, name, size, posted, reason, detail, status, topic_id, topic_name, path"
 _DAYS = 30
 
@@ -85,6 +85,7 @@ class TaskHistory:
                     {
                         "forum": "INTEGER NOT NULL DEFAULT 0",
                         "archive": "TEXT NOT NULL DEFAULT ''",
+                        "pending_retry": "INTEGER NOT NULL DEFAULT 0",
                     },
                 ),
                 (
@@ -197,6 +198,17 @@ class TaskHistory:
                 """UPDATE download_runs SET chat_id=?,channel=?,touched=?
                    WHERE owner=? AND history=? AND (chat_id IS NULL OR chat_id=?)""",
                 (chat_id, channel or "", int(time()), self.owner, history, chat_id),
+            )
+            if not result.rowcount:
+                raise WebError("history_not_found", 404)
+
+    def set_pending_retry(self, history: str, count: int) -> None:
+        """Record deferred reads separately from the four processed outcomes."""
+        with self._access(write=True) as db:
+            result = db.execute(
+                """UPDATE download_runs SET pending_retry=?,touched=?
+                   WHERE owner=? AND history=?""",
+                (count, int(time()), self.owner, history),
             )
             if not result.rowcount:
                 raise WebError("history_not_found", 404)
@@ -335,6 +347,7 @@ class TaskHistory:
             msg,
             forum,
             archive,
+            pending_retry,
             *counts,
         ) = row
         task = dict(
@@ -349,6 +362,7 @@ class TaskHistory:
             forum=bool(forum),
             archive=json.loads(archive) if archive else None,
             hideFileName=self.hidden,
+            pendingRetry=pending_retry,
             results=dict(zip(_STATUSES, counts)),
         )
         if scope == "one":

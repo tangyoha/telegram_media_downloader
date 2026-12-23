@@ -111,6 +111,54 @@ class BatchCompletionTests(IpcFixture):
         self.assertEqual(restored.last_read_message_id, 10)
         self.assertEqual(restored.ids_to_retry, [])
 
+    async def test_missing_retries_are_visible_across_restarts_and_recovery(self):
+        registry = self.app.task_registry = TaskRegistry(
+            self.app, self.client, md.add_download_task, md.download_chat_task
+        )
+        self.addAsyncCleanup(registry.close)
+        self.config.ids_to_retry = [4, 5]
+        self.app.update_config()
+        self.app.load_config()
+        self.engine.content = []
+        self.engine.messages.side_effect = Error("message_ids_empty")
+        await self.run_batch()
+        job = self.app.chat_download_config["source"].node.web_job
+        snapshot = job.snapshot()
+        self.assertEqual(snapshot["state"], "done")
+        self.assertEqual(snapshot["pendingRetry"], 2)
+        self.assertEqual(
+            snapshot["results"], dict(saved=0, filtered=0, existing=0, failed=0)
+        )
+        self.assertFalse(self.app.download_failed)
+        self.app.update_config()
+        self.app.load_config()
+        self.assertEqual(self.app.chat_download_config["source"].ids_to_retry, [4, 5])
+        self.assertEqual(registry.ledger.get(job.history)["pendingRetry"], 2)
+
+        self.engine.messages.side_effect = self.engine.lookup_ids
+        self.engine.content = [row(4), row(5)]
+        await self.run_batch()
+        recovered = self.app.chat_download_config["source"].node.web_job
+        self.assertEqual(recovered.snapshot()["pendingRetry"], 0)
+        self.assertEqual(registry.ledger.counts(recovered.history)["saved"], 2)
+        self.assertEqual(registry.ledger.get(job.history)["pendingRetry"], 2)
+
+    async def test_missing_retries_inside_scan_respect_its_limit_and_end(self):
+        self.engine.content = [row(9), row(11)]
+        rule = self.rule(limit=1)
+        rule.ids_to_retry = [8, 9, 10, 12, 13]
+        await self.run_batch()
+        self.assertEqual(rule.node.pending_retry_ids, {8})
+        self.engine.messages.assert_not_awaited()
+        self.app.update_config()
+        self.app.load_config()
+        rule = self.app.chat_download_config["source"]
+        self.assertEqual(rule.ids_to_retry, [8, 10, 12, 13])
+        rule.limit = 0
+        await self.run_batch()
+        self.assertEqual(rule.node.pending_retry_ids, {8, 10, 12})
+        self.engine.messages.assert_awaited_once_with(SRC, [8])
+
     async def test_unrelated_lookup_errors_do_not_split_or_discard_retries(self) -> None:
         for code in ("channel_private", "query_failed", "flood_wait", "rpc_bad_request"):
             with self.subTest(code=code):

@@ -22,6 +22,9 @@ from module.download_stat import (
 from module.user_message import Chat, UserMessage, SUPPORTED
 
 
+_MESSAGE_ID_ERRORS = ("message_ids_empty", "message_id_invalid")
+
+
 def engine_proxy(proxy):
     """None is explicit direct transport. A mapping goes through private IPC."""
     return local_proxy(proxy) or None
@@ -234,12 +237,21 @@ class RustUserClient:
                 raise ValueError("configured_peer_changed")
         return chat
 
+    def missing_read(self, exc: Exception, *, album: bool = False) -> bool:
+        """Recognize explicit source misses only at an idempotent read boundary."""
+        if not isinstance(exc, self._user_error):
+            return False
+        code = str(exc).lower()
+        return code in _MESSAGE_ID_ERRORS or code == "no_message" or (
+            album and code == "no_album"
+        )
+
     async def _retry_rows(self, chat_id: int, ids: list[int]) -> list[dict | None]:
         """Isolate invalid IDs while retaining missing retries in the checkpoint."""
         try:
             return await self.engine.messages(chat_id, ids)
         except self._user_error as exc:
-            if str(exc).lower() not in ("message_ids_empty", "message_id_invalid"):
+            if str(exc).lower() not in _MESSAGE_ID_ERRORS:
                 raise
             if len(ids) == 1:
                 return [None]

@@ -476,6 +476,7 @@ async def download_media(
     task_start_time: float = time.time()
     media_size = 0
     _media = None
+    reading_for_upload = False
     try:
         if isinstance(message, UserMessage) != isinstance(client, RustUserClient):
             raise ValueError("wrong_user_client")
@@ -515,6 +516,7 @@ async def download_media(
                     # Never start a second download after a Rust error.
                     if node.web_job:
                         node.web_job.pin_output(file_name)
+                    reading_for_upload = bool(node.upload_telegram_chat_id)
                     return await rust.download(
                         message,
                         media_id,
@@ -542,6 +544,10 @@ async def download_media(
             break
     except Exception as e:
         if isinstance(client, RustUserClient):
+            # The config uploader must distinguish a vanished source from
+            # an unverified output. This is still before any send attempt.
+            if reading_for_upload:
+                raise
             logger.error("User download failed ({})", user_problem(e))
             return DownloadStatus.FailedDownload, None
         logger.error("Bot attachment metadata failed ({})", type(e).__name__)
@@ -733,6 +739,7 @@ async def download_chat_task(
             pending = await client.get_messages(
                 chat_id=node.source_id or node.chat_id, message_ids=retry_ids
             )
+            node.pending_retry_ids.update(set(retry_ids) - {row.id for row in pending})
             for retry in pending:
                 yield retry, True
         async for current in messages_iter:
@@ -740,6 +747,7 @@ async def download_chat_task(
 
     # Share only the current album, never a prior task's cached caption.
     album_key = album_row = None
+    unavailable_album = False
     async for message, retrying in candidates():
         await node.wait_resume()
         if node.is_stop_transmission or not app.is_running:
@@ -747,8 +755,7 @@ async def download_chat_task(
         if not retrying and app.need_skip_message(chat_download_config, message.id):
             continue
         # Apply a source constraint before reading or populating caption caches.
-        # A missing retry is never marked done. An exception likewise leaves
-        # the original ID pending, and aborts this scan before later messages.
+        # Never evaluate a missing album caption as empty or reuse a stale one.
         await prepare_topic(client, app, node, message)
         allowed = eligible(node, message)
         reason = "unsupported" if not allowed else "filter"
@@ -760,17 +767,34 @@ async def download_chat_task(
             provider = message
             if message.media_group_id:
                 key = (retrying, cache, message.media_group_id)
-                if message.caption:
-                    album_key, album_row = key, message
-                else:
-                    if key != album_key:
+                if key != album_key:
+                    album_key, album_row, unavailable_album = key, None, False
+                    if not message.caption:
                         from module.user_delivery import album_context
 
-                        album_row = await album_context(
-                            client, node, [message], local_download=True
-                        )
-                        album_key = key
-                    provider = album_row or message
+                        try:
+                            album_row = await album_context(
+                                client, node, [message], local_download=True
+                            )
+                        except Exception as exc:
+                            if not client.missing_read(exc, album=True):
+                                raise
+                            unavailable_album = True
+                if unavailable_album:
+                    failed = DownloadStatus.FailedDownload
+                    node.record_download(message.id, failed)
+                    if not node.bot and node.web_origin == "config":
+                        node.pending_retry_ids.add(message.id)
+                        app.set_download_id(node, message.id, failed)
+                    else:
+                        # Manual tasks have no automatic retry checkpoint.
+                        node.total_task += 1
+                        node.stat(failed)
+                        receipt(app, node, message, failed)
+                    continue
+                if message.caption:
+                    album_row = message
+                provider = album_row or message
             caption = provider.caption
             if caption:
                 caption = validate_title(caption)
@@ -813,6 +837,15 @@ async def download_all_chat(client: pyrogram.Client):
             logger.warning("History task failed {}", delivery_feedback(e))
         finally:
             value.need_check = True
+            count = len(value.node.pending_retry_ids)
+            if count:
+                logger.warning("{} messages deferred for the next configured run", count)
+                job = value.node.web_job
+                if job and job.history:
+                    try:
+                        job.ledger.set_pending_retry(job.history, count)
+                    except Exception as exc:
+                        job.history_error(exc)
 
     async with asyncio.TaskGroup() as group:
         for key, value in app.chat_download_config.items():

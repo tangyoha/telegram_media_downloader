@@ -173,6 +173,7 @@ class TaskNode:
         self.success_download_task = 0
         self.skip_download_task = 0
         self.filtered_before_queue = 0
+        self.pending_retry_ids: set[int] = set()
         self.last_reply_time = time.time()
         self.last_edit_msg: str = ""
         self.total_download_byte = 0
@@ -390,6 +391,8 @@ class ChatDownloadConfig:
         # need storage
         self.download_filter: str = None
         self.ids_to_retry: list = []
+        # A vanished member must not turn a pending upload into a partial album.
+        self.retry_albums: set[tuple[int, ...]] = set()
         self.last_read_message_id = 0
         self.end_message_id = 0
         self.limit = 0
@@ -403,6 +406,14 @@ class ChatDownloadConfig:
         """Stop at the terminal checkpoint without suppressing pending retries."""
         if self.last_read_message_id == self.HISTORY_END:
             return
+        # IDs at or above the cursor are retried by this ordered scan. A
+        # deleted message leaves a gap instead of returning a lookup error.
+        unseen = {
+            mid for mid in self.ids_to_retry
+            if mid >= self.last_read_message_id
+            and (not node.end_offset_id or mid <= node.end_offset_id)
+        }
+        count = last = 0
         async for row in client.history(
             node.source_id or node.chat_id,
             cursor=self.last_read_message_id,
@@ -410,7 +421,14 @@ class ChatDownloadConfig:
             limit=node.limit,
             ascending=True,
         ):
+            count += 1
+            last = row.id
+            unseen.discard(last)
             yield row
+        # Do not count IDs beyond a truncated page as missing.
+        if node.limit and count >= node.limit:
+            unseen = {mid for mid in unseen if mid <= last}
+        node.pending_retry_ids.update(unseen)
 
 
 def get_config(config, key, default=None, val_type=str, verbose=True):
@@ -834,6 +852,19 @@ class Application:
             raise ConfigError("Expected a YAML mapping in data.yaml")
         rows = checked_rows(app_data.get("chat", []))
         self._merge_retries(app_data, rows)
+        by_peer = {peer_key(row["chat_id"]): row for row in rows}
+        for peer, rule in self.chat_download_config.items():
+            groups = by_peer.get(peer_key(peer), {}).get("retry_albums", [])
+            if not isinstance(groups, list):
+                raise ConfigError("Invalid pending album list")
+            remaining = set(rule.ids_to_retry)
+            rule.retry_albums.clear()
+            for group in groups:
+                ids = retry_ids(group)
+                if not 2 <= len(ids) <= 10 or sorted(ids) != group or not ids <= remaining:
+                    raise ConfigError("Invalid pending album members")
+                remaining.difference_update(ids)
+                rule.retry_albums.add(tuple(group))
         self.app_data = app_data
         return True
 
@@ -1009,6 +1040,14 @@ class Application:
             row = persisted.pop(peer_key(key), {})
             row.setdefault("chat_id", key)
             row["ids_to_retry"] = value.ids_to_retry
+            if value.retry_albums:
+                value.retry_albums = {
+                    group for group in value.retry_albums if unfinished_ids.issuperset(group)
+                }
+            if value.retry_albums:
+                row["retry_albums"] = [list(group) for group in sorted(value.retry_albums)]
+            else:
+                row.pop("retry_albums", None)
             active.append(row)
         self.app_data["chat"] = active + list(persisted.values())
 

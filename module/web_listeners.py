@@ -2,7 +2,7 @@
 
 import time
 
-from module.app import TaskNode, TaskType
+from module.app import ChatDownloadConfig, TaskNode, TaskType
 from module.user_client import operator_can_access
 from module.user_listeners import _closes_cycle
 from module.user_delivery import DeliveryNotStarted, batches, forward_batch
@@ -199,6 +199,8 @@ class WebListeners:
                 node.pause(True)
 
     async def _read(self, node, app):
+        if node.listener_cursor == ChatDownloadConfig.HISTORY_END - 1:
+            return
         source = await self.client.get_chat(node.source_id)
         target = await self.client.get_chat(node.upload_telegram_chat_id)
         await check_endpoints(self.client, source, target)

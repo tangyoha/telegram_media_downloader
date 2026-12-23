@@ -392,9 +392,10 @@ async def run_upload_history(client, app, node, rule, download, save_text):
     async def retry_rows():
         ids = sorted(i for i in set(rule.ids_to_retry) if i < node.start_offset_id)
         for start in range(0, len(ids), 128):
-            for item in await client.get_messages(
-                node.source_id, ids[start : start + 128]
-            ):
+            requested = ids[start : start + 128]
+            found = await client.get_messages(node.source_id, requested)
+            node.pending_retry_ids.update(set(requested) - {item.id for item in found})
+            for item in found:
                 yield item
 
     async def scan():
@@ -402,12 +403,37 @@ async def run_upload_history(client, app, node, rule, download, save_text):
             if not app.need_skip_message(rule, row.id):
                 yield row
 
+    required = {mid: group for group in rule.retry_albums for mid in group}
+
+    def defer(rows: list[UserMessage], *, partial: bool = False) -> None:
+        # No send has begun. A partial set of local receipts cannot authorize
+        # a partial album, even if a later lookup also omits a missing member.
+        ids = tuple(row.id for row in rows)
+        if len(ids) > 1 and not partial:
+            rule.retry_albums.difference_update(required[i] for i in ids if i in required)
+            rule.retry_albums.add(ids)
+        node.pending_retry_ids.update(ids)
+        for mid in ids:
+            node.record_download(mid, DownloadStatus.FailedDownload)
+            app.set_download_id(node, mid, DownloadStatus.FailedDownload)
+        app.update_config()
+
     for stream in (retry_rows(), scan()):
         async for rows in batches(stream):
             await node.wait_resume()
             if node.is_stop_transmission or not app.is_running:
                 return
-            chosen = await select_batch(client, app, node, rows)
+            ids = {row.id for row in rows}
+            if any(not ids.issuperset(required[mid]) for mid in ids if mid in required):
+                defer(rows, partial=True)
+                continue
+            try:
+                chosen = await select_batch(client, app, node, rows)
+            except Exception as exc:
+                if not rows[0].media_group_id or not client.missing_read(exc, album=True):
+                    raise
+                defer(rows)
+                continue
             states = {row.id: DownloadStatus.SkipDownload for row in rows}
             ready = []
             for row in chosen:
@@ -418,11 +444,22 @@ async def run_upload_history(client, app, node, rule, download, save_text):
                     start = partial(
                         download, client, row, app.media_types, app.file_formats, node
                     )
-                    result = (
-                        await transfers.submit(node, start)
-                        if transfers is not None
-                        else await start()
-                    )
+                    try:
+                        result = (
+                            await transfers.submit(node, start)
+                            if transfers is not None
+                            else await start()
+                        )
+                    except Exception as exc:
+                        # The SDK may finish cancelling a paused read after the
+                        # operator stopped it. Leave the checkpoint untouched.
+                        if node.is_stop_transmission or not app.is_running:
+                            return
+                        if not client.missing_read(exc):
+                            raise
+                        defer(rows)
+                        ready = None
+                        break
                     if result is None or await stopped():
                         return
                     state, _ = result
@@ -437,6 +474,8 @@ async def run_upload_history(client, app, node, rule, download, save_text):
                 states[row.id] = state
                 if row.receipt or not row.media:
                     ready.append(row)
+            if ready is None:
+                continue
             if await stopped():
                 return
             if ready:

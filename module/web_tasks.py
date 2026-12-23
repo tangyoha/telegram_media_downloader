@@ -288,6 +288,7 @@ class Job:
             archive=n.archive,
             hideFileName=bool(self.ledger and self.ledger.hidden),
             results=self.results if self.history else None,
+            pendingRetry=len(n.pending_retry_ids),
             filter=self.expression,
             range=self.scope if self.kind == "download" else None,
             version=self.version,

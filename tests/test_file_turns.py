@@ -533,4 +533,5 @@ class TestDeliveryTurns(IpcFixture):
         e.download.assert_awaited_once()
         e.deliver.assert_not_awaited()
         self.assertFalse(self.app.download_failed)
+        self.assertFalse(rule.node.pending_retry_ids)
         self.assertEqual(rule.finish_task, 0)

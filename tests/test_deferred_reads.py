@@ -1,0 +1,242 @@
+"""Offline reads may disappear before a transfer. Sends must stay strict."""
+
+import asyncio
+from unittest.mock import AsyncMock, patch
+
+import media_downloader as md
+from module import bot
+from module.app import ChatDownloadConfig, TaskNode
+from module.config_yaml import ConfigError
+from module.web_listeners import WebListeners
+from module.web_transfers import WebTransfers
+from tests.test_user_ipc import DST, OWNER, SRC, Error, IpcFixture, row
+
+
+class DeferredReads(IpcFixture):
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        await self.connected()
+
+    def sent(self):
+        return [
+            [member["message_id"] for member in call.args[3]]
+            for call in self.engine.deliver.await_args_list
+        ]
+
+    def reload(self):
+        self.app.update_config()
+        self.app.load_config()
+        return self.app.chat_download_config["source"]
+
+    async def test_missing_album_caption_defers_before_filter_then_rechecks(self):
+        rule = self.rule(download_filter="caption == 'allowed'")
+        engine = self.engine
+        engine.content = [
+            row(8, group_id="42", text=""),
+            row(9, group_id="42", text=""),
+            row(10, text="allowed"),
+        ]
+        self.app.set_caption_name("source", "42", "allowed")
+        engine.album.side_effect = Error("no_album")
+        await md.download_all_chat(self.client)
+        self.assertFalse(self.app.download_failed)
+        self.assertEqual(rule.node.pending_retry_ids, {8, 9})
+        engine.album.assert_awaited_once()
+        message, node = md.queue.get_nowait()
+        self.assertEqual(message.id, 10)
+        self.assertTrue(md.queue.empty())
+        await md.consume_download(self.client, message, node)
+        md.queue.task_done()
+        self.assertTrue(node.is_finish())
+        restored = self.reload()
+        self.assertEqual(restored.last_read_message_id, 11)
+        self.assertEqual(restored.ids_to_retry, [8, 9])
+        engine.content.insert(0, row(7, group_id="42", text="blocked"))
+        engine.album.side_effect = engine.group
+        await md.download_all_chat(self.client)
+        self.assertTrue(md.queue.empty())
+        self.assertFalse(self.app.download_failed)
+        self.assertEqual(self.reload().ids_to_retry, [])
+        engine.download.assert_awaited_once()
+
+    async def test_manual_album_failure_has_a_final_result_and_no_config_retry(self):
+        rule = self.rule()
+        node = TaskNode("source")
+        node.web_origin = "web"
+        self.engine.content = [row(8, group_id="42", text=""), row(9)]
+        self.engine.album.side_effect = Error("message_id_invalid")
+        await md.download_chat_task(self.client, ChatDownloadConfig(), node)
+        message, _ = md.queue.get_nowait()
+        self.assertEqual(message.id, 9)
+        await md.consume_download(self.client, message, node)
+        md.queue.task_done()
+        self.assertTrue(node.is_finish())
+        self.assertEqual((node.failed_download_task, node.success_download_task), (1, 1))
+        self.assertEqual(rule.finish_task, 0)
+        self.assertEqual(self.reload().ids_to_retry, [])
+
+    async def test_upload_lost_mid_album_is_atomic_across_partial_retry(self):
+        engine = self.engine
+        rule = self.rule(upload_telegram_chat_id="target")
+        first = row(8, "photo", group_id="42")
+        second = row(9, group_id="42")
+        engine.content = [first, second, row(10)]
+
+        async def disappear(chat, mid, *args, **kwargs):
+            if mid == 9:
+                raise Error("no_message")
+            return await engine.save(chat, mid, *args, **kwargs)
+
+        engine.download.side_effect = disappear
+        transfers = self.app.web_transfers = WebTransfers(
+            1, md.consume_download, running=lambda: self.app.is_running
+        )
+        worker = asyncio.create_task(transfers.run())
+        try:
+            async with asyncio.timeout(5):
+                await md.download_all_chat(self.client)
+                await transfers.join()
+        finally:
+            transfers.close()
+            worker.cancel()
+            await asyncio.gather(worker, return_exceptions=True)
+            self.app.web_transfers = None
+        self.assertFalse(self.app.download_failed)
+        self.assertEqual(self.sent(), [[10]])
+        self.assertEqual(rule.node.pending_retry_ids, {8, 9})
+        self.app.load_config()
+        restored = self.app.chat_download_config["source"]
+        self.assertEqual(restored.last_read_message_id, 11)
+        self.assertEqual(restored.ids_to_retry, [8, 9])
+        self.assertEqual(restored.retry_albums, {(8, 9)})
+
+        engine.download.side_effect = engine.save
+        engine.content = [first, row(11)]
+        await md.download_all_chat(self.client)
+        self.assertEqual(self.sent(), [[10], [11]])
+        self.assertEqual(restored.node.pending_retry_ids, {8, 9})
+        self.assertEqual(self.reload().retry_albums, {(8, 9)})
+        engine.content = [first, second, row(11)]
+        await md.download_all_chat(self.client)
+        self.assertEqual(self.sent(), [[10], [11], [8, 9]])
+        self.assertEqual(self.reload().ids_to_retry, [])
+        self.assertNotIn("retry_albums", self.app.app_data["chat"][0])
+        self.assertFalse(self.app.download_failed)
+
+    async def test_upload_missing_album_and_missing_old_retry_keep_new_messages(self):
+        rule = self.rule(upload_telegram_chat_id="target")
+        rule.ids_to_retry = [4, 5]
+        self.engine.content = [
+            row(4),
+            row(8, group_id="42"),
+            row(9, group_id="42"),
+            row(10),
+        ]
+        self.engine.album.side_effect = Error("message_ids_empty")
+        await md.download_all_chat(self.client)
+        self.assertFalse(self.app.download_failed)
+        self.assertEqual(self.sent(), [[4], [10]])
+        self.assertEqual(rule.node.pending_retry_ids, {5, 8, 9})
+        self.assertEqual(self.reload().ids_to_retry, [5, 8, 9])
+
+    async def test_single_upload_retry_applies_filter_and_never_resends_success(self):
+        rule = self.rule(upload_telegram_chat_id="target", download_filter="caption == 'allowed'")
+        engine = self.engine
+        engine.content = [row(8, text="allowed"), row(9, text="allowed")]
+
+        async def disappear(chat, mid, *args, **kwargs):
+            if mid == 8:
+                raise Error("message_id_invalid")
+            return await engine.save(chat, mid, *args, **kwargs)
+
+        engine.download.side_effect = disappear
+        await md.download_all_chat(self.client)
+        self.assertEqual(self.sent(), [[9]])
+        self.assertEqual(rule.node.pending_retry_ids, {8})
+        self.assertEqual(self.reload().ids_to_retry, [8])
+        self.assertNotIn("retry_albums", self.app.app_data["chat"][0])
+        engine.content[0]["text"] = "blocked"
+        engine.download.side_effect = engine.save
+        await md.download_all_chat(self.client)
+        self.assertEqual(self.sent(), [[9]])
+        self.assertEqual(self.reload().ids_to_retry, [])
+        self.assertFalse(self.app.download_failed)
+
+    async def test_topic_lookup_error_is_not_a_media_read_miss(self):
+        rule = self.rule(upload_telegram_chat_id="target")
+        self.engine.content = [row(8), row(9)]
+        with patch.object(md, "prepare_topic", side_effect=Error("message_id_invalid")):
+            await md.download_all_chat(self.client)
+        self.assertTrue(self.app.download_failed)
+        self.assertEqual(rule.finish_task, 0)
+        self.assertFalse(rule.node.pending_retry_ids)
+        self.engine.download.assert_not_awaited()
+        self.engine.deliver.assert_not_awaited()
+
+    async def test_non_missing_reads_and_all_send_errors_still_abort(self):
+        engine = self.engine
+        for operation, error in (
+            ("album", Error("channel_private")),
+            ("album", ValueError("no_album")),
+            ("download", Error("network")),
+            ("download", Error("rpc_bad_request")),
+            ("download", Error("no_album")),
+            ("download", ValueError("no_message")),
+            ("deliver", Error("send_unknown")),
+            ("deliver", Error("message_id_invalid")),
+        ):
+            with self.subTest(operation=operation, error=error):
+                self.app.download_failed = False
+                rule = self.rule(upload_telegram_chat_id="target")
+                engine.content = [row(8, group_id="42", text=""), row(9)]
+                engine.deliver.reset_mock()
+                engine.download.reset_mock()
+                engine.album.side_effect = engine.group
+                engine.download.side_effect = engine.save
+                engine.deliver.side_effect = None
+                getattr(engine, operation).side_effect = error
+                await md.download_all_chat(self.client)
+                self.assertTrue(self.app.download_failed)
+                self.assertFalse(rule.node.pending_retry_ids)
+                self.assertEqual(rule.finish_task, 0)
+                self.assertNotIn(9, [call.args[1] for call in engine.download.await_args_list])
+                self.assertEqual(engine.deliver.await_count, int(operation == "deliver"))
+
+    def test_invalid_pending_album_data_does_not_expand_retry_scope(self):
+        self.rule()
+        for groups in ([[4]], [[4, 7]], [[4, 4]], [[4, 5], [5, 6]], [[5, 4]], True):
+            with self.subTest(groups=groups), self.assertRaises(ConfigError):
+                self.app.assign_app_data(
+                    {"chat": [dict(chat_id="source", ids_to_retry=[4, 5, 6], retry_albums=groups)]}
+                )
+
+    async def test_bot_listener_stops_at_maximum_after_restart(self):
+        end = 2**31 - 1
+        b = self.attach_bot()
+        node = TaskNode(SRC, from_user_id=OWNER, upload_telegram_chat_id=DST)
+        node.upload_user = self.client
+        b.listeners.register(node, end - 1)
+        self.engine.content = [row(end)]
+        self.assertEqual(await bot.check_new_messages(self.client, SRC, node), end)
+        restored = next(b.listeners.restore(b))
+        self.assertEqual(await bot.check_new_messages(self.client, SRC, restored), end)
+        self.assertEqual(self.engine.cursors, [(SRC, end, 0, True, 0)])
+        self.assertEqual(self.sent(), [[end]])
+
+    async def test_web_listener_stops_at_maximum_after_restart(self):
+        end = 2**31 - 1
+        listeners = WebListeners(self.client)
+        node = TaskNode(SRC, upload_telegram_chat_id=DST)
+        node.source_id = SRC
+        node.listener_mode = "copy"
+        node.upload_user = self.client
+        listeners.register(node, end - 1)
+        self.engine.permissions = AsyncMock(return_value=dict(present=True, post=True))
+        self.engine.content = [row(end)]
+        await listeners.poll(node, self.app)
+        restored = next(listeners.restore())
+        await listeners.poll(restored, self.app)
+        self.assertEqual(restored.listener_cursor, end)
+        self.assertFalse(restored.listener_blocked)
+        self.assertEqual(self.engine.cursors, [(SRC, end, 0, True, 0)])
+        self.assertEqual(self.sent(), [[end]])
