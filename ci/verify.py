@@ -48,15 +48,15 @@ def prepare(folder, minor, wheels, bundle):
     run("uv", "venv", "--python", minor, env)
     python = env / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
     install = ("uv", "pip", "install", "--python", python)
-    requirements = ["-r", "runtime-requirements.txt"]
+    requirements = ["-r", "requirements/runtime.txt"]
     if not bundle:
-        requirements.extend(["-r", "dev-requirements.txt"])
+        requirements.extend(["-r", "requirements/dev.txt"])
     run(*install, *requirements)
     flags = ["--only-binary", ":all:"]
     if wheels is not None:
         # uv can reuse an older wheel by name/version from --find-links.
         flags.extend(["--no-cache", "--no-index", "--find-links", wheels.resolve()])
-    run(*install, *flags, "-r", "requirements-rust.txt")
+    run(*install, *flags, "-r", "requirements/engine.txt")
     if bundle:
         run(*install, "pyinstaller==6.22.3")
     run("uv", "pip", "check", "--python", python)
@@ -111,15 +111,16 @@ def stage(folder):
         )
     for name in (
         "media_downloader.py",
-        "media_downloader.spec",
         "LICENSE",
         "pyproject.toml",
         "setup.py",
         "MANIFEST.in",
-        "runtime-requirements.txt",
-        "requirements-rust.txt",
+        "requirements/runtime.txt",
+        "requirements/engine.txt",
     ):
-        shutil.copyfile(ROOT / name, tree / name)
+        target = tree / name
+        target.parent.mkdir(exist_ok=True)
+        shutil.copyfile(ROOT / name, target)
     for name in ("config", "data"):
         shutil.copyfile(
             tree / "examples" / (name + ".example.yaml"), tree / (name + ".yaml")
@@ -197,7 +198,7 @@ def build_bundle(folder, python, out, target, worker_sha):
         "PyInstaller",
         "--noconfirm",
         "--clean",
-        "media_downloader.spec",
+        "tools/media_downloader.spec",
         cwd=tree,
     )
     bundle = tree / "dist/tdl"
@@ -230,7 +231,7 @@ def main():
     parser.add_argument("--artifacts", type=Path)
     parser.add_argument("--tag")
     args = parser.parse_args()
-    if (ROOT / "requirements-rust.txt").read_text(
+    if (ROOT / "requirements/engine.txt").read_text(
         "utf-8"
     ).strip() != "tmd-grammers==" + ENGINE:
         raise SystemExit("Mismatched engine pin")

@@ -3,7 +3,7 @@ install:
 	python -m pip install -r requirements.txt
 
 dev_install: install
-	python -m pip install -r dev-requirements.txt
+	python -m pip install -r requirements/dev.txt
 
 check:
 	python -m ruff check module utils tests tools ci media_downloader.py setup.py

@@ -1,4 +1,5 @@
 # New installs only. Keep your current Compose file and mounts when upgrading.
+# From the repository root: docker compose --project-directory . -f docker/quick.yaml up -d --build
 services:
   telegram_media_downloader:
     build:

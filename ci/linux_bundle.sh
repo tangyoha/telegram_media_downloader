@@ -36,5 +36,5 @@ docker run --rm --pull never --platform "linux/$arch" \
     exec /opt/python/cp312-cp312/bin/python ci/verify.py bundle --out /out "$@"
   ' -- --target "$target" "$@"
 # The host-side first-run smoke test also reads the generated YAML.
-uv run --no-project --python 3.12 --with "$(grep '^ruamel\.yaml==' runtime-requirements.txt)" \
+uv run --no-project --python 3.12 --with "$(grep '^ruamel\.yaml==' requirements/runtime.txt)" \
   python ci/verify.py test-bundle --target "$target"

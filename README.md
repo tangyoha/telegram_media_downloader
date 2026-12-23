@@ -97,11 +97,11 @@ Open the URL printed in the terminal. Find `web_login_secret` in `tdl/config.yam
 
 ### Docker
 
-Use Docker Compose v2. Run these commands in the source directory containing `docker-compose.quick.yaml`.
+Use Docker Compose v2. Run these commands in the source directory containing `docker/quick.yaml`.
 
 ```sh
-docker compose -f docker-compose.quick.yaml up -d --build
-docker compose -f docker-compose.quick.yaml logs -f
+docker compose --project-directory . -f docker/quick.yaml up -d --build
+docker compose --project-directory . -f docker/quick.yaml logs -f
 ```
 
 Open the address printed in the logs. Find `web_login_secret` in `settings/config.yaml`. Press Ctrl+C to stop following the logs and leave the service running. [Docker guide](https://github.com/tangyoha/telegram_media_downloader/wiki/Docker-English) · [Synology NAS in Chinese](https://github.com/tangyoha/telegram_media_downloader/wiki/使用群晖的docker安装-telegram_media_downloader)
@@ -155,7 +155,7 @@ Leave `chat: []` for individual links. The app saves your Telegram authorization
 
 ## Contributing
 
-[Report a bug](https://github.com/tangyoha/telegram_media_downloader/issues) or submit a pull request. See the [contributing guide](./CONTRIBUTING.md) for development and test instructions and read the [code of conduct](./CODE_OF_CONDUCT.md).
+[Report a bug](https://github.com/tangyoha/telegram_media_downloader/issues) or submit a pull request. See the [contributing guide](./.github/CONTRIBUTING.md) for development and test instructions and read the [code of conduct](./.github/CODE_OF_CONDUCT.md).
 
 ## Sponsor
 

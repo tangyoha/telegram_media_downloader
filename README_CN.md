@@ -97,11 +97,11 @@ tar -xzf "$archive" && cd tdl && ./tdl --check-runtime && ./tdl
 
 ### Docker
 
-在包含 `docker-compose.quick.yaml` 的完整源码目录运行。需要 Docker Compose v2。
+在包含 `docker/quick.yaml` 的完整源码目录运行。需要 Docker Compose v2。
 
 ```sh
-docker compose -f docker-compose.quick.yaml up -d --build
-docker compose -f docker-compose.quick.yaml logs -f
+docker compose --project-directory . -f docker/quick.yaml up -d --build
+docker compose --project-directory . -f docker/quick.yaml logs -f
 ```
 
 打开日志里的地址，在 `settings/config.yaml` 查看 `web_login_secret`。按 Ctrl+C 可退出日志，容器继续运行。[Docker 详细教程](https://github.com/tangyoha/telegram_media_downloader/wiki/Docker) · [群晖 NAS](https://github.com/tangyoha/telegram_media_downloader/wiki/使用群晖的docker安装-telegram_media_downloader)
@@ -155,7 +155,7 @@ python3 -m venv .venv
 
 ## 贡献
 
-欢迎[报告问题](https://github.com/tangyoha/telegram_media_downloader/issues)或提交代码。开发与测试步骤见[贡献指南](./CONTRIBUTING.md)和[行为准则](./CODE_OF_CONDUCT.md)。
+欢迎[报告问题](https://github.com/tangyoha/telegram_media_downloader/issues)或提交代码。开发与测试步骤见[贡献指南](./.github/CONTRIBUTING.md)和[行为准则](./.github/CODE_OF_CONDUCT.md)。
 
 ## 赞助
 
