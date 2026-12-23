@@ -2,6 +2,7 @@
 
 import asyncio
 import configparser
+from contextlib import asynccontextmanager
 from enum import Enum, auto
 import hashlib
 import importlib
@@ -99,21 +100,24 @@ def _compress(source: Path, folder: str):
     return target
 
 
+def _digest(path: Path, name: str = "sha256") -> str:
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, name).hexdigest()
+
+
 def _matches(source: Path, metadata: dict, *, allow_size_only: bool = False) -> bool:
-    if metadata.get("Size") != source.stat().st_size or metadata.get("IsDir"):
+    size = metadata.get("Size")
+    if type(size) is not int or size != source.stat().st_size or metadata.get("IsDir"):
         return False
     hashes = metadata.get("Hashes") or {}
     for name in ("sha256", "sha1"):
         if hashes.get(name):
-            with source.open("rb") as stream:
-                return (
-                    hashlib.file_digest(stream, name).hexdigest()
-                    == hashes[name].lower()
-                )
+            return _digest(source, name) == hashes[name].lower()
     return allow_size_only
 
 
-async def _rclone_output(config: CloudDriveConfig, *args: str) -> bytes:
+@asynccontextmanager
+async def _query(config: CloudDriveConfig, *args: str):
     query = await asyncio.create_subprocess_exec(
         config.rclone_path,
         *args,
@@ -121,7 +125,7 @@ async def _rclone_output(config: CloudDriveConfig, *args: str) -> bytes:
         stderr=asyncio.subprocess.DEVNULL,
     )
     try:
-        result, _ = await query.communicate()
+        yield query
     finally:
         if query.returncode is None:
             try:
@@ -129,7 +133,30 @@ async def _rclone_output(config: CloudDriveConfig, *args: str) -> bytes:
             except ProcessLookupError:
                 pass
             await query.communicate()
-    return result if query.returncode == 0 else b""
+
+
+async def _rclone_output(config: CloudDriveConfig, *args: str) -> bytes:
+    async with _query(config, *args) as query:
+        result, _ = await query.communicate()
+        return result if query.returncode == 0 else b""
+
+
+async def _readback(config: CloudDriveConfig, folder: str, path: Path) -> _UploadResult:
+    """Read custom chunk layouts through rclone. This cannot prove independence."""
+    target = folder.rstrip("/") + "/" + path.name
+    digest = hashlib.sha256()
+    remaining = path.stat().st_size
+    async with _query(config, "cat", "--", target) as query:
+        while block := await query.stdout.read(256 * 1024):
+            remaining -= len(block)
+            if remaining < 0:
+                return _UploadResult.FAILED
+            digest.update(block)
+        if await query.wait() or remaining:
+            return _UploadResult.FAILED
+    if digest.hexdigest() == await asyncio.to_thread(_digest, path):
+        return _UploadResult.VERIFIED
+    return _UploadResult.FAILED
 
 
 async def _rclone_json(config: CloudDriveConfig, *args: str) -> dict:
@@ -172,11 +199,9 @@ def _chunker_result(
     path: Path,
     metadata: dict,
     options: configparser.SectionProxy,
-) -> _UploadResult:
+) -> _UploadResult | None:
     """Verify the default chunker v1 layout without trusting a cached index hash."""
-    hashes = metadata.get("Hashes") or {}
-    sha1 = hashes.get("sha1")
-    if not sha1 or index.is_symlink() or index.stat().st_size > 4096:
+    if index.is_symlink() or index.stat().st_size > 4096:
         return _UploadResult.FAILED
     try:
         info = json.loads(index.read_bytes())
@@ -184,11 +209,7 @@ def _chunker_result(
         return _UploadResult.FAILED
     count = info.get("nchunks") if isinstance(info, dict) else None
     size = metadata["Size"]
-    if (
-        type(count) is not int
-        or not 2 <= count <= size
-        or info != {"ver": 1, "size": size, "nchunks": count, "sha1": sha1}
-    ):
+    if type(count) is not int or not 2 <= count <= size:
         return _UploadResult.FAILED
     if (
         options.get("name_format", "*.rclone_chunk.###") != "*.rclone_chunk.###"
@@ -196,8 +217,16 @@ def _chunker_result(
         or options.get("meta_format", "simplejson") != "simplejson"
         or options.get("transactions", "rename") != "rename"
     ):
-        return _UploadResult.VERIFIED
-    digest = hashlib.sha256() if hashes.get("sha256") else hashlib.sha1()
+        return None  # Only rclone knows how to reassemble this layout.
+    # The default index often contains only MD5. Verify the real parts
+    # against the payload with SHA-256 instead of trusting the index digest.
+    key = "sha1" if "sha1" in info else "md5"
+    pattern = r"[0-9a-f]{40}" if key == "sha1" else r"[0-9a-f]{32}"
+    if not re.fullmatch(pattern, info.pop(key, "")):
+        return _UploadResult.FAILED
+    if info != {"ver": 1, "size": size, "nchunks": count}:
+        return _UploadResult.FAILED
+    digest = hashlib.sha256()
     total = 0
     for number in range(1, count + 1):
         part = index.with_name(f"{index.name}.rclone_chunk.{number:03d}")
@@ -209,7 +238,7 @@ def _chunker_result(
         total += length
         with part.open("rb") as stream:
             hashlib.file_digest(stream, lambda: digest)
-    if total == size and digest.hexdigest() == hashes[digest.name].lower():
+    if total == size and digest.hexdigest() == _digest(path):
         return _UploadResult.INDEPENDENT
     return _UploadResult.FAILED
 
@@ -222,10 +251,10 @@ def _physical_copy(
     metadata: dict,
     *,
     chunker: configparser.SectionProxy | None,
-) -> _UploadResult:
+) -> _UploadResult | None:
     """A wrapper root is virtual. Check actual files, including their contents."""
     for root in roots:
-        base = Path(root.strip('"') if os.name == "nt" else root)
+        base = Path(root)
         if not base.is_absolute():
             continue
         candidate = base / relative / path.name
@@ -246,6 +275,7 @@ async def _remote_result(
     metadata: dict,
     *,
     transferred: bool,
+    exact: bool,
 ) -> _UploadResult:
     """Classify a verified destination without relying on IsLocal alone."""
     backend = await _rclone_json(config, "backend", "features", "--", folder)
@@ -260,6 +290,9 @@ async def _remote_result(
         if local is True and name in ("", "local", ":local")
         else await _backend_type(config, name)
     )
+    hashes = metadata.get("Hashes") or {}
+    if not exact and not (hashes.get("sha256") or hashes.get("sha1")) and kind != "chunker":
+        return _UploadResult.FAILED
     if local is True and kind == "local" and not features.get("UnWrap"):
         if not root or not Path(root).is_absolute():
             return _UploadResult.FAILED
@@ -279,19 +312,21 @@ async def _remote_result(
         if options.get(name, "type", fallback="") != kind or root is None:
             return _UploadResult.FAILED
         if kind == "union":
-            roots = shlex.split(options[name]["upstreams"], posix=os.name != "nt")
+            bases = shlex.split(options[name]["upstreams"], posix=os.name != "nt")
         else:
-            base = options[name]["remote"]
-            if not Path(base).is_absolute() and local is True:
-                # A hasher may itself wrap a named alias. Let rclone resolve
-                # that alias, and verify the physical file below it separately.
+            bases = [options[name]["remote"]]
+        roots = []
+        for base in bases:
+            base = base.strip('"') if os.name == "nt" else base
+            if not Path(base).is_absolute():
+                # A union need not advertise IsLocal even for local aliases.
                 inner = await _rclone_json(config, "backend", "features", "--", base)
                 flags = inner.get("Features", {})
                 if flags.get("IsLocal") is not True or flags.get("UnWrap"):
-                    return _UploadResult.FAILED
+                    continue
                 base = inner.get("Root") or ""
-            roots = [base]
-        return await asyncio.to_thread(
+            roots.append(base)
+        result = await asyncio.to_thread(
             _physical_copy,
             roots,
             root.lstrip("/"),
@@ -300,6 +335,9 @@ async def _remote_result(
             metadata,
             chunker=options[name] if kind == "chunker" else None,
         )
+        if result is None:
+            return await _readback(config, folder, path)
+        return result
     if (
         local is not False
         or not kind
@@ -414,14 +452,17 @@ async def _rclone(
         "--",
         target,
     )
-    if not await asyncio.to_thread(_matches, path, metadata, allow_size_only=exact):
+    # Missing SHA is allowed past this gate only for further verification.
+    if not await asyncio.to_thread(
+        _matches, path, metadata, allow_size_only=exact or not local
+    ):
         return _UploadResult.FAILED
     if local:
         if Path(target).samefile(source) or Path(target).samefile(path):
             return _UploadResult.FAILED
         return _UploadResult.INDEPENDENT
     return await _remote_result(
-        config, folder, source, path, metadata, transferred=transferred
+        config, folder, source, path, metadata, transferred=transferred, exact=exact
     )
 
 

@@ -152,7 +152,7 @@ New retries store the numeric source and destination in `retry_route` in `data.y
 
 `caption` filters read the original caption, including URLs and line breaks. File names still replace unsafe path characters. Update any expressions that relied on underscores replacing punctuation.
 
-An rclone dry run does not count as a successful upload. With deletion enabled, the app keeps the original and reports an upload failure if the destination points to the source or it cannot verify a separate copy.
+An rclone dry run does not count as a successful upload. The app skips existing targets even when the environment sets `RCLONE_NO_CHECK_DEST`. Avoid conflicting remote types in the configuration file and environment. With deletion enabled, the app keeps the original and reports an upload failure if the destination points to the source or it cannot verify a separate copy.
 
 ### Forum topic selection and archiving
 

@@ -332,6 +332,9 @@ class CloudStorageTests(unittest.IsolatedAsyncioTestCase):
         for cleanup, fresh, body, layout, ok in (
             (False, True, b"fe", "", True),
             (False, False, b"fe", "start_from = 0", True),
+            (False, False, b"ke", "name_format = *.part.###", False),
+            (False, False, b"f", "start_from = 0", False),
+            (False, False, b"fee", "start_from = 0", False),
             (False, False, b"ke", "", False),
             (False, True, b"ke", "", False),
             (True, True, b"fe", "start_from = 0", False),
@@ -348,6 +351,10 @@ class CloudStorageTests(unittest.IsolatedAsyncioTestCase):
             else:
                 part.write_bytes(body)
             conf = f"[test]\ntype = chunker\nremote = {backup}\n{layout}\n"
+            readback = self.finished(0)
+            readback.stdout = asyncio.StreamReader()
+            readback.stdout.feed_data(b"sa" + (body or b""))
+            readback.stdout.feed_eof()
             with (
                 self.subTest(cleanup=cleanup, fresh=fresh, body=body, layout=layout),
                 patch(
@@ -364,6 +371,7 @@ class CloudStorageTests(unittest.IsolatedAsyncioTestCase):
                         ),
                         self.output(b"test: chunker\n"),
                         self.output(conf.encode()),
+                        readback,
                     ],
                 ),
             ):

@@ -161,6 +161,42 @@ async def smoke():
         assert await upload() and not original.exists()
         assert subprocess.check_output(["rclone","cat","split:/"+original.name])==payload
 
+        # Resolve named upstreams, and validate bytes even if the index
+        # has only the default MD5 or lies about a custom chunk layout.
+        (base/"union-a").mkdir()
+        (base/"union-b").mkdir()
+        with config.open("a") as stream:
+            stream.write(
+                f"[storeA]\\ntype = alias\\nremote = {base}/union-a\\n"
+                f"[storeB]\\ntype = alias\\nremote = {base}/union-b\\n"
+                "[viaunion]\\ntype = union\\nupstreams = storeA: storeB:\\n"
+                "[viachunk]\\ntype = chunker\\nremote = backup:\\nchunk_size = 128k\\nhash_type = sha1\\n"
+                f"[defaultsplit]\\ntype = chunker\\nremote = {remote}\\nchunk_size = 128k\\n"
+                f"[customsplit]\\ntype = chunker\\nremote = {remote}\\nchunk_size = 128k\\nhash_type = sha1\\nname_format = *.part.###\\n"
+            )
+        payload=b"abcdefghij"*25000
+        for dest in ("viaunion","viachunk","defaultsplit","customsplit"):
+            cfg.remote_dir=dest+":"
+            cfg.after_upload_file_delete=False
+            original=source/(dest+".bin")
+            original.write_bytes(payload)
+            assert await upload() and await upload(), dest
+            assert original.read_bytes()==payload
+            assert subprocess.check_output(["rclone","cat",dest+":/"+original.name])==payload
+            if dest in ("customsplit","defaultsplit"):
+                suffix=".part.002" if dest=="customsplit" else ".rclone_chunk.002"
+                part=remote/(original.name+suffix)
+                saved=part.read_bytes()
+                part.write_bytes(b"x"*len(saved))
+                assert not await upload() and original.read_bytes()==payload, dest
+                part.write_bytes(saved)
+            cfg.after_upload_file_delete=True
+            if dest=="customsplit":
+                assert not await upload() and original.read_bytes()==payload
+            else:
+                assert await upload() and not original.exists(), dest
+                assert subprocess.check_output(["rclone","cat",dest+":/"+original.name])==payload
+
         # The same directory can also be exposed over a network filesystem.
         password=secrets.token_hex(24)
         encoded=subprocess.check_output(["rclone","obscure","-"],input=password,text=True)
