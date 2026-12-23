@@ -18,6 +18,9 @@ web_port: 5000
 # telegram_user_id: 123456789
 # bot_token: "token_from_BotFather"
 # allowed_user_ids: [123456789]
+# Optional limit for Bot links, /download and incoming files, including forwards
+# without a visible source. Matching chat and command filters also apply.
+# bot_download_filter: "file_size <= 100MB"
 telegram_forward_mode: copy
 # Omit proxy entirely to connect directly.
 # In Docker Desktop bridge mode use host.docker.internal for a host proxy.
