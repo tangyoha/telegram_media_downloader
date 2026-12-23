@@ -27,13 +27,14 @@ export default function Details({
   const {
     t,
     describe,
-    jobs: { actions, title, sourceLabels, percent, pair, speed, bytes, remaining, deliveryLabel, when },
+    jobs: { actions, title, sourceLabels, percent, pair, speed, bytes, remaining, deliveryLabel, when, progressNote },
   } = useI18n();
 
   const [confirm, ask] = useState(null);
   const file = j.kind === 'download',
     listen = j.kind === 'listen',
     pending = pendingVerification(j),
+    note = progressNote(j),
     active = j.state === 'active';
   const action = actionFor(j),
     Action = actionIcon[action];
@@ -101,7 +102,7 @@ export default function Details({
             {!file && j.skipped > 0 && <span>{t('tasks.skipped', { n: j.skipped })}</span>}
           </div>
           {showProgress && <Track job={j} />}
-          {file && active && (
+          {file && active && !note && (
             <div className="meter-extra">
               <span>
                 <ArrowDown size={15} />
@@ -115,8 +116,9 @@ export default function Details({
               )}
             </div>
           )}
-          {file && j.state === 'waiting' && <p>{t('details.wait')}</p>}
+          {file && j.state === 'waiting' && !note && <p>{t('details.wait')}</p>}
           {file && pending && <p>{t('details.verify')}</p>}
+          {note && <p>{note}</p>}
           {file && held && !['done', 'stopped', 'failure'].includes(j.state) && <p>{t('tasks.held')}</p>}
           {!file && (
             <p>
@@ -136,7 +138,7 @@ export default function Details({
           )}
           {file ? (
             <Row k={t('details.verified')}>
-              {pending ? t('tasks.unverified') : j.verified ? bytes(j.verified) : '—'}
+              {pending || note ? t('tasks.unverified') : j.verified ? bytes(j.verified) : '—'}
             </Row>
           ) : (
             <>

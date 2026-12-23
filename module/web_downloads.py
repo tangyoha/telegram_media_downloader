@@ -1,7 +1,7 @@
 """Durable intent for local, one-message Web downloads only.
 
 The Rust worker owns part maps and final file verification. This table only
-says what to ask for again, never where to write or how much to trust.
+says what to ask for again. Paused byte counts are for display only.
 """
 
 import hashlib
@@ -75,6 +75,10 @@ def _valid_request(spec):
     )
 
 
+def _valid_progress(done, total):
+    return type(done) is int and type(total) is int and 0 < done <= total < 2**63
+
+
 @dataclass
 class PendingDownload:
     store: "WebDownloads"
@@ -85,6 +89,7 @@ class PendingDownload:
     source: bytes | None = None
     output: bytes | None = None
     blocked: str | None = None
+    last_progress: tuple[int, int] | None = None
 
     def pin_source(self, chat_id, message):
         media = getattr(message, "media_info", None)
@@ -145,6 +150,14 @@ class WebDownloads:
             self.db.execute("""CREATE TABLE IF NOT EXISTS web_download_keys(
                 owner INTEGER NOT NULL, request_key BLOB NOT NULL, token INTEGER NOT NULL,
                 PRIMARY KEY(owner, request_key),
+                FOREIGN KEY(owner, token) REFERENCES web_downloads(owner, token)
+                ON DELETE CASCADE)""")
+
+            # A separate table also works with existing journals without a backfill.
+            self.db.execute("""CREATE TABLE IF NOT EXISTS web_download_progress(
+                owner INTEGER NOT NULL, token INTEGER NOT NULL,
+                done INTEGER NOT NULL, total INTEGER NOT NULL,
+                PRIMARY KEY(owner, token),
                 FOREIGN KEY(owner, token) REFERENCES web_downloads(owner, token)
                 ON DELETE CASCADE)""")
 
@@ -220,6 +233,10 @@ class WebDownloads:
                 )
                 if result.rowcount != 1:
                     raise WebError("task_changed", 409)
+                self.db.execute(
+                    "DELETE FROM web_download_progress WHERE owner=? AND token=?",
+                    (self.owner, replace.token),
+                )
                 return PendingDownload(self, replace.token, spec, tries, False)
             paused = get_download_state() == DownloadState.StopDownload
             token = self.db.execute(
@@ -240,7 +257,7 @@ class WebDownloads:
         return PendingDownload(self, token, spec, tries, False)
 
     def update(self, token, **values):
-        if not values or not values.keys() <= {"source", "output", "paused", "blocked"}:
+        if not values or not values.keys() <= {"source", "output", "blocked"}:
             raise ValueError("invalid_update")
         columns = ",".join(f"{k}=?" for k in values)
         with self._write():
@@ -251,12 +268,36 @@ class WebDownloads:
             if changed.rowcount != 1:
                 raise WebError("task_changed", 409)
 
-    def pause_all(self, paused):
+    def set_pause(self, paused, snapshots, *, token=None):
+        """Commit the control and its display snapshot together, before pausing the worker."""
         with self._write():
-            self.db.execute(
-                "UPDATE web_downloads SET global_pause=? WHERE owner=? AND blocked IS NULL",
-                (int(paused), self.owner),
-            )
+            if token is None:
+                self.db.execute(
+                    "UPDATE web_downloads SET global_pause=? WHERE owner=? AND blocked IS NULL",
+                    (int(paused), self.owner),
+                )
+            else:
+                result = self.db.execute(
+                    "UPDATE web_downloads SET paused=? WHERE owner=? AND token=?",
+                    (int(paused), self.owner, token),
+                )
+                if result.rowcount != 1:
+                    raise WebError("task_changed", 409)
+            if paused:
+                self.db.executemany(
+                    "INSERT OR REPLACE INTO web_download_progress(owner,token,done,total) "
+                    "VALUES(?,?,?,?)",
+                    ((self.owner, key, done, total) for key, done, total in snapshots
+                     if _valid_progress(done, total)),
+                )
+            else:
+                # Resuming one pause must not release the other.
+                self.db.execute(
+                    """DELETE FROM web_download_progress WHERE owner=? AND token IN (
+                        SELECT token FROM web_downloads
+                        WHERE owner=? AND paused=0 AND global_pause=0)""",
+                    (self.owner, self.owner),
+                )
 
     def _delete(self, token):
         self.db.execute(
@@ -274,7 +315,8 @@ class WebDownloads:
         with self._write():
             rows = self.db.execute(
                 """SELECT token,spec,fingerprint,policy,tries,paused,global_pause,
-                          source,output,blocked FROM web_downloads
+                          source,output,blocked,done,total FROM web_downloads
+                   LEFT JOIN web_download_progress USING(owner,token)
                    WHERE owner=? ORDER BY token""",
                 (self.owner,),
             ).fetchall()
@@ -289,6 +331,8 @@ class WebDownloads:
                 source,
                 output,
                 blocked,
+                done,
+                total,
             ) in rows:
                 try:
                     spec = (
@@ -337,7 +381,8 @@ class WebDownloads:
                     self._delete(token)
                     continue
                 restored[fingerprint] = PendingDownload(
-                    self, token, spec, tries, bool(paused or held), source, output, blocked
+                    self, token, spec, tries, bool(paused or held), source, output, blocked,
+                    (done, total) if (paused or held) and _valid_progress(done, total) else None,
                 )
 
             for fingerprint, pending in restored.items():

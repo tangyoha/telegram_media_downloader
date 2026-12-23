@@ -24,7 +24,7 @@ import { useMedia, Sheet, FileArt, Track, QuickAction, JobName } from './Parts';
 import { Pocket, Speed, Snapshot, Filters, statusKeys } from './Activity';
 const origins = { all: Filter, web: Globe2, bot: Bot, config: FileCog2 };
 const empty = { query: '', source: 'all', status: 'all' };
-function Info({ job: j }) {
+function Info({ job: j, restored }) {
   const {
     t,
     describe,
@@ -123,7 +123,7 @@ function Info({ job: j }) {
         <span>{pair(j)}</span>
       </span>
       <span className="pace">
-        {j.state === 'active' ? (
+        {j.state === 'active' && !restored ? (
           <>
             <b>{speed(j.rate)}</b>
             {j.rate > 0 && j.total > j.done && <span>{t('eta.left', { time: remaining(j) })}</span>}
@@ -139,17 +139,19 @@ function TaskRow({ job: j, change, blocked, selected, choose }) {
   const {
     t,
     describe,
-    jobs: { status, pair, deliveryLabel, title, sourceLabels, speed, kindLabels },
+    jobs: { status, pair, deliveryLabel, title, sourceLabels, speed, kindLabels, progressNote },
   } = useI18n();
 
   const isFile = j.kind === 'download',
+    note = progressNote(j),
     origin = sourceLabels[j.from];
   const description = [
     status(j),
     origin,
     isFile ? j.channel + (j.msg ? ' #' + j.msg : '') : deliveryLabel(j),
     isFile ? describe(j.error) || pair(j) : t('tasks.forwarded', { n: j.done }),
-    isFile && j.state === 'active' ? speed(j.rate) : null,
+    note,
+    isFile && j.state === 'active' && !note ? speed(j.rate) : null,
   ]
     .filter(Boolean)
     .join(', ');
@@ -179,7 +181,8 @@ function TaskRow({ job: j, change, blocked, selected, choose }) {
             </span>
           </span>
         </span>
-        <Info job={j} />
+        <Info job={j} restored={!!note} />
+        {note && <span className="progress-note">{note}</span>}
       </button>
       <div className="one-action">
         {!actionFor(j) ? (

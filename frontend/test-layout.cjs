@@ -115,6 +115,57 @@ module.exports = async function layout({ page, active, render, languages, snap }
   await snap('15b-queue-en');
   await ui('.details header button').click();
 
+  const saved = {
+    ...waiting('saved', 'movie.mp4', 'Field Notes', 83, 1250),
+    state: 'paused',
+    done: 312.5,
+    restoredProgress: true,
+    actions: ['resume', 'stop'],
+  };
+  await show([saved]);
+  await row('saved').click();
+  const resumed = { ...saved, state: 'active', actions: ['pause', 'stop'] };
+  for (const state of ['paused', 'waiting', 'active']) {
+    if (state !== 'paused') await show([{ ...resumed, state }]);
+    const note = state === 'paused' ? 'Verify on resume' : 'Awaiting verification';
+    for (const view of [row('saved'), detail]) {
+      const text = await view.innerText();
+      assert.match(text, /312\.5 \/ 1250\.0 MiB/);
+      assert.match(text, /25%/);
+      assert.equal(await view.getByRole('progressbar').getAttribute('aria-valuenow'), '25');
+      assert.ok(text.includes('Saved progress · ' + note), text);
+      assert.doesNotMatch(text, /MiB\/s/);
+    }
+    assert.match(await detail.innerText(), /Unverified/);
+  }
+  // The first worker report can correct the saved byte count downwards.
+  await show([{ ...resumed, restoredProgress: false, done: 300, verified: 296, rate: 5 }]);
+  for (const view of [row('saved'), detail]) {
+    const text = await view.innerText();
+    assert.match(text, /300\.0 \/ 1250\.0 MiB/);
+    assert.equal(await view.getByRole('progressbar').getAttribute('aria-valuenow'), '24');
+    assert.match(text, /5\.0 MiB\/s/);
+    assert.doesNotMatch(text, /Saved progress|Unverified/);
+  }
+  assert.match(await detail.innerText(), /296\.0 MiB/);
+  await ui('.details header button').click();
+  await show([saved]);
+  for (const lang of ['ru', 'uk', 'zh', 'en']) {
+    await size(320, 568);
+    await languages.select(lang === 'zh' ? 'zh-CN' : lang);
+    const label = require('./src/locales/' + lang + '.json')['tasks.restoredProgress'];
+    const note = row('saved').getByText(label, { exact: true });
+    await note.waitFor();
+    for (const [width, height] of [[320, 568], [880, 540]]) {
+      await size(width, height);
+      await checkViewport();
+      assert.ok(await note.evaluate((el) =>
+        el.scrollWidth <= el.clientWidth + 1 &&
+        el.scrollHeight <= 2 * parseFloat(getComputedStyle(el).lineHeight) + 1,
+      ), 'Progress note should fit in two lines at ' + width + 'px in ' + lang);
+    }
+  }
+
   const long = Array.from({ length: 70 }, (_, i) =>
     waiting('row-' + i, 'clip-' + i + '.mp4', 'Video archive', i + 1, 200),
   );

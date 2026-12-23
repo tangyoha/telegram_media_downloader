@@ -3,7 +3,7 @@ export const pc = (j) =>
   j.total ? Math.min(j.state === 'done' ? 100 : 99.9, (j.done / j.total) * 100) : 0;
 export const actionFor = (j) => ['retry', 'resume', 'pause'].find((action) => j.actions.includes(action));
 
-// A paused request has no trustworthy byte counts until the worker resumes.
+// Older saved requests have no progress snapshot.
 export function pendingVerification(j) {
   return (
     j.kind === 'download' &&
@@ -47,6 +47,13 @@ export function jobText(t, locale) {
     return t('eta.seconds', { s: Math.max(1, n) });
   }
   const remaining = (j) => (j.rate > 0 && j.total > j.done ? duration((j.total - j.done) / j.rate) : '—');
+  function progressNote(j) {
+    // Resuming a saved request can precede the first live progress event.
+    if (j.restoredProgress !== true || j.kind !== 'download' || !j.total) return null;
+    if (j.state === 'paused') return t('tasks.restoredProgress');
+    if (j.state === 'waiting' || j.state === 'active') return t('tasks.awaitingVerification');
+    return null;
+  }
   function pair(j) {
     if (pendingVerification(j)) return t('tasks.verify');
     if (!j.total)
@@ -78,6 +85,7 @@ export function jobText(t, locale) {
     status,
     bytes,
     pair,
+    progressNote,
     rate,
     speed,
     percent,

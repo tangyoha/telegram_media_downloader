@@ -161,6 +161,8 @@
   "time.minutes": "{n} 分钟前",
   "time.hours": "{n} 小时前",
   "tasks.verify": "继续后核验",
+  "tasks.restoredProgress": "上次进度，继续后核验",
+  "tasks.awaitingVerification": "上次进度，等待核验",
   "tasks.files": "{done} / {total} 个文件",
   "tasks.waitInfo": "等待文件信息",
   "tasks.message": "消息 #{id}",

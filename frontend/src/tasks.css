@@ -365,10 +365,16 @@ html:has(.task-page) {
   margin-inline: 3px;
 }
 .pace,
-.progress-cell {
+.progress-cell,
+.progress-note {
   color: var(--muted);
   font-size: 12.5px;
   letter-spacing: 0;
+}
+.progress-note {
+  grid-column: 2 / -1;
+  margin-top: 4px;
+  text-wrap: balance;
 }
 .pace {
   align-items: end;

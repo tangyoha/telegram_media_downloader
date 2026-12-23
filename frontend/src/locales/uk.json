@@ -161,6 +161,8 @@
   "time.minutes": "{n} хв тому",
   "time.hours": "{n} год тому",
   "tasks.verify": "Перевірка при відновленні",
+  "tasks.restoredProgress": "Збережений прогрес · Перевірка при відновленні",
+  "tasks.awaitingVerification": "Збережений прогрес · Очікує перевірки",
   "tasks.files": "Файли · {done} / {total}",
   "tasks.waitInfo": "Очікуємо дані файлу",
   "tasks.message": "Повідомлення №{id}",
