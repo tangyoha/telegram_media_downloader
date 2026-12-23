@@ -4,21 +4,21 @@
 
 **已有安装请先看[升级指南](https://github.com/tangyoha/telegram_media_downloader/wiki/Upgrade-3.0)**。沿用原目录、项目名、卷和网络模式。下方快速启动仅用于新安装。
 
-## 新安装 · 直接拉取 3.0.1 镜像
+## 新安装 · 直接拉取 3.0.2 镜像
 
 使用 Linux x86_64、arm64 或运行 Linux 容器的 Docker Desktop。用 `docker compose version` 确认 Compose v2 可用。
 
-在一个**空的私有目录**中打开终端，把 [3.0.1 快速启动文件](https://raw.githubusercontent.com/tangyoha/telegram_media_downloader/v3.0.1/docker/quick.yaml)另存为 `docker-compose.yaml`。也可以用下面第一行下载。逐条执行，前一条成功后再继续。
+在一个**空的私有目录**中打开终端，把 [3.0.2 快速启动文件](https://raw.githubusercontent.com/tangyoha/telegram_media_downloader/v3.0.2/docker/quick.yaml)另存为 `docker-compose.yaml`。也可以用下面第一行下载。逐条执行，前一条成功后再继续。
 
 ```sh
-curl -fL https://raw.githubusercontent.com/tangyoha/telegram_media_downloader/v3.0.1/docker/quick.yaml -o docker-compose.yaml
+curl -fL https://raw.githubusercontent.com/tangyoha/telegram_media_downloader/v3.0.2/docker/quick.yaml -o docker-compose.yaml
 docker compose config --quiet
 docker compose pull
 docker compose up -d --no-build
 docker compose logs --tail=60 telegram_media_downloader
 ```
 
-该文件固定使用 [Docker Hub](https://hub.docker.com/r/tangyoha/telegram_media_downloader) 的 `tangyoha/telegram_media_downloader:3.0.1`。若希望跟随稳定版，可改用 `image: tangyoha/telegram_media_downloader:latest`，以后更新时先备份再执行 `pull` 和 `up`。文件中保留了供源码构建的 `build:`，仅下载这个文件时请使用 `--no-build`。
+该文件固定使用 [Docker Hub](https://hub.docker.com/r/tangyoha/telegram_media_downloader) 的 `tangyoha/telegram_media_downloader:3.0.2`。若希望跟随稳定版，可改用 `image: tangyoha/telegram_media_downloader:latest`，以后更新时先备份再执行 `pull` 和 `up`。文件中保留了供源码构建的 `build:`，仅下载这个文件时请使用 `--no-build`。
 
 首次启动会自动在当前目录的 `./settings/` 中生成 `config.yaml` 和 `data.yaml`。日志只提示访问地址和密码位置。
 
@@ -77,8 +77,8 @@ docker compose --project-directory . -f docker/quick.yaml logs --tail=60 telegra
 
 - **先用原 Compose 命令停机并备份**。保留目录、项目名、原有 `-f` 参数、挂载和 `TMD_CONFIG_DIR`。不要为了使用快速启动而换目录或另建一份配置。不要执行 `docker compose down -v`，它会删除项目卷。只运行一个写入这些数据的实例。
 - 同时保留配置和进度、`/state` 的用户授权与恢复记录、`/keys` 中配对的密钥、`/app/sessions` 中的 Bot 会话与任务记录，以及 `downloads/` 和隐藏的 `.tdl-*` 文件。重建后若要求重新登录，先检查原卷是否仍挂在对应位置。
-- **从 3.0.0 升级**时，保留原 Compose 的 `network_mode: host` 和端口设置，仅将 `image:` 更新为 `tangyoha/telegram_media_downloader:3.0.1`。在原项目中执行 `docker compose pull` 和 `docker compose up -d --no-build`。2.x 用户先按[升级指南](https://github.com/tangyoha/telegram_media_downloader/wiki/Upgrade-3.0)迁移。
-- 3.0.1 源码中的 `docker-compose.yaml`（Bridge）和 `docker/host.yaml`（Host）仍使用已有的两个单文件挂载，独立的 Host 方案在项目根目录使用 `docker compose --project-directory . -f docker/host.yaml`。已有目录挂载的用户请保留原来的自定义配置。单文件写入中断后请保留 `/state` 内的恢复记录。
+- **从 3.0.0 升级**时，保留原 Compose 的 `network_mode: host` 和端口设置，仅将 `image:` 更新为 `tangyoha/telegram_media_downloader:3.0.2`。在原项目中执行 `docker compose pull` 和 `docker compose up -d --no-build`。2.x 用户先按[升级指南](https://github.com/tangyoha/telegram_media_downloader/wiki/Upgrade-3.0)迁移。
+- 3.0.2 源码中的 `docker-compose.yaml`（Bridge）和 `docker/host.yaml`（Host）仍使用已有的两个单文件挂载，独立的 Host 方案在项目根目录使用 `docker compose --project-directory . -f docker/host.yaml`。已有目录挂载的用户请保留原来的自定义配置。单文件写入中断后请保留 `/state` 内的恢复记录。
 - 如果下载目录既不支持禁止覆盖的原子改名，也不支持硬链接，先停机、备份并迁移已有文件及断点，再考虑对应的命名卷配置。完整源码在原基础文件后追加 `-f docker/media.yaml`。单文件安装见[恢复指南](https://github.com/tangyoha/telegram_media_downloader/wiki/Recovery)，此后每条命令都要使用相同组合。旧文件不会自动迁移到命名卷。
 
 <details>

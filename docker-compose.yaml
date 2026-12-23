@@ -1,7 +1,7 @@
 # For an existing config.yaml and data.yaml. For a fresh install use docker/quick.yaml.
 services:
   telegram_media_downloader:
-    image: tangyoha/telegram_media_downloader:3.0.1
+    image: tangyoha/telegram_media_downloader:3.0.2
     build:
       context: .
       args:
