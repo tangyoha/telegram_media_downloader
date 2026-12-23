@@ -1,6 +1,7 @@
 """provide upload cloud drive"""
 
 import asyncio
+import configparser
 import hashlib
 import importlib
 import importlib.util
@@ -8,6 +9,7 @@ import inspect
 import json
 import os
 from pathlib import Path
+import shlex
 import tempfile
 from typing import Callable
 from zipfile import ZipFile
@@ -87,7 +89,7 @@ def _matches(source, metadata):
     return False
 
 
-async def _rclone_json(config: CloudDriveConfig, *args: str) -> dict:
+async def _rclone_output(config: CloudDriveConfig, *args: str) -> bytes:
     query = await asyncio.create_subprocess_exec(
         config.rclone_path,
         *args,
@@ -103,13 +105,107 @@ async def _rclone_json(config: CloudDriveConfig, *args: str) -> dict:
             except ProcessLookupError:
                 pass
             await query.communicate()
-    return json.loads(result) if query.returncode == 0 else {}
+    return result if query.returncode == 0 else b""
+
+
+async def _rclone_json(config: CloudDriveConfig, *args: str) -> dict:
+    return json.loads(await _rclone_output(config, *args) or b"{}")
+
+
+async def _backend_type(config: CloudDriveConfig, name: str) -> str:
+    """Use resolved remote names, including aliases, without dumping credentials."""
+    if name.startswith(":"):
+        return name[1:]
+    if name:
+        remotes = await _rclone_output(config, "listremotes", "--long")
+        for line in remotes.decode().splitlines():
+            remote, _, kind = line.partition(":")
+            if remote == name:
+                return kind.strip()
+    return ""
+
+
+def _physical_copy(
+    roots: list[str], relative: str, source: Path, path: Path, metadata: dict
+) -> bool:
+    """A wrapper root is virtual. Check actual files, including their contents."""
+    for root in roots:
+        base = Path(root.strip('"') if os.name == "nt" else root)
+        if not base.is_absolute():
+            continue
+        candidate = base / relative / path.name
+        if (
+            candidate.is_file()
+            and not candidate.samefile(source)
+            and not candidate.samefile(path)
+            and _matches(candidate, metadata)
+        ):
+            return True
+    return False
+
+
+async def _independent_remote(
+    config: CloudDriveConfig, folder: str, source: Path, path: Path, metadata: dict
+) -> bool:
+    backend = await _rclone_json(config, "backend", "features", "--", folder)
+    features = backend.get("Features", {})
+    local = features.get("IsLocal")
+    root = backend.get("Root")
+    name = backend.get("Name", "")
+    # Plain filesystem targets (including resolved aliases) use the intrinsic
+    # local name. Other names can be wrappers regardless of advertised flags.
+    kind = (
+        "local"
+        if local is True and name in ("", "local", ":local")
+        else await _backend_type(config, name)
+    )
+    if local is True and kind == "local" and not features.get("UnWrap"):
+        if not root or not Path(root).is_absolute():
+            return False
+        target = Path(root) / path.name
+        return not target.samefile(source) and not target.samefile(path)
+
+    # Union reports IsLocal=false even when every upstream is a local folder.
+    # Hasher can report IsLocal=true with a virtual Root of "/".
+    if kind in ("hasher", "chunker", "union") and not name.startswith(":"):
+        # Query this wrapper alone. Never print its options or read an entire
+        # configuration. A stale mapping cannot authorize deletion on its own.
+        raw = await _rclone_output(config, "config", "show", "--", name)
+        options = configparser.ConfigParser(interpolation=None)
+        options.read_string(raw.decode())
+        if options.get(name, "type", fallback="") != kind or root is None:
+            return False
+        if kind == "union":
+            roots = shlex.split(options[name]["upstreams"], posix=os.name != "nt")
+        else:
+            base = options[name]["remote"]
+            if not Path(base).is_absolute() and local is True:
+                # A hasher may itself wrap a named alias. Let rclone resolve
+                # that alias, and verify the physical file below it separately.
+                inner = await _rclone_json(config, "backend", "features", "--", base)
+                flags = inner.get("Features", {})
+                if flags.get("IsLocal") is not True or flags.get("UnWrap"):
+                    return False
+                base = inner.get("Root") or ""
+            roots = [base]
+        return await asyncio.to_thread(
+            _physical_copy, roots, root.lstrip("/"), source, path, metadata
+        )
+    return (
+        local is False
+        and bool(kind)
+        and kind
+        not in ("alias", "local", "combine", "union", "chunker", "hasher", "memory")
+        and not features.get("UnWrap")
+    )
 
 
 async def _rclone(config, path, folder, callback, args, *, source: Path):
     # This is a single source file. rclone creates the remote directory.
     # File names and destination arguments must never go through a shell.
     target = folder.rstrip("/") + "/" + path.name
+    if os.getenv("RCLONE_DRY_RUN", "").strip().lower() not in ("", "0", "false", "f"):
+        return False
     # A Windows drive letter is not an rclone remote. samefile also catches
     # hard links and different mount paths referring to the same local file.
     local = bool(Path(target).drive) or ":" not in target.partition("/")[0]
@@ -162,9 +258,13 @@ async def _rclone(config, path, folder, callback, args, *, source: Path):
             await process.communicate()
     if code != 0 or stats.get("errors") != 0 or stats.get("fatalError"):
         return False
-    if stats.get("transfers") == 1:
-        return stats.get("bytes") == path.stat().st_size
-    if stats.get("transfers") != 0:
+    transferred = stats.get("transfers") == 1
+    if transferred:
+        if stats.get("bytes") != path.stat().st_size:
+            return False
+        if config.after_upload_file_delete is not True:
+            return True
+    elif stats.get("transfers") != 0:
         return False
     # --ignore-existing can report zero checks even for an existing file.
     # A skipped destination may be a different file with the same size.
@@ -180,21 +280,17 @@ async def _rclone(config, path, folder, callback, args, *, source: Path):
         "--",
         target,
     )
-    if not await asyncio.to_thread(_matches, path, metadata):
+    # A dry run can report one transfer and the full byte count. Require an
+    # actual object before cleanup, even after an apparently successful copy.
+    hashes = metadata.get("Hashes") or {}
+    if transferred and not (hashes.get("sha256") or hashes.get("sha1")):
+        if metadata.get("IsDir") or metadata.get("Size") != path.stat().st_size:
+            return False
+    elif not await asyncio.to_thread(_matches, path, metadata):
         return False
     if local:
-        return not Path(target).samefile(source)
-    # A named remote may be an alias for the download directory. Ask rclone
-    # for its resolved folder only on a skip, never trust a hash of the source
-    # itself as evidence that there is a second copy.
-    backend = await _rclone_json(config, "backend", "features", "--", folder)
-    is_local = backend.get("Features", {}).get("IsLocal")
-    if is_local is False:
-        return True
-    root = backend.get("Root")
-    if is_local is not True or not root or not Path(root).is_absolute():
-        return False
-    return not (Path(root) / path.name).samefile(source)
+        return not Path(target).samefile(source) and not Path(target).samefile(path)
+    return await _independent_remote(config, folder, source, path, metadata)
 
 
 def _aligo(config, path, folder):

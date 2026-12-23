@@ -58,11 +58,20 @@ async def smoke():
     with tempfile.TemporaryDirectory() as folder:
         base=Path(folder)
         config=base/"rclone.conf"
-        config.write_text(f"[aliaslocal]\\ntype = alias\\nremote = {base/'local'}\\n")
-        os.environ["RCLONE_CONFIG"]=str(config)
         source=base/"local"
         remote=base/"remote"
         source.mkdir()
+        remote.mkdir()
+        config.write_text(
+            f"[aliaslocal]\\ntype = alias\\nremote = {source}\\n"
+            f"[merged]\\ntype = union\\nupstreams = {source} {remote}\\n"
+            f"[chunks]\\ntype = chunker\\nremote = {source}\\n"
+            f"[hashed]\\ntype = hasher\\nremote = {remote}\\n"
+            f"[backup]\\ntype = alias\\nremote = {remote}\\n"
+            "[nested]\\ntype = hasher\\nremote = backup:\\n"
+            "[same]\\ntype = hasher\\nremote = aliaslocal:\\n"
+        )
+        os.environ["RCLONE_CONFIG"]=str(config)
         cfg=CloudDriveConfig(enable_upload_file=True,remote_dir=str(remote))
         original=source/"title & 测试.bin"
         copy=remote/original.name
@@ -72,12 +81,19 @@ async def smoke():
         alias=base/"alias"
         alias.symlink_to(source,target_is_directory=True)
         cfg.after_upload_file_delete=True
-        for dest in (str(source),str(alias),"aliaslocal:"):
+        for dest in (str(source),str(alias),"aliaslocal:","merged:","chunks:","same:"):
             cfg.remote_dir=dest
             assert not await upload(), dest
             assert original.read_bytes()==b"first"
-        cfg.after_upload_file_delete=False
         cfg.remote_dir=str(remote)
+        os.environ["RCLONE_DRY_RUN"]="true"
+        for zipped in (False,True):
+            cfg.before_upload_file_zip=zipped
+            assert not await upload()
+            assert original.read_bytes()==b"first" and not any(remote.iterdir())
+        del os.environ["RCLONE_DRY_RUN"]
+        cfg.before_upload_file_zip=False
+        cfg.after_upload_file_delete=False
         assert await upload()
         assert copy.read_bytes()==original.read_bytes()==b"first"
         assert await upload()
@@ -100,6 +116,21 @@ async def smoke():
         assert await upload() and not original.exists()
         assert (remote/original.name).read_bytes()==b"next"
         assert cfg.total_upload_success_file_count==5
+        for dest,zipped in (("hashed",False),("hashed",True),("nested",False)):
+            cfg.remote_dir=dest+":"
+            original=source/f"{dest}-{zipped}.bin"
+            original.write_bytes(b"independent")
+            cfg.before_upload_file_zip=zipped
+            cfg.after_upload_file_delete=False
+            assert await upload() and await upload()
+            assert original.read_bytes()==b"independent"
+            cfg.after_upload_file_delete=True
+            assert await upload() and not original.exists()
+            if zipped:
+                with ZipFile(remote/original.with_suffix(".zip").name) as archive:
+                    assert archive.read(original.name)==b"independent"
+            else:
+                assert (remote/original.name).read_bytes()==b"independent"
 asyncio.run(smoke())
 """
 

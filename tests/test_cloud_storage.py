@@ -3,6 +3,7 @@
 import asyncio
 import hashlib
 import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 import tempfile
@@ -125,10 +126,119 @@ class CloudStorageTests(unittest.IsolatedAsyncioTestCase):
 
     @staticmethod
     def reply(payload: dict, code: int = 0) -> SimpleNamespace:
+        return CloudStorageTests.output(json.dumps(payload).encode(), code)
+
+    @staticmethod
+    def output(payload: bytes, code: int = 0) -> SimpleNamespace:
         return SimpleNamespace(
             returncode=code,
-            communicate=AsyncMock(return_value=(json.dumps(payload).encode(), None)),
+            communicate=AsyncMock(return_value=(payload, None)),
         )
+
+    async def test_dry_run_never_cleans_or_counts_a_transfer(self) -> None:
+        self.cfg.after_upload_file_delete = True
+        with patch.dict(os.environ, {"RCLONE_DRY_RUN": "true"}):
+            with patch("asyncio.create_subprocess_exec") as run:
+                for zipped in (False, True):
+                    self.cfg.before_upload_file_zip = zipped
+                    self.assertFalse(await self.upload())
+                run.assert_not_called()
+        self.assertEqual(self.path.read_bytes(), b"safe")
+        self.assertEqual(self.cfg.total_upload_success_file_count, 0)
+
+    async def test_transfer_stats_alone_cannot_authorize_cleanup(self) -> None:
+        self.cfg.after_upload_file_delete = True
+        for metadata in (
+            {},
+            {"Size": 3},
+            {"Size": 4, "IsDir": True},
+            {"Size": 4, "Hashes": {"sha256": hashlib.sha256(b"else").hexdigest()}},
+        ):
+            with (
+                self.subTest(metadata=metadata),
+                patch(
+                    "asyncio.create_subprocess_exec",
+                    side_effect=[self.finished(0), self.reply(metadata)],
+                ) as run,
+            ):
+                self.assertFalse(await self.upload())
+                self.assertEqual(run.call_args.args[1], "lsjson")
+                self.assertEqual(self.path.read_bytes(), b"safe")
+
+    async def test_fresh_cloud_copy_without_sha_support(self) -> None:
+        self.cfg.after_upload_file_delete = True
+        backend = self.reply({"Name": "test", "Features": {"IsLocal": False}})
+        with patch(
+            "asyncio.create_subprocess_exec",
+            side_effect=[
+                self.finished(0),
+                self.reply({"Size": 4, "IsDir": False}),
+                backend,
+                self.output(b"test: drive\n"),
+            ],
+        ):
+            self.assertTrue(await self.upload())
+        self.assertFalse(self.path.exists())
+
+    async def test_unknown_or_virtual_backend_cannot_authorize_cleanup(self) -> None:
+        self.cfg.after_upload_file_delete = True
+        digest = hashlib.sha256(b"safe").hexdigest()
+        for listing in (b"", b"test: combine\n", b"test: memory\n", b"other: drive\n"):
+            with (
+                self.subTest(listing=listing),
+                patch(
+                    "asyncio.create_subprocess_exec",
+                    side_effect=[
+                        self.finished(0),
+                        self.reply({"Size": 4, "Hashes": {"sha256": digest}}),
+                        self.reply({"Name": "test", "Features": {"IsLocal": False}}),
+                        self.output(listing),
+                    ],
+                ),
+            ):
+                self.assertFalse(await self.upload())
+                self.assertEqual(self.path.read_bytes(), b"safe")
+
+    async def test_virtual_root_is_not_a_physical_path(self) -> None:
+        self.cfg.after_upload_file_delete = True
+        other = self.root / "other"
+        other.mkdir()
+        copy = other / self.path.name
+        digest = hashlib.sha256(b"safe").hexdigest()
+        for kind in ("union", "chunker", "hasher"):
+            for body in (b"else", b"safe"):
+                self.path.write_bytes(b"safe")
+                copy.write_bytes(body)
+                if kind == "union":
+                    base = f'upstreams = "{self.path.parent}" {other}'
+                else:
+                    base = f"remote = {other}"
+                backend = self.reply(
+                    {
+                        "Name": "test",
+                        "Root": "/",
+                        "Features": {
+                            "IsLocal": kind == "hasher",
+                            "UnWrap": kind != "union",
+                        },
+                    }
+                )
+                with (
+                    self.subTest(kind=kind, body=body),
+                    patch(
+                        "asyncio.create_subprocess_exec",
+                        side_effect=[
+                            self.finished(0, transfers=0, bytes=0),
+                            self.reply({"Size": 4, "Hashes": {"sha256": digest}}),
+                            backend,
+                            self.output(f"test: {kind}\n".encode()),
+                            self.output(f"[test]\ntype = {kind}\n{base}\n".encode()),
+                        ],
+                    ),
+                ):
+                    self.assertEqual(await self.upload(), body == b"safe")
+                    self.assertEqual(self.path.exists(), body != b"safe")
+                    self.assertEqual(copy.read_bytes(), body)
 
     async def test_matching_alias_must_prove_an_independent_copy(self) -> None:
         self.cfg.after_upload_file_delete = True
@@ -178,12 +288,17 @@ class CloudStorageTests(unittest.IsolatedAsyncioTestCase):
                 if remote is not None:
                     hashes["sha256"] = hashlib.sha256(remote).hexdigest()
                 query = self.reply({"Size": 4, "Hashes": hashes})
-                backend = self.reply({"Features": {"IsLocal": False}})
+                backend = self.reply({"Name": "test", "Features": {"IsLocal": False}})
                 skipped = self.finished(0, transfers=0, checks=0, bytes=0, totalBytes=0)
                 self.cfg.after_upload_file_delete = cleanup
                 with patch(
                     "asyncio.create_subprocess_exec",
-                    side_effect=[skipped, query, backend],
+                    side_effect=[
+                        skipped,
+                        query,
+                        backend,
+                        self.output(b"test: drive\n"),
+                    ],
                 ) as run:
                     self.assertEqual(await self.upload(), matches)
                 self.assertEqual(run.call_args_list[1].args[1], "lsjson")
