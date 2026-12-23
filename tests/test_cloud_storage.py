@@ -165,6 +165,33 @@ class CloudStorageTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(run.call_args.args[1], "lsjson")
                 self.assertEqual(self.path.read_bytes(), b"safe")
 
+    async def test_invalid_counts_cannot_be_repaired_by_matching_metadata(self) -> None:
+        self.cfg.after_upload_file_delete = True
+        digest = hashlib.sha256(b"safe").hexdigest()
+        for counts in (
+            {"bytes": 3},
+            {"bytes": 8.5},
+            {"transfers": True},
+            {"transfers": 2},
+            {"errors": 1},
+            {"fatalError": True},
+        ):
+            self.path.write_bytes(b"safe")
+            with (
+                self.subTest(counts=counts),
+                patch(
+                    "asyncio.create_subprocess_exec",
+                    side_effect=[
+                        self.finished(0, **counts),
+                        self.reply({"Size": 4, "Hashes": {"sha256": digest}}),
+                        self.reply({"Name": "test", "Features": {"IsLocal": False}}),
+                        self.output(b"test: drive\n"),
+                    ],
+                ),
+            ):
+                self.assertFalse(await self.upload())
+                self.assertEqual(self.path.read_bytes(), b"safe")
+
     async def test_fresh_cloud_copy_without_sha_support(self) -> None:
         self.cfg.after_upload_file_delete = True
         backend = self.reply({"Name": "test", "Features": {"IsLocal": False}})

@@ -49,7 +49,7 @@ assert Path("/app/downloads/tmd-runtime-check/Unicode 测试").is_dir()
 
 
 RCLONE = """
-import asyncio, os, secrets, socket, subprocess, tempfile
+import asyncio, os, secrets, subprocess, tempfile
 from pathlib import Path
 from zipfile import ZipFile
 from module.cloud_drive import CloudDrive, CloudDriveConfig
@@ -151,11 +151,12 @@ async def smoke():
             try:
                 async with asyncio.timeout(30):
                     while server.poll() is None:
-                        try:
-                            socket.create_connection(("127.0.0.1",23804),timeout=1).close()
+                        ready=subprocess.run([
+                            "rclone","lsd","self:","--retries","1","--low-level-retries","1",
+                        ],capture_output=True,timeout=5)
+                        if ready.returncode==0:
                             break
-                        except OSError:
-                            await asyncio.sleep(0.1)
+                        await asyncio.sleep(0.1)
                     else:
                         raise RuntimeError("Local SFTP server stopped")
                 original=source/"report.bin"
