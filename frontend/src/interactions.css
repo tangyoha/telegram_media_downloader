@@ -3,14 +3,14 @@
 button,
 .account-menu [role='menuitem'] {
   transition:
-    background-color 125ms ease,
-    color 125ms ease,
-    box-shadow 125ms ease,
+    background-color var(--feedback-duration) ease,
+    color var(--feedback-duration) ease,
+    box-shadow var(--feedback-duration) ease,
     transform 155ms var(--out),
     opacity 140ms ease;
 }
 button:enabled:active {
-  transition-duration: 90ms;
+  transition-duration: var(--press-duration);
 }
 :is(
     .btn,
@@ -42,13 +42,13 @@ button:enabled:active {
   opacity: 0.67;
 }
 .task-tabs[data-positioned] .sliding-ink {
-  transition: transform 270ms var(--drawer);
+  transition: transform var(--tab-duration) var(--drawer);
 }
 .switch-glyph svg,
 .fold-icon,
 .combo-arrow {
   transition:
-    opacity 125ms ease,
+    opacity var(--feedback-duration) ease,
     transform 190ms var(--out);
 }
 .bar-track > span {
@@ -121,7 +121,7 @@ button:enabled:active {
   transition: opacity 430ms var(--drawer);
 }
 .bottom-dialog {
-  transition: transform 460ms var(--drawer);
+  transition: transform var(--sheet-duration) var(--drawer);
 }
 .sheet-dim[data-starting-style],
 .sheet-dim[data-ending-style] {

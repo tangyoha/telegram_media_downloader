@@ -90,6 +90,19 @@ jobs:
           git diff --exit-code -- ../module/static/app
           echo "Q_BROWSER=$(command -v google-chrome)" >> "$GITHUB_ENV"
           echo "TMD_TEST_UI=1" >> "$GITHUB_ENV"
+      - name: Compare the management UI with the approved screenshots
+        if: matrix.docker == 'amd64'
+        id: visual
+        working-directory: frontend
+        run: npm run test:visual
+      - name: Upload screenshot differences
+        if: failure() && steps.visual.outcome == 'failure'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: web-visual-diffs
+          path: frontend/test-results/visual/**/*.png
+          if-no-files-found: ignore
+          retention-days: 5
       - name: Verify CPython 3.11 to 3.15 and the matching worker
         run: |
           args=()

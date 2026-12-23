@@ -1,5 +1,5 @@
 body {
-  background: var(--canvas);
+  background: var(--paper);
   caret-color: var(--primary);
 }
 button,
@@ -8,15 +8,6 @@ summary {
 }
 button svg {
   flex-shrink: 0;
-}
-button:enabled:active {
-  transition-duration: 0s;
-}
-button:focus-visible,
-summary:focus-visible,
-[tabindex]:focus-visible {
-  outline: 2px solid #1675c9;
-  outline-offset: 2px;
 }
 input::placeholder {
   color: #637488;
@@ -32,27 +23,6 @@ h3 {
   line-height: 1.35;
   letter-spacing: -0.015em;
   font-weight: 660;
-}
-.btn {
-  height: 39px;
-  border-radius: 10px;
-  font-size: 0.882rem;
-  padding-inline: 15px;
-  font-weight: 580;
-}
-.btn.primary {
-  background: #1072c9;
-}
-@media (hover: hover) and (pointer: fine) {
-  .btn.primary:hover:enabled {
-    background: #0b63ae;
-  }
-}
-.btn.plain {
-  border: 1px solid var(--line);
-}
-.btn.danger {
-  background: var(--danger);
 }
 .label-muted {
   color: var(--muted);
@@ -98,7 +68,7 @@ h3 {
 }
 .field-in,
 .field .combo-open {
-  border-radius: 10px;
+  border-radius: var(--control-radius);
   min-height: 44px;
 }
 .field-in input,

@@ -1,0 +1,4 @@
+interface:
+  display_name: "TMD UI"
+  short_description: "Build and check the Telegram Media Downloader web UI"
+  default_prompt: "Use $tmd-ui to work on Telegram Media Downloader's web interface and verify it against the current design."

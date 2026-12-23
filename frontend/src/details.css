@@ -204,7 +204,6 @@
   min-width: 105px;
 }
 .detail-actions .plain {
-  background: var(--soft);
   color: var(--text);
 }
 .bottom-dialog .details {

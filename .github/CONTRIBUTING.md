@@ -40,6 +40,8 @@ python -m unittest discover -s ci -v
 
 ### React changes
 
+Follow the [web UI design guide](../frontend/DESIGN.md) for layout, controls and reference images. Run `npm run test:visual` from `frontend/` after rebuilding to compare screenshots in the pinned Linux amd64 Docker container.
+
 Use Node.js and npm. Set `Q_BROWSER` to the path of an installed Chrome or Chromium executable. The browser test starts a temporary local server using the active Python environment. If needed, set `PYTHON` to that environment's Python executable.
 
 ```sh

@@ -1,45 +1,10 @@
+@import './tokens.css';
+
 /* Shared Telegram Web forms and menus */
-:root {
-  --ink: #151c24;
-  --text: #222c37;
-  --muted: #5a6979;
-  --faint: var(--muted);
-  --blue: #0969ba;
-  --primary: #1273ca;
-  --bright: #2b91e8;
-  --hover: #0864b1;
-  --paper: #fff;
-  --soft: #f4f7fa;
-  --rail: #f6f8fb;
-  --wash: #e7f2ff;
-  --line: #e2e8ee;
-  --field: #c8d2dc;
-  --green: #147c63;
-  --danger: #b63036;
-  --warn-bg: #fff3f3;
-  --grid: minmax(0, 1.65fr) minmax(178px, 0.9fr) minmax(104px, 0.52fr);
-  --g: clamp(18px, 2.35vw, 38px);
-  --railWidth: 250px;
-  font-family:
-    'Segoe UI Variable Text', 'Segoe UI', 'Microsoft YaHei UI', 'Microsoft YaHei', system-ui,
-    'PingFang SC', sans-serif;
-  color: var(--ink);
-  background: var(--paper);
-  font-size: 16px;
-  line-height: 1.5;
-  font-variant-numeric: tabular-nums;
-  -webkit-font-smoothing: antialiased;
-  text-rendering: optimizeLegibility;
-  color-scheme: light;
-}
 * {
   box-sizing: border-box;
   scrollbar-width: thin;
   scrollbar-color: #c7d2de transparent;
-}
-::selection {
-  background: #cee8ff;
-  color: #172936;
 }
 body,
 h1,
@@ -73,20 +38,11 @@ button {
   background: none;
   cursor: pointer;
   line-height: 1.35;
-  transition:
-    background-color 0.14s,
-    color 0.14s,
-    border-color 0.14s;
   -webkit-tap-highlight-color: transparent;
 }
 button:disabled {
   opacity: 0.52;
   cursor: default;
-}
-button:focus-visible,
-[tabindex]:focus-visible {
-  outline: 3px solid #71b6fa;
-  outline-offset: 2px;
 }
 h1[tabindex='-1']:focus,
 h2[tabindex='-1']:focus {
@@ -163,11 +119,11 @@ small,
   align-items: center;
 }
 .btn {
-  height: 42px;
-  padding: 0 18px;
-  font-size: 0.9rem;
+  height: var(--button-height);
+  padding: 0 15px;
+  font-size: 0.882rem;
   font-weight: 550;
-  border-radius: 11px;
+  border-radius: var(--control-radius);
   white-space: nowrap;
   flex-shrink: 0;
 }
@@ -177,13 +133,27 @@ small,
   font-size: 0.863rem;
   gap: 6px;
 }
-.primary {
-  color: white;
-  background: var(--primary);
+.btn.primary {
+  background: linear-gradient(0deg, #085edc18, #ffffff10), var(--primary);
+  box-shadow:
+    inset 0 1px 0 #ffffff2e,
+    inset 0 0 0 1px #0a50bf40,
+    0 1px 2px #0a50bf25;
+  color: #fff;
+}
+.btn.plain {
+  color: #435367;
+  border: 0;
+  box-shadow: var(--lip);
+  background: var(--paper);
 }
 @media (hover: hover) and (pointer: fine) {
-  .primary:enabled:hover {
+  .btn.primary:enabled:hover {
     background: var(--hover);
+  }
+  .btn.plain:enabled:hover {
+    background: #f8f9fb;
+    color: var(--ink);
   }
 }
 .secondary,
@@ -199,12 +169,6 @@ small,
     background: #d6ebff;
     color: #095f9f;
   }
-}
-.plain {
-  color: #435367;
-}
-@media (hover: hover) and (pointer: fine) {
-  .plain:enabled:hover,
   .bare:enabled:hover,
   .icon-btn:enabled:hover {
     background: var(--soft);
@@ -224,7 +188,7 @@ small,
 .link-btn {
   min-height: 38px;
   padding: 0 12px;
-  border-radius: 10px;
+  border-radius: var(--control-radius);
   font-size: 0.91rem;
   font-weight: 550;
 }
