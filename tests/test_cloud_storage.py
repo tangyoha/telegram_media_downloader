@@ -217,6 +217,27 @@ class CloudStorageTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(await self.upload())
                 self.assertEqual(self.path.read_bytes(), b"safe")
 
+    async def test_alias_cannot_hide_a_type_conflict_behind_its_local_target(self):
+        backup = self.root / "backup"
+        backup.mkdir()
+        (backup / self.path.name).write_bytes(b"safe")
+        self.cfg.after_upload_file_delete = True
+        with (
+            patch.dict(os.environ, {"RCLONE_CONFIG_TEST_TYPE": "alias"}),
+            patch(
+                "asyncio.create_subprocess_exec",
+                side_effect=[
+                    self.finished(0),
+                    self.reply({"Size": 4}),
+                    self.reply({"Name": "local", "Root": str(backup),
+                                "Features": {"IsLocal": True}}),
+                    self.output(b"test: drive\ntest: drive\n"),
+                ],
+            ),
+        ):
+            self.assertFalse(await self.upload())
+            self.assertEqual(self.path.read_bytes(), b"safe")
+
     async def test_no_check_dest_cannot_override_ignore_existing(self):
         with (
             patch.dict(os.environ, {"RCLONE_NO_CHECK_DEST": "true"}),

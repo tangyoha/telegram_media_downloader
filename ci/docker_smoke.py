@@ -190,12 +190,42 @@ async def smoke():
                 part.write_bytes(b"x"*len(saved))
                 assert not await upload() and original.read_bytes()==payload, dest
                 part.write_bytes(saved)
+            if dest=="defaultsplit":
+                # config show still reports the old layout after an override.
+                for n in (1,2):
+                    old=remote/(original.name+f".rclone_chunk.{n:03}")
+                    new=remote/(original.name+f".part.{n:03}")
+                    new.write_bytes(b"x"*old.stat().st_size)
+                for key in ("RCLONE_CONFIG_DEFAULTSPLIT_NAME_FORMAT","RCLONE_CHUNKER_NAME_FORMAT"):
+                    os.environ[key]="*.part.###"
+                    try:
+                        actual=subprocess.check_output(["rclone","cat",dest+":/"+original.name])
+                        assert actual==b"x"*len(payload),key
+                        for cleanup in (False,True):
+                            cfg.after_upload_file_delete=cleanup
+                            assert not await upload() and original.read_bytes()==payload,key
+                    finally:
+                        del os.environ[key]
             cfg.after_upload_file_delete=True
             if dest=="customsplit":
                 assert not await upload() and original.read_bytes()==payload
             else:
                 assert await upload() and not original.exists(), dest
                 assert subprocess.check_output(["rclone","cat",dest+":/"+original.name])==payload
+
+        # A resolved alias can hide a conflicting declared cloud type.
+        with config.open("a") as stream:
+            stream.write("[redirect]\\ntype = drive\\n")
+        os.environ["RCLONE_CONFIG_REDIRECT_TYPE"]="alias"
+        os.environ["RCLONE_CONFIG_REDIRECT_REMOTE"]=str(remote)
+        try:
+            cfg.remote_dir="redirect:"
+            original=source/"redirect.bin"
+            original.write_bytes(payload)
+            assert not await upload() and original.read_bytes()==payload
+        finally:
+            del os.environ["RCLONE_CONFIG_REDIRECT_TYPE"]
+            del os.environ["RCLONE_CONFIG_REDIRECT_REMOTE"]
 
         # The same directory can also be exposed over a network filesystem.
         password=secrets.token_hex(24)

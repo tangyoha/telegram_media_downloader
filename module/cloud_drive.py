@@ -163,6 +163,10 @@ async def _rclone_json(config: CloudDriveConfig, *args: str) -> dict:
     return json.loads(await _rclone_output(config, *args) or b"{}")
 
 
+def _remote_env(name: str) -> str:
+    return "RCLONE_CONFIG_" + re.sub("[^A-Z0-9]", "_", name.upper()) + "_"
+
+
 async def _backend_type(config: CloudDriveConfig, name: str) -> str:
     """Use resolved remote names, including aliases, without dumping credentials."""
     if name.startswith(":"):
@@ -179,7 +183,7 @@ async def _backend_type(config: CloudDriveConfig, name: str) -> str:
     ]
     # An environment override may make listremotes report the file's type
     # twice even when the live backend is a shared filesystem.
-    key = "RCLONE_CONFIG_" + re.sub("[^A-Z0-9]", "_", name.upper()) + "_TYPE"
+    key = _remote_env(name) + "TYPE"
     if len(kinds) != 1 or os.environ.get(key, kinds[0]).strip() != kinds[0]:
         return ""
     return kinds[0]
@@ -283,6 +287,14 @@ async def _remote_result(
     local = features.get("IsLocal")
     root = backend.get("Root")
     name = backend.get("Name", "")
+    # The resolved name may be "local" even if the declared remote is a
+    # different backend. Check the user's remote before trusting that alias.
+    requested = folder.partition(":")[0]
+    if (
+        requested and _remote_env(requested) + "TYPE" in os.environ
+        and not await _backend_type(config, requested)
+    ):
+        return _UploadResult.FAILED
     # Plain filesystem targets (including resolved aliases) use the intrinsic
     # local name. Other names can be wrappers regardless of advertised flags.
     kind = (
@@ -304,6 +316,11 @@ async def _remote_result(
     # Union reports IsLocal=false even when every upstream is a local folder.
     # Hasher can report IsLocal=true with a virtual Root of "/".
     if kind in ("hasher", "chunker", "union") and not name.startswith(":"):
+        # config show omits live environment options. Old parts on disk
+        # cannot prove what the current wrapper reads or where it reads it.
+        prefixes = (_remote_env(name), f"RCLONE_{kind.upper()}_")
+        if any(key.startswith(prefixes) for key in os.environ):
+            return await _readback(config, folder, path)
         # Query this wrapper alone. Never print its options or read an entire
         # configuration. A stale mapping cannot authorize deletion on its own.
         raw = await _rclone_output(config, "config", "show", "--", name)
