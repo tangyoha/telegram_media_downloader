@@ -1,30 +1,8 @@
-export const kindName = { all: '全部任务', download: '下载', forward: '转发', listen: '监听转发' };
-export const stateName = {
-  all: '全部',
-  active: '进行中',
-  waiting: '排队中',
-  paused: '已暂停',
-  failure: '失败',
-  done: '已完成',
-  stopped: '已停止',
-};
-export const sourceName = { all: '全部来源', bot: 'Bot', config: '配置文件', web: 'Web' };
-export const names = { download: '下载中', forward: '转发中', listen: '监听中' };
-export const statusText = (j) => (j.state === 'active' ? names[j.kind] : stateName[j.state]);
+export const taskKinds = ['all', 'download', 'forward', 'listen'];
 export const pc = (j) =>
   j.total ? Math.min(j.state === 'done' ? 100 : 99.9, (j.done / j.total) * 100) : 0;
-export const size = (n) =>
-  n > 0 && n < 0.1 ? '<0.1 MiB' : n >= 1024 ? (n / 1024).toFixed(2) + ' GiB' : n.toFixed(1) + ' MiB';
-export function duration(seconds) {
-  const n = Math.ceil(seconds);
-  return !Number.isFinite(n)
-    ? '等待中'
-    : n >= 3600
-      ? Math.floor(n / 3600) + ' 小时 ' + Math.floor((n % 3600) / 60) + ' 分钟'
-      : n >= 60
-        ? Math.floor(n / 60) + ' 分 ' + (n % 60) + ' 秒'
-        : Math.max(1, n) + ' 秒';
-}
+export const actionFor = (j) => ['retry', 'resume', 'pause'].find((action) => j.actions.includes(action));
+
 // A paused request has no trustworthy byte counts until the worker resumes.
 export function pendingVerification(j) {
   return (
@@ -39,45 +17,73 @@ export function pendingVerification(j) {
     !j.completed
   );
 }
-export function sizePair(j) {
-  if (pendingVerification(j)) return '继续后核验';
-  if (!j.total) return j.files ? j.completed + ' / ' + j.files + ' 个文件' : '等待文件信息';
-  const g = j.total >= 2048;
-  const fmt = (n) => (n > 0 && n < 0.1 && !g ? '<0.1' : g ? (n / 1024).toFixed(2) : n.toFixed(1));
-  return fmt(j.done) + ' / ' + fmt(j.total) + (g ? ' GiB' : ' MiB');
-}
-export const when = (s) =>
-  s < 5
-    ? '刚刚'
-    : s < 60
-      ? Math.floor(s) + ' 秒前'
-      : s < 3600
-        ? Math.floor(s / 60) + ' 分钟前'
-        : Math.floor(s / 3600) + ' 小时前';
-export const elapsed = (j) =>
-  j.rate > 0 && j.total > j.done ? duration((j.total - j.done) / j.rate) : '—';
-export const titleOf = (j) => j.name || (j.msg ? '消息 #' + j.msg : '频道任务');
 
-export {
-  kindName as kindLabels,
-  sourceName as sourceLabels,
-  stateName as stateLabels,
-  statusText as status,
-  sizePair as pair,
-  elapsed as remaining,
-  size as bytes,
-};
-export const actions = { pause: '暂停', resume: '继续', retry: '重试', stop: '停止', remove: '移除' };
-export const actionFor = (j) => ['retry', 'resume', 'pause'].find((action) => j.actions.includes(action));
-export const deliveryLabel = (j) =>
-  j.mode === 'forward'
-    ? '原样转发'
-    : j.mode === 'copy'
-      ? '复制消息'
-      : j.mode === 'upload' || j.from === 'config'
-        ? '重新上传'
-        : '按配置转发';
-export const title = (j) =>
-  j.kind === 'download' ? titleOf(j) : (j.channel || j.peer) + ' → ' + (j.dest || '待确认');
-export const percent = (j) => (j.total > 0 ? pc(j).toFixed(1).replace(/\.0$/, '') + '%' : '—');
-export const speed = (n) => (n > 0 && n < 0.1 ? '<0.1' : n.toFixed(1)) + ' MiB/s';
+// Construct labels and formatters once per locale, outside the queue's render loop.
+export function jobText(t, locale) {
+  const labels = (prefix, keys) => Object.fromEntries(keys.map((k) => [k, t(prefix + '.' + k)]));
+  const kindLabels = labels('kind', taskKinds);
+  const stateLabels = labels('state', ['all', 'active', 'waiting', 'paused', 'failure', 'done', 'stopped']);
+  const sourceLabels = { all: t('source.all'), bot: 'Bot', config: t('source.config'), web: 'Web' };
+  const actions = labels('common', ['pause', 'resume', 'retry', 'stop', 'remove']);
+  const status = (j) => (j.state === 'active' ? t('state.' + j.kind) : stateLabels[j.state]);
+  const decimal = (digits) =>
+    new Intl.NumberFormat(locale, {
+      minimumFractionDigits: digits,
+      maximumFractionDigits: digits,
+      useGrouping: false,
+    }).format;
+  const one = decimal(1),
+    two = decimal(2);
+  const progress = new Intl.NumberFormat(locale, { maximumFractionDigits: 1 }).format;
+  const rate = (n) => (n > 0 && n < 0.1 ? '<' + one(0.1) : one(n));
+  const speed = (n) => rate(n) + ' MiB/s';
+  const percent = (j) => (j.total > 0 ? progress(pc(j)) + '%' : '—');
+  const bytes = (n) => (n >= 1024 ? two(n / 1024) + ' GiB' : rate(n) + ' MiB');
+  function duration(seconds) {
+    const n = Math.ceil(seconds);
+    if (!Number.isFinite(n)) return t('eta.wait');
+    if (n >= 3600) return t('eta.hours', { h: Math.floor(n / 3600), m: Math.floor((n % 3600) / 60) });
+    if (n >= 60) return t('eta.minutes', { m: Math.floor(n / 60), s: n % 60 });
+    return t('eta.seconds', { s: Math.max(1, n) });
+  }
+  const remaining = (j) => (j.rate > 0 && j.total > j.done ? duration((j.total - j.done) / j.rate) : '—');
+  function pair(j) {
+    if (pendingVerification(j)) return t('tasks.verify');
+    if (!j.total)
+      return j.files ? t('tasks.files', { done: j.completed, total: j.files }) : t('tasks.waitInfo');
+    const gib = j.total >= 2048;
+    const fmt = (n) => (gib ? two(n / 1024) : rate(n));
+    return fmt(j.done) + ' / ' + fmt(j.total) + (gib ? ' GiB' : ' MiB');
+  }
+  function when(s) {
+    if (s < 5) return t('time.just');
+    if (s < 60) return t('time.seconds', { n: Math.floor(s) });
+    if (s < 3600) return t('time.minutes', { n: Math.floor(s / 60) });
+    return t('time.hours', { n: Math.floor(s / 3600) });
+  }
+  function title(j) {
+    if (j.kind === 'download')
+      return j.name || (j.msg ? t('tasks.message', { id: j.msg }) : t('tasks.channel'));
+    return (j.channel || j.peer) + ' → ' + (j.dest || t('tasks.pending'));
+  }
+  function deliveryLabel(j) {
+    if (j.mode === 'forward' || j.mode === 'copy') return t('mode.' + j.mode);
+    return t(j.mode === 'upload' || j.from === 'config' ? 'mode.upload' : 'mode.config');
+  }
+  return {
+    actions,
+    kindLabels,
+    stateLabels,
+    sourceLabels,
+    status,
+    bytes,
+    pair,
+    rate,
+    speed,
+    percent,
+    remaining,
+    when,
+    title,
+    deliveryLabel,
+  };
+}

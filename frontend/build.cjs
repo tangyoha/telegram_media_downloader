@@ -1,3 +1,4 @@
+require('./check-locales.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 const { buildSync } = require('esbuild');

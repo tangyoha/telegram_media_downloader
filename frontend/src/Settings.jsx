@@ -24,30 +24,24 @@ import {
   Settings2,
 } from 'lucide-react';
 import { TextField, Secret, Combo, Modal, Toggle, Tick, Confirm, IconButton, ErrorLine } from './Controls';
-import { mediaNames, prefixNames, sampleName, channelError, newChannel } from './settingsModel';
+import { sampleName, newChannel } from './settingsModel';
+import { useI18n, languages } from './I18n';
 import { ProxyForm } from './Proxy';
 export const pages = [
-  ['account', '账号与通用', UserRound],
-  ['proxy', '网络代理', Globe2],
-  ['channels', '频道任务', ListVideo],
-  ['download', '下载与筛选', Download],
-  ['naming', '目录与命名', FolderTree],
-  ['bot', 'Bot 与转发', Bot],
-  ['cloud', '网盘上传', CloudUpload],
-  ['web', 'Web 管理', PanelTop],
+  ['account', 'page.account', UserRound],
+  ['proxy', 'page.proxy', Globe2],
+  ['channels', 'page.channels', ListVideo],
+  ['download', 'page.download', Download],
+  ['naming', 'page.naming', FolderTree],
+  ['bot', 'page.bot', Bot],
+  ['cloud', 'page.cloud', CloudUpload],
+  ['web', 'page.web', PanelTop],
 ];
-const languages = [
-  { value: 'ZH', label: '简体中文' },
-  { value: 'EN', label: 'English' },
-  { value: 'RU', label: 'Русский' },
-  { value: 'UA', label: 'Українська' },
-];
-const dates = [
-  { value: '%Y_%m', label: '按月', hint: '2026_12' },
-  { value: '%Y-%m', label: '按月', hint: '2026-12' },
-  { value: '%Y-%m-%d', label: '按天', hint: '2026-12-18' },
-  { value: '%Y', label: '按年', hint: '2026' },
-];
+// The downloader's YAML uses UA. The Web interface uses the BCP 47 code uk.
+const messageLanguages = languages.map(({ code, label }) => ({
+  value: code === 'uk' ? 'UA' : code.toUpperCase(),
+  label,
+}));
 function Section({ title, action, info, children }) {
   return (
     <section className="settings-section">
@@ -61,6 +55,11 @@ function Section({ title, action, info, children }) {
   );
 }
 function Order({ options, selected, set, group }) {
+  const {
+    t,
+    settingsText: { prefixNames },
+  } = useI18n();
+
   function move(i, d) {
     const a = [...selected];
     a.splice(i + d, 0, a.splice(i, 1)[0]);
@@ -73,26 +72,26 @@ function Order({ options, selected, set, group }) {
           <span className="index-num">{i + 1}</span>
           <span>{prefixNames[id]}</span>
           <IconButton
-            label={'上移' + prefixNames[id]}
+            label={t('naming.up', { field: prefixNames[id] })}
             disabled={!i}
             icon={ArrowUp}
             onClick={() => move(i, -1)}
           />
           <IconButton
-            label={'下移' + prefixNames[id]}
+            label={t('naming.down', { field: prefixNames[id] })}
             disabled={i === selected.length - 1}
             icon={ArrowDown}
             onClick={() => move(i, 1)}
           />
           <IconButton
-            label={'移除' + prefixNames[id]}
+            label={t('naming.remove', { field: prefixNames[id] })}
             disabled={group === 'name' && selected.length === 1}
             icon={Trash2}
             onClick={() => set(selected.filter((v) => v !== id))}
           />
         </div>
       ))}
-      {!selected.length && <p className="note">文件直接保存在下载目录中。</p>}
+      {!selected.length && <p className="note">{t('naming.root')}</p>}
       {options.some((o) => !selected.includes(o)) && (
         <div className="add-options">
           {options
@@ -100,7 +99,7 @@ function Order({ options, selected, set, group }) {
             .map((o) => (
               <button className="link-btn" key={o} onClick={() => set([...selected, o])}>
                 <Plus size={15} />
-                添加{prefixNames[o]}
+                {t('naming.add', { field: prefixNames[o] })}
               </button>
             ))}
         </div>
@@ -109,6 +108,11 @@ function Order({ options, selected, set, group }) {
   );
 }
 function ChannelForm({ list, index, close, apply }) {
+  const {
+    t,
+    settingsText: { channelError },
+  } = useI18n();
+
   const [row, write] = useState(list[index] || newChannel),
     [tried, setTried] = useState(false);
   const problem = channelError(
@@ -127,47 +131,69 @@ function ChannelForm({ list, index, close, apply }) {
   }
   return (
     <Modal
-      title={(index < 0 ? '添加' : '编辑') + '频道任务'}
+      title={t(index < 0 ? 'channel.add' : 'channel.edit')}
       onClose={close}
       actions={
         <>
           <button className="btn plain" onClick={close}>
-            取消
+            {t('common.cancel')}
           </button>
           <button className="btn primary" onClick={save}>
-            {index < 0 ? '添加' : '应用'}
+            {index < 0 ? t('common.add') : t('common.apply')}
           </button>
         </>
       }
     >
       <div className="form-stack">
-        <TextField label="频道用户名或 ID" data-initial placeholder="例如 minios_news" {...bind('id')} />
+        <TextField
+          label={t('create.peer')}
+          data-initial
+          placeholder={t('channel.sample')}
+          {...bind('id')}
+        />
         <div className="pair">
-          <TextField label="起始消息 ID" inputMode="numeric" placeholder="从头开始" {...bind('from')} />
-          <TextField label="结束消息 ID" inputMode="numeric" placeholder="到最新消息" {...bind('to')} />
+          <TextField
+            label={t('create.from')}
+            inputMode="numeric"
+            placeholder={t('channel.start')}
+            {...bind('from')}
+          />
+          <TextField
+            label={t('create.to')}
+            inputMode="numeric"
+            placeholder={t('channel.end')}
+            {...bind('to')}
+          />
         </div>
-        <small className="note">范围包含首尾消息。只下载某一条时，两个 ID 填相同的值。</small>
-        <TextField label="每次读取条数" placeholder="不限" inputMode="numeric" {...bind('limit')} />
-        <TextField label="过滤规则（可选）" placeholder="沿用 download_filter 表达式" {...bind('filter')} />
-        <TextField label="上传目标（可选）" placeholder="频道用户名或 ID" {...bind('dest')} />
-        <small className="note">保存设置后会更新频道规则，下次启动时按规则读取消息。</small>
+        <small className="note">{t('channel.rangeHint')}</small>
+        <TextField
+          label={t('channel.limit')}
+          placeholder={t('channel.unlimited')}
+          inputMode="numeric"
+          {...bind('limit')}
+        />
+        <TextField label={t('channel.filter')} placeholder={t('channel.expression')} {...bind('filter')} />
+        <TextField label={t('channel.dest')} placeholder={t('create.peer')} {...bind('dest')} />
+        <small className="note">{t('channel.saveHint')}</small>
         <ErrorLine>{tried && problem}</ErrorLine>
       </div>
     </Modal>
   );
 }
 function Channels({ list, apply }) {
+  const { t } = useI18n();
+
   const [editor, edit] = useState(null),
     [removing, remove] = useState(null);
   return (
     <>
       <Section
-        title="自动下载"
-        info="服务启动时按列表读取历史消息。列表为空时，仍可从 Web 或 Bot 创建任务。"
+        title={t('channel.auto')}
+        info={t('channel.hint')}
         action={
           <button className="btn secondary small" onClick={() => edit(-1)}>
             <Plus size={16} />
-            添加频道
+            {t('channel.create')}
           </button>
         }
       >
@@ -175,7 +201,7 @@ function Channels({ list, apply }) {
           {!list.length && (
             <div className="empty-small">
               <ListVideo size={28} />
-              尚未添加频道
+              {t('channel.none')}
             </div>
           )}
           {list.map((c, i) => (
@@ -187,15 +213,26 @@ function Channels({ list, apply }) {
                 <strong>{c.id}</strong>
                 <small>
                   {+c.from === +c.to && +c.from
-                    ? '消息 #' + c.from
-                    : (+c.from ? '#' + c.from : '最早') + ' 至 ' + (+c.to ? '#' + c.to : '最新')}
-                  {+c.limit ? ' · 每次 ' + c.limit + ' 条' : ''}
-                  {c.filter ? ' · 已设过滤规则' : ''}
-                  {c.dest ? ' · 上传至 ' + c.dest : ''}
+                    ? t('tasks.message', { id: c.from })
+                    : t('channel.range', {
+                        from: +c.from ? '#' + c.from : t('channel.earliest'),
+                        to: +c.to ? '#' + c.to : t('channel.latest'),
+                      })}
+                  {+c.limit ? ' · ' + t('channel.batch', { n: c.limit }) : ''}
+                  {c.filter ? ' · ' + t('channel.filtered') : ''}
+                  {c.dest ? ' · ' + t('channel.upload', { dest: c.dest }) : ''}
                 </small>
               </button>
-              <IconButton icon={FilePenLine} label={'编辑 ' + c.id} onClick={() => edit(i)} />
-              <IconButton icon={Trash2} label={'移除 ' + c.id} onClick={() => remove(i)} />
+              <IconButton
+                icon={FilePenLine}
+                label={t('channel.editLabel', { channel: c.id })}
+                onClick={() => edit(i)}
+              />
+              <IconButton
+                icon={Trash2}
+                label={t('channel.removeLabel', { channel: c.id })}
+                onClick={() => remove(i)}
+              />
             </div>
           ))}
         </div>
@@ -203,22 +240,27 @@ function Channels({ list, apply }) {
       {editor !== null && <ChannelForm list={list} index={editor} close={() => edit(null)} apply={apply} />}
       {removing !== null && (
         <Confirm
-          title="移除频道任务"
+          title={t('channel.remove')}
           danger
-          label="移除"
+          label={t('common.remove')}
           close={() => remove(null)}
           confirm={() => {
             apply(list.filter((_, i) => i !== removing));
             remove(null);
           }}
         >
-          从自动下载列表移除 {list[removing].id}？已下载的文件会保留。
+          {t('channel.removeHint', { channel: list[removing].id })}
         </Confirm>
       )}
     </>
   );
 }
 function SettingsBody({ page, s, update, hasError, signed, login, logout, identity }) {
+  const {
+    t,
+    settingsText: { mediaNames },
+  } = useI18n();
+
   const bind = (k) => ({ value: s[k], onChange: (e) => update({ [k]: e.target.value }) });
   const ctrl = (k) => ({ value: s[k], onChange: (v) => update({ [k]: v }) });
   if (page === 'account')
@@ -229,29 +271,22 @@ function SettingsBody({ page, s, update, hasError, signed, login, logout, identi
             <UserRound size={28} />
           </span>
           <div className="row-copy">
-            <strong>{signed ? identity?.name : '尚未登录 Telegram'}</strong>
-            <small>{signed ? '用户 ID ' + identity?.id : '扫码或使用手机号登录'}</small>
+            <strong>{signed ? identity?.name : t('account.offline')}</strong>
+            <small>{signed ? t('account.user', { id: identity?.id }) : t('account.signInHelp')}</small>
           </div>
           {signed ? (
             <button className="btn plain small" onClick={logout}>
               <LogOut size={16} />
-              锁定管理页
+              {t('nav.lock')}
             </button>
           ) : (
             <button className="btn secondary small" onClick={login}>
-              去登录
+              {t('account.signIn')}
               <ArrowRight size={16} />
             </button>
           )}
         </div>
-        <Section
-          title="Telegram 应用"
-          info={
-            signed
-              ? '账号已连接，应用凭证和用户绑定已锁定。'
-              : '填写 my.telegram.org 提供的 API ID 和 API Hash。在本机保存后即可登录。'
-          }
-        >
+        <Section title={t('account.application')} info={signed ? t('account.locked') : t('account.hint')}>
           {signed ? (
             <dl className="locked-info">
               <div>
@@ -262,12 +297,12 @@ function SettingsBody({ page, s, update, hasError, signed, login, logout, identi
                 <dt>API Hash</dt>
                 <dd>
                   <LockKeyhole size={14} />
-                  {s.hasApiHash ? '已设置' : '未设置'}
+                  {s.hasApiHash ? t('account.set') : t('account.unset')}
                 </dd>
               </div>
               <div>
-                <dt>绑定用户 ID</dt>
-                <dd>{s.bind || '未限定'}</dd>
+                <dt>{t('account.bound')}</dt>
+                <dd>{s.bind || t('account.unrestricted')}</dd>
               </div>
             </dl>
           ) : (
@@ -277,55 +312,59 @@ function SettingsBody({ page, s, update, hasError, signed, login, logout, identi
                 <Secret label="API Hash" readOnly={signed} {...bind('apiHash')} stored={s.hasApiHash} />
               </div>
               <TextField
-                label="绑定用户 ID（可选）"
+                label={t('account.bind')}
                 readOnly={signed}
-                placeholder="不限制登录账号"
+                placeholder={t('account.any')}
                 inputMode="numeric"
                 {...bind('bind')}
-                hint="指定后，只接受对应的 Telegram 用户账号。"
+                hint={t('account.bindHint')}
               />
             </>
           )}
         </Section>
-        <Section title="通用">
-          <Combo label="下载器消息语言" options={languages} {...ctrl('lang')} />
-          <small className="note">用于下载器与 Bot 的提示消息。管理界面使用简体中文。</small>
+        <Section title={t('account.general')}>
+          <Combo label={t('account.messages')} options={messageLanguages} {...ctrl('lang')} />
+          <small className="note">{t('account.messageHint')}</small>
         </Section>
       </>
     );
   if (page === 'proxy')
     return (
       <>
-        <Section title="Telegram 连接" info="登录、下载和 Bot 共用这组代理设置。选择直接连接可关闭代理。">
+        <Section title={t('account.connection')} info={t('account.proxyHint')}>
           <ProxyForm value={s.proxy} change={(proxy) => update({ proxy })} attempted={hasError} />
         </Section>
-        <small className="note">更换代理服务器时需要重新填写认证信息。SOCKS4 仅支持用户名。</small>
+        <small className="note">{t('proxy.changed')}</small>
       </>
     );
   if (page === 'channels') return <Channels list={s.chats} apply={(chats) => update({ chats })} />;
   if (page === 'download')
     return (
       <>
-        <Section title="本地下载">
+        <Section title={t('download.local')}>
           <TextField
-            label="下载保存目录"
+            label={t('download.folder')}
             {...bind('save')}
             after={<FolderOpen size={18} />}
-            hint="这里可填写工作目录内的相对路径。已有绝对路径会保留。"
+            hint={t('download.hint')}
           />
           <div className="setting-line">
             <span className="row-copy">
-              <strong>下载调度</strong>
-              <small>{s.limits}</small>
+              <strong>{t('download.scheduler')}</strong>
+              <small>
+                {Number.isInteger(s.prefetchLimit) && Number.isInteger(s.connectionLimit)
+                  ? t('download.limits', { prefetch: s.prefetchLimit, connections: s.connectionLimit })
+                  : t('download.limitFallback')}
+              </small>
             </span>
             <span className="auto-mode">
               <Settings2 size={16} />
-              {s.autoSchedule ? '自动调度' : '兼容配置'}
+              {s.autoSchedule ? t('download.auto') : t('download.legacy')}
             </span>
           </div>
-          <Toggle label="保存消息文本" description="将附带的消息文字另存为 TXT 文件" {...ctrl('txt')} />
+          <Toggle label={t('download.text')} description={t('download.textHint')} {...ctrl('txt')} />
         </Section>
-        <Section title="媒体类型">
+        <Section title={t('download.types')}>
           <div className="types-grid">
             {Object.entries(mediaNames).map(([k, label]) => (
               <Tick
@@ -342,14 +381,14 @@ function SettingsBody({ page, s, update, hasError, signed, login, logout, identi
           </div>
         </Section>
         {['audio', 'document', 'video'].some((k) => s.types.includes(k)) && (
-          <Section title="文件格式" info="输入 all 允许所有格式，也可以填写扩展名，例如 mp4, mkv。">
+          <Section title={t('download.formats')} info={t('download.formatHint')}>
             <div className="format-grid">
               {['video', 'audio', 'document']
                 .filter((k) => s.types.includes(k))
                 .map((k) => (
                   <TextField
                     key={k}
-                    label={mediaNames[k] + '格式'}
+                    label={t('download.format', { type: mediaNames[k] })}
                     value={s.formats[k]}
                     onChange={(e) => update({ formats: { ...s.formats, [k]: e.target.value } })}
                   />
@@ -365,64 +404,75 @@ function SettingsBody({ page, s, update, hasError, signed, login, logout, identi
         <div className="path-example">
           <div>
             <FolderOpen size={18} />
-            保存路径示例
+            {t('naming.example')}
           </div>
           <code>{sampleName(s)}</code>
         </div>
-        <Section title="目录层级">
+        <Section title={t('naming.folders')}>
           <Order
             group="path"
             options={['chat_title', 'media_datetime', 'media_type']}
             selected={s.dir}
             set={(dir) => update({ dir })}
           />
-          {s.dir.includes('media_datetime') && <Combo label="日期格式" options={dates} {...ctrl('date')} />}
+          {s.dir.includes('media_datetime') && (
+            <Combo
+              label={t('naming.date')}
+              options={[
+                { value: '%Y_%m', label: t('naming.month'), hint: '2026_12' },
+                { value: '%Y-%m', label: t('naming.month'), hint: '2026-12' },
+                { value: '%Y-%m-%d', label: t('naming.day'), hint: '2026-12-18' },
+                { value: '%Y', label: t('naming.year'), hint: '2026' },
+              ]}
+              {...ctrl('date')}
+            />
+          )}
         </Section>
-        <Section title="文件名">
+        <Section title={t('naming.name')}>
           <Order
             group="name"
             options={['message_id', 'file_name', 'caption']}
             selected={s.name}
             set={(name) => update({ name })}
           />
-          {s.name.length > 1 && <TextField label="字段分隔符" maxLength={10} {...bind('sep')} />}
+          {s.name.length > 1 && <TextField label={t('naming.separator')} maxLength={10} {...bind('sep')} />}
         </Section>
       </>
     );
   if (page === 'bot')
     return (
       <>
-        <Section title="Bot 命令">
-          <Toggle label="启用 Bot" description="接收下载和转发指令" {...ctrl('bot')} />
+        <Section title={t('bot.title')}>
+          <Toggle label={t('bot.enable')} description={t('bot.commands')} {...ctrl('bot')} />
           {s.bot && (
             <>
               <Secret
                 label="Bot Token"
                 {...bind('botToken')}
                 stored={s.hasBotToken}
-                hint="由 BotFather 签发。留空保留当前令牌。"
+                hint={t('bot.tokenHint')}
               />
               <TextField
-                label="允许操作的用户 ID"
-                placeholder="例如 12345678, 87654321"
-                hint="使用英文逗号分隔多个用户 ID。"
+                label={t('bot.allow')}
+                placeholder={t('bot.sample')}
+                hint={t('bot.allowHint')}
                 {...bind('allow')}
               />
             </>
           )}
         </Section>
-        <Section title="消息转发" info="同一条消息发往同一目标时，改用另一种方式可能触发防重复投递保护。请先核对目标中的消息。">
+        <Section title={t('bot.forward')} info={t('bot.duplicates')}>
           <Combo
-            label="默认转发方式"
+            label={t('bot.default')}
             options={[
-              { value: 'copy', label: '复制消息', hint: '不显示来源' },
-              { value: 'forward', label: '原样转发', hint: '保留来源' },
+              { value: 'copy', label: t('mode.copy'), hint: t('bot.hideSource') },
+              { value: 'forward', label: t('mode.forward'), hint: t('bot.showSource') },
             ]}
             {...ctrl('mode')}
           />
           <Toggle
-            label="上传至 Telegram 后保留本地文件"
-            description={s.keep ? '默认保留本地副本，仅适用于重新上传。' : 'Telegram 确认重新上传成功后，将删除本地副本。'}
+            label={t('bot.keep')}
+            description={s.keep ? t('bot.kept') : t('bot.deleted')}
             {...ctrl('keep')}
           />
         </Section>
@@ -431,40 +481,36 @@ function SettingsBody({ page, s, update, hasError, signed, login, logout, identi
   if (page === 'cloud')
     return (
       <>
-        <Section title="上传至网盘" info="下载完成后，可以将本地文件投递到指定的远程目录。">
+        <Section title={t('cloud.title')} info={t('cloud.hint')}>
           <Toggle
-            label="启用网盘上传"
-            description={s.aligoAvailable ? '支持 Rclone 和 Aligo' : '未安装 Aligo。安装 aligo 后重启，或使用 Rclone。'}
+            label={t('cloud.enable')}
+            description={s.aligoAvailable ? t('cloud.support') : t('cloud.missing')}
             {...ctrl('drive')}
           />
           {s.drive && (
             <>
               <Combo
-                label="上传工具"
+                label={t('cloud.tool')}
                 options={[
                   { value: 'rclone', label: 'Rclone' },
                   ...(s.aligoAvailable || s.adapter === 'aligo'
-                    ? [{ value: 'aligo', label: s.aligoAvailable ? 'Aligo' : 'Aligo（未安装）' }]
+                    ? [{ value: 'aligo', label: s.aligoAvailable ? 'Aligo' : t('cloud.unavailable') }]
                     : []),
                 ]}
                 {...ctrl('adapter')}
               />
               {s.adapter === 'aligo' && !s.aligoAvailable && (
                 <p className="change-notice" role="alert">
-                  当前无法上传到 Aligo。上传会失败，本地文件会保留。请切换工具或关闭网盘上传。
+                  {t('cloud.warning')}
                 </p>
               )}
               <TextField
-                label="网盘目标目录"
+                label={t('cloud.remote')}
                 placeholder={s.adapter === 'rclone' ? 'remote:telegram' : '/telegram'}
                 {...bind('remote')}
               />
-              <Toggle label="上传前压缩" description="先将文件打包为 ZIP" {...ctrl('zip')} />
-              <Toggle
-                label="上传成功后删除本地文件"
-                description="仅影响上传至网盘的文件"
-                {...ctrl('clean')}
-              />
+              <Toggle label={t('cloud.zip')} description={t('cloud.zipHint')} {...ctrl('zip')} />
+              <Toggle label={t('cloud.delete')} description={t('cloud.deleteHint')} {...ctrl('clean')} />
             </>
           )}
         </Section>
@@ -473,35 +519,31 @@ function SettingsBody({ page, s, update, hasError, signed, login, logout, identi
   if (page === 'web')
     return (
       <>
-        <Section title="管理页面">
-          <Toggle label="启用 Web 管理" description="提供浏览器登录、任务进度和设置入口" {...ctrl('web')} />
+        <Section title={t('web.title')}>
+          <Toggle label={t('web.enable')} description={t('web.hint')} {...ctrl('web')} />
           {s.web ? (
             <>
               <div className="host-port">
-                <TextField label="监听地址" {...bind('host')} />
-                <TextField label="端口" inputMode="numeric" {...bind('webPort')} />
+                <TextField label={t('web.listen')} {...bind('host')} />
+                <TextField label={t('proxy.port')} inputMode="numeric" {...bind('webPort')} />
               </div>
-              {s.host === '0.0.0.0' && (
-                <small className="note">
-                  使用本机或局域网 IP 访问。HTTP 连接未加密，仅在可信网络使用。仅限本机时填写 127.0.0.1。
-                </small>
-              )}
+              {s.host === '0.0.0.0' && <small className="note">{t('web.hostHint')}</small>}
               <Secret
-                label="Web 管理密码"
+                label={t('unlock.password')}
                 {...bind('webSecret')}
                 stored={s.hasWebSecret}
-                hint="至少 12 个字符。重启后生效，与 Telegram 两步验证密码相互独立。"
+                hint={t('web.passwordHint')}
               />
             </>
           ) : (
-            <small className="note">下次启动时将关闭网页管理。如需重新启用，请编辑 config.yaml。</small>
+            <small className="note">{t('web.off')}</small>
           )}
         </Section>
-        <Section title="配置保存">
+        <Section title={t('web.saving')}>
           <div className="setting-line">
             <span className="row-copy">
-              <strong>仅保存明确设置的字段</strong>
-              <small>保留已有配置，未设置的默认值不会补写到 config.yaml。</small>
+              <strong>{t('web.explicit')}</strong>
+              <small>{t('web.defaults')}</small>
             </span>
             <CheckCircle2 size={20} className="green" />
           </div>
@@ -528,8 +570,10 @@ export function SettingsContent({
   busy,
   identity,
 }) {
+  const { t } = useI18n();
+
   const [yaml, showYaml] = useState(false);
-  const title = pages.find((t) => t[0] === page)?.[1];
+  const title = t(pages.find(([key]) => key === page)[1]);
   return (
     <div className="settings-main">
       <div className="settings-title">
@@ -537,25 +581,27 @@ export function SettingsContent({
           <h1 tabIndex="-1">{title}</h1>
           <Combo
             compact
-            label="设置分区"
+            label={t('settings.section')}
             value={page}
-            options={pages.map(([value, label]) => ({ value, label }))}
+            options={pages.map(([value, label]) => ({ value, label: t(label) }))}
             onChange={pageChange}
           />
         </div>
         <button
           className="btn secondary small yaml-btn"
+          aria-label={t('settings.yaml')}
+          title={t('settings.yaml')}
           onClick={() => {
             showYaml(true);
           }}
         >
           <FileCode2 size={17} />
-          查看 YAML
+          <span>{t('settings.yaml')}</span>
         </button>
       </div>
       {restart && (
         <p className="change-notice" role="status">
-          部分设置已保存，重启下载器后生效。
+          {t('settings.restart')}
         </p>
       )}
       <div key={page} className="section-stack">
@@ -566,30 +612,31 @@ export function SettingsContent({
           <div>
             <ErrorLine>{feedback}</ErrorLine>
             <button type="button" className="btn link small" disabled={busy} onClick={reload}>
-              放弃编辑并重新载入
+              {t('common.reload')}
             </button>
           </div>
         ) : issue ? (
           <ErrorLine>{issue[1]}</ErrorLine>
         ) : (
-          <span className="note">{dirty ? '有未保存的更改' : '已与 config.yaml 同步'}</span>
+          <span className="note">{dirty ? t('settings.dirty') : t('settings.synced')}</span>
         )}
         <div className="actions">
           {dirty && (
             <button className="btn plain" onClick={cancel}>
-              放弃更改
+              {t('common.discard')}
             </button>
           )}
           <button className="btn primary" disabled={!dirty || busy} onClick={save}>
             <Check size={17} />
-            保存更改
+            {t('settings.save')}
           </button>
         </div>
       </div>
       {yaml && (
         <Modal title="config.yaml" kind="yaml-modal" onClose={() => showYaml(false)}>
           <p className="note">
-            {dirty ? '当前编辑尚未保存。' : ''}以下为上次载入或保存的配置摘要，已隐藏凭证和未识别的字段。
+            {dirty && <>{t('settings.unsaved')} </>}
+            {t('settings.redacted')}
           </p>
           <pre className="code-block" tabIndex="0">
             {serverYaml}

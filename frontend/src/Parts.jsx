@@ -14,7 +14,8 @@ import {
   Forward,
   CircleStop,
 } from 'lucide-react';
-import { actionFor, actions, title, percent, status } from './jobs';
+import { actionFor, pc } from './jobs';
+import { useI18n } from './I18n';
 import { Tip } from './Chrome';
 export { FileArt } from './Artwork';
 
@@ -31,13 +32,18 @@ export function useMedia(query) {
 }
 export const actionIcon = { pause: Pause, resume: Play, retry: RotateCw };
 export function JobName({ job: j }) {
+  const {
+    t,
+    jobs: { title },
+  } = useI18n();
+
   const name = title(j);
   if (j.kind !== 'download')
     return (
       <span className="route-title">
         <span>{j.channel || j.peer}</span>
         <ArrowRight size={14} aria-hidden="true" />
-        <span>{j.dest || '待确认'}</span>
+        <span>{j.dest || t('tasks.pending')}</span>
       </span>
     );
   const ext = name.match(/\.[A-Za-z0-9]{1,8}$/)?.[0] || '';
@@ -49,6 +55,10 @@ export function JobName({ job: j }) {
   );
 }
 export function Status({ job: j }) {
+  const {
+    jobs: { status },
+  } = useI18n();
+
   const Icon = {
     active: { listen: Radio, forward: Forward, download: ArrowDown }[j.kind],
     waiting: Clock3,
@@ -65,21 +75,27 @@ export function Status({ job: j }) {
   );
 }
 export function Track({ job: j }) {
-  const pc = parseFloat(percent(j));
+  const { t } = useI18n();
+
+  const value = pc(j);
   return (
     <span
       className={'bar-track ' + j.state}
       role="progressbar"
-      aria-label="下载进度"
+      aria-label={t('tasks.progress')}
       aria-valuemin="0"
       aria-valuemax="100"
-      aria-valuenow={pc}
+      aria-valuenow={+value.toFixed(1)}
     >
-      <span style={{ transform: 'scaleX(' + Math.min(1, pc / 100) + ')' }} />
+      <span style={{ transform: 'scaleX(' + Math.min(1, value / 100) + ')' }} />
     </span>
   );
 }
 export function QuickAction({ job: j, change, blocked }) {
+  const {
+    jobs: { actions, title },
+  } = useI18n();
+
   const cmd = actionFor(j);
   if (!cmd) return null;
   const caption = actions[cmd];

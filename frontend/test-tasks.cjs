@@ -2,7 +2,7 @@
 // exercises real Flask GET/POST handlers, login, settings, CSRF and storage.
 const assert = require('node:assert/strict');
 
-module.exports = async function taskEdges({ page, visible, snap }) {
+module.exports = async function taskEdges({ page, visible, snap, languages }) {
   const btn = (name) => page.getByRole('button', { name, exact: typeof name === 'string' });
   const ui = (selector) => page.locator(selector);
   const active = {
@@ -162,6 +162,7 @@ module.exports = async function taskEdges({ page, visible, snap }) {
   });
   await sync();
   await btn('停止监听').click();
+  await languages.confirmation();
   Object.assign(listener, { state: 'stopped', actions: ['remove'], version: 12 });
   await sync();
   const dialog = page.getByRole('dialog');
@@ -182,6 +183,8 @@ module.exports = async function taskEdges({ page, visible, snap }) {
   await sync();
   await btn('暂停 · image.iso').click();
   const undo = btn('继续刚才暂停的任务');
+  await undo.waitFor();
+  await languages.paused();
   await ui('.paused-alert')
     .getByText(/下载队列已暂停/)
     .waitFor();

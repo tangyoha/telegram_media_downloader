@@ -1,0 +1,128 @@
+.language-switch .combo-open {
+  gap: 5px;
+  min-height: 36px;
+  padding: 0 8px;
+  border: 0;
+  background: transparent;
+  border-radius: 9px;
+  font-weight: 600;
+  font-size: 12px;
+  color: var(--muted);
+}
+.language-switch .combo-open[aria-expanded='true'],
+.language-switch .combo-open:hover {
+  background: var(--wash);
+  color: var(--blue);
+}
+.language-switch .combo-open svg {
+  color: inherit;
+}
+@media (pointer: coarse), (max-width: 670px) {
+  .language-switch .combo-open {
+    min-height: 44px;
+  }
+}
+@media (max-width: 860px) {
+  .login-head .proxy-caption {
+    display: none;
+  }
+}
+@media (max-width: 520px) {
+  .login-head .bare {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  .login-head .bare span {
+    display: none;
+  }
+}
+
+/* Leave room for longer translated labels before dropping actions. */
+.tab-short {
+  display: none;
+}
+.mast-inner .brand-home,
+.mast-actions,
+.back-link,
+.pause-global {
+  min-width: max-content;
+}
+.settings-title .yaml-btn {
+  flex-shrink: 0;
+}
+.settings-main .types-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, max(170px, 30%)), 1fr));
+}
+.settings-space .order-item > span:nth-child(2) {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.section-title {
+  flex-wrap: wrap;
+}
+@media (min-width: 671px) and (max-width: 1279px) {
+  .masthead:not(.is-prefs) .brand strong span {
+    display: none;
+  }
+}
+@media (min-width: 671px) and (max-width: 960px) {
+  .masthead:not(.is-prefs) .brand strong,
+  .mast-actions .net-link .port {
+    display: none;
+  }
+  .task-tabs button {
+    padding-inline: 8px;
+  }
+}
+@media (max-width: 860px) {
+  .task-tabs svg,
+  .task-tabs .tab-name {
+    display: none;
+  }
+  .tab-short {
+    display: inline;
+  }
+  .login-head .brand strong span {
+    display: none;
+  }
+}
+@media (max-width: 735px) {
+  .task-tabs button {
+    font-size: 13px;
+    padding-inline: 6px;
+  }
+}
+@media (max-width: 670px) {
+  .task-tabs button {
+    flex: 1 1 auto;
+    width: auto;
+    min-width: max-content;
+    padding-inline: 4px;
+  }
+}
+@media (max-width: 520px) {
+  .is-prefs .mast-inner .brand strong,
+  .settings-title .yaml-btn span {
+    display: none;
+  }
+  .settings-title .yaml-btn {
+    width: 44px;
+    padding: 0;
+  }
+  .settings-title .settings-lead {
+    min-width: 0;
+  }
+  .settings-lead .combo-open span {
+    white-space: normal;
+    text-align: left;
+  }
+}
+@media (max-width: 440px) {
+  .mast-inner .brand strong span {
+    display: none;
+  }
+  .task-tabs button {
+    font-size: clamp(12px, 3.4vw, 14px);
+    padding-inline: 2px;
+  }
+}

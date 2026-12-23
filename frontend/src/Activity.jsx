@@ -14,8 +14,7 @@ import {
   Radio,
   Forward,
 } from 'lucide-react';
-import { stateLabels, speed } from './jobs';
-import { when } from './jobs';
+import { useI18n } from './I18n';
 const statusIcons = {
   all: Layers3,
   active: Activity,
@@ -27,10 +26,15 @@ const statusIcons = {
 };
 export const statusKeys = ['all', 'active', 'waiting', 'failure', 'paused', 'done', 'stopped'];
 export function Filters({ counts, selected, filter }) {
+  const {
+    t,
+    jobs: { stateLabels },
+  } = useI18n();
+
   return (
     <div className="filter-list">
-      <h2>任务状态</h2>
-      <nav aria-label="按状态筛选">
+      <h2>{t('activity.status')}</h2>
+      <nav aria-label={t('activity.filter')}>
         {statusKeys.map((k) => {
           const Icon = statusIcons[k];
           if (k === 'stopped' && !counts[k] && selected !== k) return null;
@@ -42,7 +46,7 @@ export function Filters({ counts, selected, filter }) {
               onClick={() => filter(k)}
             >
               <Icon size={16} />
-              <span>{k === 'all' ? '全部状态' : stateLabels[k]}</span>
+              <span>{k === 'all' ? t('activity.all') : stateLabels[k]}</span>
               <b>{counts[k]}</b>
             </button>
           );
@@ -71,10 +75,15 @@ export function recent(samples) {
 }
 
 export function ShareLine({ history, mini = false }) {
+  const {
+    t,
+    jobs: { rate, speed },
+  } = useI18n();
+
   const key = useId().replace(/\W/g, '');
   const [focus, review] = useState(null);
   const stats = focus?.data || history;
-  if (!stats.length) return mini ? null : <div className="empty-chart">等待速度采样…</div>;
+  if (!stats.length) return mini ? null : <div className="empty-chart">{t('activity.wait')}</div>;
   const lastIndex = stats.length - 1,
     cursor = focus?.index ?? lastIndex;
   const setIndex = (i) => review({ data: stats, index: Math.max(0, Math.min(lastIndex, i)) });
@@ -138,19 +147,22 @@ export function ShareLine({ history, mini = false }) {
   return (
     <>
       <div className="speed-main">
-        <strong>{value > 0 && value < 0.1 ? '<0.1' : value.toFixed(1)}</strong>
+        <strong>{rate(value)}</strong>
         <span>MiB/s</span>
-        {focus && <em>{off ? off + ' 秒前' : '现在'}</em>}
+        {focus && <em>{off ? t('time.seconds', { n: off }) : t('time.now')}</em>}
       </div>
       <div
         className="speed-chart"
         role="slider"
         tabIndex={0}
-        aria-label="查看过去一分钟的传输速度"
+        aria-label={t('activity.speed')}
         aria-valuemin={0}
         aria-valuemax={lastIndex}
         aria-valuenow={cursor}
-        aria-valuetext={(off ? off + ' 秒前' : '现在') + '，' + speed(value)}
+        aria-valuetext={t('activity.point', {
+          time: off ? t('time.seconds', { n: off }) : t('time.now'),
+          rate: speed(value),
+        })}
         onKeyDown={(e) => {
           const i = {
             ArrowLeft: cursor - 1,
@@ -185,48 +197,55 @@ export function ShareLine({ history, mini = false }) {
         <span className="tip-dot" style={{ left: x(cursor) / 3 + '%', top: y(cursor) + '%' }} />
       </div>
       <div className="time-scale">
-        <span>60 秒前</span>
-        <span>30 秒前</span>
-        <span>现在</span>
+        <span>{t('time.seconds', { n: 60 })}</span>
+        <span>{t('time.seconds', { n: 30 })}</span>
+        <span>{t('time.now')}</span>
       </div>
     </>
   );
 }
 export function PauseQueue({ held, toggle, compact = false }) {
+  const { t } = useI18n();
+
   const Icon = held ? Play : Pause;
   return (
     <button
       className={'pause-global' + (held ? ' can-go' : '')}
-      aria-label={held ? '恢复下载队列' : '暂停下载队列'}
+      aria-label={held ? t('activity.resumeAll') : t('activity.pauseAll')}
       disabled={!toggle}
       onClick={toggle}
     >
       <Icon size={compact ? 15 : 12} fill="currentColor" />
-      {!compact && <span>{held ? '恢复下载' : '暂停下载'}</span>}
+      {!compact && <span>{held ? t('activity.resume') : t('activity.pause')}</span>}
     </button>
   );
 }
 export function Speed({ engine, toggle }) {
+  const { t } = useI18n();
+
   const { jobs, paused: held, samples } = engine;
   const using = jobs.filter((j) => j.kind === 'download' && j.state === 'active').length;
   return (
-    <section className="speed-block" aria-label="下载概览">
+    <section className="speed-block" aria-label={t('activity.overview')}>
       <header className="card-title">
-        <h2>下载速度</h2>
+        <h2>{t('activity.rate')}</h2>
         <PauseQueue {...{ held, toggle }} />
       </header>
       <ShareLine history={recent(samples)} />
       <div className="capacity">
         <ArrowDown size={14} />
-        <span>{held ? '下载队列已暂停' : '正在下载'}</span>
-        <b>
-          {using} <small>项</small>
-        </b>
+        <span>{held ? t('activity.held') : t('activity.running')}</span>
+        <b>{using}</b>
       </div>
     </section>
   );
 }
 export function Snapshot({ area, kind, choose }) {
+  const {
+    t,
+    jobs: { when },
+  } = useI18n();
+
   const live = kind === 'listen',
     I = live ? Radio : Forward;
   const latest = area
@@ -238,12 +257,12 @@ export function Snapshot({ area, kind, choose }) {
       <header className="card-title">
         <h2>
           <I size={17} />
-          {live ? '监听动态' : '转发记录'}
+          {live ? t('activity.live') : t('activity.history')}
         </h2>
       </header>
       <div className="speed-main">
         <strong>{area.reduce((n, j) => n + j.done, 0)}</strong>
-        <span>条已转发</span>
+        <span>{t('activity.forwarded')}</span>
       </div>
       <div className="recent">
         {latest.map((j) => (
@@ -253,19 +272,24 @@ export function Snapshot({ area, kind, choose }) {
             <ChevronRight size={14} />
           </button>
         ))}
-        {!latest.length && <p>还没有转发记录</p>}
+        {!latest.length && <p>{t('activity.none')}</p>}
       </div>
     </section>
   );
 }
 export function Pocket({ engine, toggle, open }) {
+  const {
+    t,
+    jobs: { speed },
+  } = useI18n();
+
   const history = recent(engine.samples);
   return (
     <div className="pocket">
-      <button className="pocket-rate" aria-label="查看下载概览" onClick={open}>
+      <button className="pocket-rate" aria-label={t('activity.open')} onClick={open}>
         <ShareLine history={history} mini />
         <ArrowDown size={14} />
-        <b>{history.length ? speed(history.at(-1)[1]) : '等待采样'}</b>
+        <b>{history.length ? speed(history.at(-1)[1]) : t('activity.waitBrief')}</b>
       </button>
       <PauseQueue compact held={engine.paused} toggle={toggle} />
     </div>

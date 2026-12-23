@@ -205,6 +205,11 @@ class WebConfigTests(Files, unittest.TestCase):
             app, path = self.make(BASE + values)
             view = settings(app)["settings"]
             self.assertEqual(view["autoSchedule"], automatic)
+            self.assertEqual(view["prefetchLimit"], expected)
+            self.assertEqual(view["connectionLimit"], 8)
+            for key in ("prefetchLimit", "connectionLimit"):
+                with self.assertRaises(ConfigError):
+                    apply_patch({}, {key: 64})
             self.assertIn("同时下载 1 个文件", view["limits"])
             self.assertIn(f"最多预取 {expected} 个文件", view["limits"])
             self.assertIn("连接上限 8", view["limits"])
