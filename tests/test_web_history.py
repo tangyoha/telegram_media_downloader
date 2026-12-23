@@ -168,12 +168,15 @@ class HistoryAPITests(unittest.IsolatedAsyncioTestCase):
 
     async def test_unbound_and_login_chats_never_fetch_or_enqueue(self):
         hid = uuid4().hex
-        self.store.start(hid, "unknown", "No source", "web", "", "one")
+        self.store.start(hid, "unknown", "No source", "web", "", "one", chat_id=777000)
+        # Simulate the legacy gap between creating a run and binding the source.
+        with self.store._access(write=True) as db:
+            db.execute("UPDATE download_runs SET chat_id=NULL WHERE history=?", (hid,))
         self.store.record(hid, 7, "filtered", "size")
         with patch.object(self.client, "get_messages", AsyncMock()) as read:
             for chat_id in (None, 777000):
                 if chat_id:
-                    self.store.bind(hid, chat_id, "Telegram")
+                    self.store.start(hid, "unknown", "Telegram", "web", "", "one", chat_id=chat_id)
                 await self.post("message", history=hid, id=7, expected=404)
                 await self.post(
                     "retry",
@@ -190,7 +193,7 @@ class HistoryAPITests(unittest.IsolatedAsyncioTestCase):
         result = await self.post("clear", expected=409)
         self.assertEqual(result["error"], "history_active")
         another = uuid4().hex
-        self.store.start(another, "other", "Other", "bot", "", "one")
+        self.store.start(another, "other", "Other", "bot", "", "one", chat_id=CHAT)
         self.job.node.web_done = True
         self.assertEqual(await self.post("clear"), {"ok": True})
         self.assertIsNone(self.job.history)

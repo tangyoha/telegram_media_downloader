@@ -7,6 +7,7 @@ from module.user_client import operator_can_access, user_problem
 from module.web_login import WebError
 from module.forum_topics import catalog
 from module.web_settings import peer
+from utils.format import private_message_link
 
 
 def _check(ok):
@@ -23,9 +24,7 @@ def _link(chat, mid):
     username = getattr(chat, "username", None)
     if username and re.fullmatch(r"[a-zA-Z0-9_]+", username):
         return f"https://t.me/{username}/{mid}"
-    if str(chat.id).startswith("-100"):
-        return f"https://t.me/c/{str(chat.id)[4:]}/{mid}"
-    return ""
+    return private_message_link(chat.id, mid)
 
 
 async def topic_request(registry, body):
@@ -153,8 +152,7 @@ async def history_request(registry, body):
     for mid in ids:
         _number(mid, 1, 2**31 - 1)
     _check(len(set(ids)) == len(ids))
-    for mid in ids:
-        _check(store.lookup(history, mid)["status"] in ("filtered", "failed"))
+    store.validate_retries(history, ids)
     accepted, failed = [], []
     for mid in ids:
         request_key = hashlib.sha256(f"{history}:{key}:{mid}".encode()).hexdigest()

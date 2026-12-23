@@ -26,8 +26,9 @@ class TaskHistoryTests(unittest.TestCase):
         self.history = TaskHistory(self.app, self.client)
 
     def start(self, key="job", scope="channel"):
-        self.history.start(key, "@test_feed", "Test", "web", "file_size <= 10MB", scope)
-        self.history.bind(key, -100111, "Test Feed")
+        self.history.start(
+            key, "@test_feed", "Test Feed", "web", "file_size <= 10MB", scope, chat_id=-100111
+        )
 
     def test_reopen_keeps_outcomes_not_an_extra_download_intent(self):
         self.start(scope="one")
@@ -63,8 +64,24 @@ class TaskHistoryTests(unittest.TestCase):
             ),
         )
         with self.assertRaisesRegex(WebError, "history_not_found"):
-            self.history.bind("job", -100112, "Changed")
+            self.history.start("job", "other", "Changed", "web", "", "one", chat_id=-100112)
         self.assertEqual(self.history.get("job"), task)
+
+    def test_pin_and_validate_selection_each_use_one_statement(self):
+        statements = []
+        self.journal.db.set_trace_callback(statements.append)
+        try:
+            self.start()
+            writes = [s for s in statements if "download_runs" in s]
+            self.assertEqual(len(writes), 1)
+            for mid in range(1, 21):
+                self.history.record("job", mid, "filtered", "type")
+            self.history.flush()
+            statements.clear()
+            self.history.validate_retries("job", list(range(1, 21)))
+            self.assertEqual(sum("download_results" in s for s in statements), 1)
+        finally:
+            self.journal.db.set_trace_callback(None)
 
     def test_bounded_batch_transactions_and_retry_replaces_one_outcome(self):
         self.start()

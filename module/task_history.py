@@ -164,16 +164,21 @@ class TaskHistory:
         )
 
     def start(
-        self, history, peer, channel, source, expr, scope, *, forum=False, archive=None
+        self, history, peer, channel, source, expr, scope, *, chat_id, forum=False, archive=None
     ):
+        """Create and pin in one transaction. Only resume the same numeric source."""
         if not history or scope not in ("channel", "one"):
+            raise WebError("invalid_task")
+        if type(chat_id) is not int or not 0 < abs(chat_id) < 2**63:
             raise WebError("invalid_task")
         now = int(time())
         with self._access(write=True) as db:
-            db.execute(
+            result = db.execute(
                 """INSERT INTO download_runs
-                   (owner,history,peer,channel,source,expr,scope,created,touched,forum,archive)
-                   VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(owner,history) DO NOTHING""",
+                   (owner,history,peer,channel,source,expr,scope,created,touched,forum,archive,chat_id)
+                   VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(owner,history) DO UPDATE SET
+                      chat_id=excluded.chat_id,channel=excluded.channel,touched=excluded.touched
+                   WHERE download_runs.chat_id IS NULL OR download_runs.chat_id=excluded.chat_id""",
                 (
                     self.owner,
                     history,
@@ -186,18 +191,8 @@ class TaskHistory:
                     now,
                     int(forum),
                     json.dumps(archive) if valid_archive(archive) else "",
+                    chat_id,
                 ),
-            )
-
-    def bind(self, history, chat_id, channel):
-        """Pin the numeric source before exposing message actions."""
-        if type(chat_id) is not int or not 0 < abs(chat_id) < 2**63:
-            raise WebError("invalid_task")
-        with self._access(write=True) as db:
-            result = db.execute(
-                """UPDATE download_runs SET chat_id=?,channel=?,touched=?
-                   WHERE owner=? AND history=? AND (chat_id IS NULL OR chat_id=?)""",
-                (chat_id, channel or "", int(time()), self.owner, history, chat_id),
             )
             if not result.rowcount:
                 raise WebError("history_not_found", 404)
@@ -581,6 +576,21 @@ class TaskHistory:
                     )
                 response["items"].append(entry)
             return response
+
+    def validate_retries(self, history, ids):
+        """Check the entire selection before admitting any downloads."""
+        self.flush()
+        with self._access() as db:
+            rows = db.execute(
+                f"""SELECT r.status FROM download_results r
+                    JOIN download_runs d ON d.id=r.run
+                    WHERE d.owner=? AND d.history=? AND r.mid IN ({",".join("?" for _ in ids)})""",
+                (self.owner, history, *ids),
+            ).fetchall()
+        if len(rows) != len(ids):
+            raise WebError("history_not_found", 404)
+        if any(status not in ("filtered", "failed") for (status,) in rows):
+            raise WebError("invalid_history")
 
     def lookup(self, history, mid):
         self.flush()

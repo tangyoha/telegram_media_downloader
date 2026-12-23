@@ -47,10 +47,10 @@ def begin_history(node, chat, expression, scope):
             job.source,
             job.expression,
             scope,
+            chat_id=chat.id,
             forum=job.forum,
             archive=node.archive,
         )
-        job.ledger.bind(job.id, chat.id, job.channel)
         job.history = job.id
     except Exception as exc:
         job.history_error(exc)
