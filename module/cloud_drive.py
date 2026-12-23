@@ -148,23 +148,84 @@ async def _backend_type(config: CloudDriveConfig, name: str) -> str:
     return ""
 
 
+def _separate_file(candidate: Path, source: Path, path: Path) -> bool:
+    return (
+        candidate.is_file()
+        and not candidate.samefile(source)
+        and not candidate.samefile(path)
+    )
+
+
+def _chunker_result(
+    index: Path,
+    source: Path,
+    path: Path,
+    metadata: dict,
+    options: configparser.SectionProxy,
+) -> _UploadResult:
+    """Verify the default chunker v1 layout without trusting a cached index hash."""
+    hashes = metadata.get("Hashes") or {}
+    sha1 = hashes.get("sha1")
+    if not sha1 or index.is_symlink() or index.stat().st_size > 4096:
+        return _UploadResult.FAILED
+    try:
+        info = json.loads(index.read_bytes())
+    except ValueError:
+        return _UploadResult.FAILED
+    count = info.get("nchunks") if isinstance(info, dict) else None
+    size = metadata["Size"]
+    if (
+        type(count) is not int
+        or not 2 <= count <= size
+        or info != {"ver": 1, "size": size, "nchunks": count, "sha1": sha1}
+    ):
+        return _UploadResult.FAILED
+    if (
+        options.get("name_format", "*.rclone_chunk.###") != "*.rclone_chunk.###"
+        or options.get("start_from", "1") != "1"
+        or options.get("meta_format", "simplejson") != "simplejson"
+        or options.get("transactions", "rename") != "rename"
+    ):
+        return _UploadResult.VERIFIED
+    digest = hashlib.sha256() if hashes.get("sha256") else hashlib.sha1()
+    total = 0
+    for number in range(1, count + 1):
+        part = index.with_name(f"{index.name}.rclone_chunk.{number:03d}")
+        if part.is_symlink() or not _separate_file(part, source, path):
+            return _UploadResult.FAILED
+        length = part.stat().st_size
+        if not 0 < length <= size - total:
+            return _UploadResult.FAILED
+        total += length
+        with part.open("rb") as stream:
+            hashlib.file_digest(stream, lambda: digest)
+    if total == size and digest.hexdigest() == hashes[digest.name].lower():
+        return _UploadResult.INDEPENDENT
+    return _UploadResult.FAILED
+
+
 def _physical_copy(
-    roots: list[str], relative: str, source: Path, path: Path, metadata: dict
-) -> bool:
+    roots: list[str],
+    relative: str,
+    source: Path,
+    path: Path,
+    metadata: dict,
+    *,
+    chunker: configparser.SectionProxy | None,
+) -> _UploadResult:
     """A wrapper root is virtual. Check actual files, including their contents."""
     for root in roots:
         base = Path(root.strip('"') if os.name == "nt" else root)
         if not base.is_absolute():
             continue
         candidate = base / relative / path.name
-        if (
-            candidate.is_file()
-            and not candidate.samefile(source)
-            and not candidate.samefile(path)
-            and _matches(candidate, metadata)
-        ):
-            return True
-    return False
+        if not _separate_file(candidate, source, path):
+            continue
+        if _matches(candidate, metadata):
+            return _UploadResult.INDEPENDENT
+        if chunker is not None:
+            return _chunker_result(candidate, source, path, metadata, chunker)
+    return _UploadResult.FAILED
 
 
 async def _remote_result(
@@ -220,11 +281,15 @@ async def _remote_result(
                     return _UploadResult.FAILED
                 base = inner.get("Root") or ""
             roots = [base]
-        if await asyncio.to_thread(
-            _physical_copy, roots, root.lstrip("/"), source, path, metadata
-        ):
-            return _UploadResult.INDEPENDENT
-        return _UploadResult.FAILED
+        return await asyncio.to_thread(
+            _physical_copy,
+            roots,
+            root.lstrip("/"),
+            source,
+            path,
+            metadata,
+            chunker=options[name] if kind == "chunker" else None,
+        )
     if (
         local is not False
         or not kind
@@ -340,6 +405,8 @@ async def _rclone(
     )
     if not await asyncio.to_thread(_matches, path, metadata, allow_size_only=exact):
         return _UploadResult.FAILED
+    if transferred and not cleanup:
+        return _UploadResult.VERIFIED
     if local:
         if Path(target).samefile(source) or Path(target).samefile(path):
             return _UploadResult.FAILED
@@ -422,8 +489,8 @@ class CloudDrive:
             if cleanup and drive_config.after_upload_file_delete is True:
                 if result is not _UploadResult.INDEPENDENT:
                     logger.warning(
-                        "rclone skipped an existing file. Cannot confirm a separate "
-                        "copy on this backend. Original kept."
+                        "rclone verified matching contents but cannot confirm a "
+                        "separate copy on this backend. Original kept."
                     )
                     return False
                 source.unlink()

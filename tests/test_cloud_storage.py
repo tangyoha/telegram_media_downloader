@@ -283,6 +283,56 @@ class CloudStorageTests(unittest.IsolatedAsyncioTestCase):
                     )
                     self.assertEqual(copy.read_bytes(), b"safe")
 
+    async def test_chunker_index_is_not_itself_an_independent_copy(self) -> None:
+        backup = self.root / "backup"
+        backup.mkdir()
+        index = backup / self.path.name
+        digest = hashlib.sha1(b"safe").hexdigest()
+        index.write_text(
+            json.dumps({"ver": 1, "size": 4, "nchunks": 2, "sha1": digest})
+        )
+        (backup / (index.name + ".rclone_chunk.001")).write_bytes(b"sa")
+        part = backup / (index.name + ".rclone_chunk.002")
+        for cleanup, fresh, body, layout, ok in (
+            (False, True, b"fe", "", True),
+            (False, False, b"fe", "start_from = 0", True),
+            (False, False, b"ke", "", False),
+            (True, True, b"fe", "start_from = 0", False),
+            (True, True, b"fe", "name_format = *.part.###", False),
+            (True, False, None, "", False),
+            (True, False, b"ke", "", False),
+            (True, True, b"fe", "", True),
+            (True, False, b"fe", "", True),
+        ):
+            self.path.write_bytes(b"safe")
+            self.cfg.after_upload_file_delete = cleanup
+            if body is None:
+                part.unlink(missing_ok=True)
+            else:
+                part.write_bytes(body)
+            conf = f"[test]\ntype = chunker\nremote = {backup}\n{layout}\n"
+            with (
+                self.subTest(cleanup=cleanup, fresh=fresh, body=body, layout=layout),
+                patch(
+                    "asyncio.create_subprocess_exec",
+                    side_effect=[
+                        self.finished(0, transfers=int(fresh), bytes=8 if fresh else 0),
+                        self.reply({"Size": 4, "Hashes": {"sha1": digest}}),
+                        self.reply(
+                            {
+                                "Name": "test",
+                                "Root": "/",
+                                "Features": {"IsLocal": False},
+                            }
+                        ),
+                        self.output(b"test: chunker\n"),
+                        self.output(conf.encode()),
+                    ],
+                ),
+            ):
+                self.assertEqual(await self.upload(), ok)
+                self.assertEqual(self.path.exists(), not (cleanup and ok))
+
     async def test_unknown_or_virtual_backend_cannot_authorize_cleanup(self) -> None:
         self.cfg.after_upload_file_delete = True
         digest = hashlib.sha256(b"safe").hexdigest()

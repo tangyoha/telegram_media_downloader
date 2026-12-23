@@ -67,6 +67,7 @@ async def smoke():
             f"[merged]\\ntype = union\\nupstreams = {source} {remote}\\n"
             f"[chunks]\\ntype = chunker\\nremote = {source}\\n"
             f"[chunkbackup]\\ntype = chunker\\nremote = {remote}\\n"
+            f"[split]\\ntype = chunker\\nremote = {remote}\\nchunk_size = 128k\\nhash_type = sha1\\n"
             f"[hashed]\\ntype = hasher\\nremote = {remote}\\n"
             f"[backup]\\ntype = alias\\nremote = {remote}\\n"
             "[nested]\\ntype = hasher\\nremote = backup:\\n"
@@ -138,6 +139,27 @@ async def smoke():
         original.write_bytes(b"12345678")
         assert await upload() and not original.exists()
         assert (remote/original.name).read_bytes()==b"12345678"
+        cfg.remote_dir="split:"
+        payload=b"0123456789abcdefg"*10000
+        for cleanup in (False,True):
+            cfg.after_upload_file_delete=cleanup
+            original=source/f"split-{cleanup}.bin"
+            original.write_bytes(payload)
+            assert await upload() and original.exists() == (not cleanup)
+            if not cleanup:
+                assert await upload() and original.read_bytes()==payload
+            assert subprocess.check_output(["rclone","cat","split:/"+original.name])==payload
+        # The index still reports the original SHA-1 after same-size corruption.
+        original=source/"split-False.bin"
+        part=remote/(original.name+".rclone_chunk.002")
+        saved=part.read_bytes()
+        part.write_bytes(b"x"*len(saved))
+        for cleanup in (False,True):
+            cfg.after_upload_file_delete=cleanup
+            assert not await upload() and original.read_bytes()==payload
+        part.write_bytes(saved)
+        assert await upload() and not original.exists()
+        assert subprocess.check_output(["rclone","cat","split:/"+original.name])==payload
 
         # The same directory can also be exposed over a network filesystem.
         password=secrets.token_hex(24)
