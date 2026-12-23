@@ -113,6 +113,19 @@ class FirstRunTests(unittest.TestCase):
             self.assertIn("web_login_secret", output.getvalue())
             self.assertNotIn(app.web_login_secret, output.getvalue())
             open_tab.reset_mock()
+            for host, target in (
+                ("::1", "[::1]"),
+                ("127.0.0.2", "127.0.0.2"),
+                ("localhost", "localhost"),
+                ("0.0.0.0", "127.0.0.1"),
+            ):
+                with self.subTest(host=host):
+                    app.web_host = host
+                    first_run.announce(app, desktop=True)
+                    url = f"http://{target}:{app.web_port}/"
+                    self.assertIn(url, output.getvalue())
+                    open_tab.assert_called_once_with(url, new=2)
+                    open_tab.reset_mock()
             first_run.announce(app, desktop=False)
             app.web_public_origin = "https://example.org"
             first_run.announce(app, desktop=True)

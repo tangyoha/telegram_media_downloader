@@ -7,6 +7,7 @@ import string
 from pathlib import Path
 
 from module.config_yaml import ConfigError
+from module.web_security import loopback
 
 
 def _create(path, text):
@@ -70,7 +71,10 @@ def address(app, env):
     if app.web_public_origin:
         return app.web_public_origin
     port = env.get("TMD_WEB_PUBLISHED_PORT", app.web_port)
-    return f"http://127.0.0.1:{port}/"
+    host = app.web_host if loopback(app.web_host) else "127.0.0.1"
+    if ":" in host:
+        host = f"[{host}]"
+    return f"http://{host}:{port}/"
 
 
 def announce(app, *, desktop):
@@ -86,7 +90,7 @@ def announce(app, *, desktop):
     if (
         desktop
         and not app.web_public_origin
-        and app.web_host in ("127.0.0.1", "0.0.0.0")
+        and (app.web_host == "0.0.0.0" or loopback(app.web_host))
         and os.environ.get("TMD_NO_BROWSER") != "1"
     ):
         import webbrowser
