@@ -923,7 +923,8 @@ async def download_from_link(client: pyrogram.Client, message: pyrogram.types.Me
                 and download_message.chat.id == entity.id
                 and download_message.id == message_id
                 and (topic is None or (
-                    entity.is_forum and download_message.message_thread_id == topic
+                    entity.is_forum and download_message.chat.is_forum
+                    and download_message.message_thread_id == topic
                 ))
             ):
                 await direct_download(

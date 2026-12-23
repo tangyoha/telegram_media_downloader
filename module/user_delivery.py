@@ -411,6 +411,7 @@ async def run_upload_history(client, app, node, rule, download, save_text):
 
     albums = rule.retry_albums
     owner = {mid: key for key, members in albums.items() for mid in members}
+    unidentified = {key for key in albums if isinstance(key, int)}
 
     def defer() -> None:
         if album:
@@ -439,7 +440,10 @@ async def run_upload_history(client, app, node, rule, download, save_text):
         if album in albums:
             previous.add(album)
         required = {mid for key in previous for mid in albums[key]}
-        if not ids.issuperset(required):
+        # An unseen legacy group has no Telegram ID yet. A new album row
+        # could belong to it. Ordinary messages remain safe to deliver.
+        unidentified.difference_update(previous)
+        if (album and unidentified) or not ids.issuperset(required):
             defer()
             continue
         try:

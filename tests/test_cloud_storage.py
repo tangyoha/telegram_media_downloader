@@ -297,6 +297,7 @@ class CloudStorageTests(unittest.IsolatedAsyncioTestCase):
             (False, True, b"fe", "", True),
             (False, False, b"fe", "start_from = 0", True),
             (False, False, b"ke", "", False),
+            (False, True, b"ke", "", False),
             (True, True, b"fe", "start_from = 0", False),
             (True, True, b"fe", "name_format = *.part.###", False),
             (True, False, None, "", False),

@@ -172,6 +172,11 @@ class TopicCommands(IpcFixture):
                 await bot.download_from_link(self.bot, self.command("https://t.me/" + link))
                 self.assertEqual(queue_ids(), [])
 
+    async def test_single_thread_requires_matching_message_forum_metadata(self):
+        self.e.content = [row(89, topic_id=42)]
+        await bot.download_from_link(self.bot, self.command("https://t.me/source/42/89"))
+        self.assertEqual(queue_ids(), [])
+
     async def test_single_anchor_keeps_the_precise_message(self):
         await bot.download_from_link(self.bot, self.command("https://t.me/source/41/77"))
         self.assertEqual(queue_ids(), [77])

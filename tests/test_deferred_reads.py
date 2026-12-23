@@ -238,6 +238,22 @@ class DeferredReads(IpcFixture):
         self.assertEqual(self.sent(), [[11], [8, 9, 10]])
         self.assertFalse(self.reload().ids_to_retry)
 
+    async def test_legacy_missing_group_waits_before_claiming_a_new_member(self):
+        self.rule(upload_telegram_chat_id=DST, last_read_message_id=10)
+        self.app.assign_app_data({"chat": [dict(
+            chat_id="source", ids_to_retry=[8, 9], retry_route=[SRC, DST], retry_albums=[[8, 9]]
+        )]})
+        album = [row(mid, group_id="42") for mid in (8, 9, 10)]
+        self.engine.content = [album[-1], row(11)]
+        for _ in range(2):
+            await md.download_all_chat(self.client)
+            self.assertEqual(self.sent(), [[11]])
+            self.assertEqual(self.reload().ids_to_retry, [8, 9, 10])
+        self.engine.content = album + [row(11)]
+        await md.download_all_chat(self.client)
+        self.assertEqual(self.sent(), [[11], [8, 9, 10]])
+        self.assertFalse(self.reload().ids_to_retry)
+
     async def test_distinct_deferred_albums_keep_their_own_identity(self):
         self.rule(upload_telegram_chat_id=DST)
         self.engine.content = [row(8, group_id="A"), row(9), row(10, group_id="B")]

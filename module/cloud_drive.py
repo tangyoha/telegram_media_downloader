@@ -405,8 +405,6 @@ async def _rclone(
     )
     if not await asyncio.to_thread(_matches, path, metadata, allow_size_only=exact):
         return _UploadResult.FAILED
-    if transferred and not cleanup:
-        return _UploadResult.VERIFIED
     if local:
         if Path(target).samefile(source) or Path(target).samefile(path):
             return _UploadResult.FAILED
