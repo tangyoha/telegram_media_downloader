@@ -2,6 +2,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const { settingsText } = require('./src/settingsModel.js');
 const src = path.join(__dirname, 'src');
 const english = require('./src/locales/en.json');
 const keys = Object.keys(english).sort();
@@ -17,6 +18,14 @@ for (const code of ['en', 'zh', 'ru', 'uk']) {
     assert.deepEqual(slots(value), slots(english[key]), 'Inconsistent parameters in ' + label);
     if (code !== 'zh') assert.doesNotMatch(value, /\p{Script=Han}/u, label);
   }
+  const { validate } = settingsText((key) => messages[key]);
+  const original = { formats: {}, web: true, hasWebSecret: true };
+  const change = (webSecret) => validate({ ...original, webSecret }, original);
+  for (const value of ['', '12345678', '1234567🔐']) assert.equal(change(value), null, code);
+  for (const value of ['1234567', '123456🔐'])
+    assert.deepEqual(change(value), ['web', messages['validate.secret']], code);
+  for (const key of ['validate.secret', 'web.passwordHint', 'error.short_web_secret'])
+    assert.match(messages[key], /\b8\b/, code + ' / ' + key);
 }
 
 // Also check keys in option tables, ternaries, notices, page metadata and JSX.

@@ -37,6 +37,40 @@ class Files:
 
 
 class WebConfigTests(Files, unittest.TestCase):
+    def test_eight_character_minimum_only_applies_when_changing_web_password(self):
+        app, path = self.make(BASE.replace("local-only-secret", "short"))
+        controller = Controller(app)
+        controller.phase = "connected"
+        http = create_web_app(controller).test_client()
+        csrf = http.get("/api/session").json["csrf"]
+        response = http.post(
+            "/api/unlock",
+            json={"password": "short"},
+            headers={"Origin": "http://localhost", "X-CSRF-Token": csrf},
+        )
+        self.assertTrue(response.json["authenticated"])
+
+        def change(password):
+            return controller.change(
+                {"revision": settings(app)["revision"], "patch": {"webSecret": password}}
+            )
+
+        before = path.read_bytes()
+        change("")
+        for password in ("1234567", "123456🔐"):
+            with self.subTest(password=password), self.assertRaisesRegex(
+                ConfigError, "short_web_secret"
+            ):
+                change(password)
+        self.assertEqual(path.read_bytes(), before)
+        for password in ("12345678", "1234567🔐"):
+            with self.subTest(password=password):
+                saved = change(password)
+                self.assertTrue(saved["restart"])
+                self.assertNotIn(password, json.dumps(saved, ensure_ascii=False))
+                self.assertEqual(config_yaml().load(path)["web_login_secret"], password)
+                self.assertEqual(app.web_login_secret, "short")
+
     def test_legacy_silent_video_flag_is_preserved_but_not_offered(self):
         for flag in ("", "true", "false"):
             with self.subTest(flag=flag):

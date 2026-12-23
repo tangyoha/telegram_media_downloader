@@ -131,22 +131,25 @@ def verify_bridge(model, project, root, port):
         raise RuntimeError("Unsafe bridge publishing or mounts")
 
 
-def bridge_check(image, platform):
+def bridge_check(image, platform, *, quick=False):
     """Exercise the actual Docker port mapping without Telegram credentials."""
     project = "tmd-bridge-" + secrets.token_hex(10)
     with tempfile.TemporaryDirectory(prefix="tmd-bridge-") as tmp:
         root = Path(tmp)
-        base = root / "docker-compose.yaml"
+        base = root / ("docker-compose.quick.yaml" if quick else "docker-compose.yaml")
         shutil.copyfile(ROOT / base.name, base)
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
-        secret = secrets.token_hex(24)
-        (root / "config.yaml").write_text(
-            f'chat: []\nenable_web: true\nweb_login_secret: "{secret}"\n',
-            encoding="utf8",
-        )
-        shutil.copyfile(ROOT / "examples/data.example.yaml", root / "data.yaml")
+        if quick:
+            (root / "settings").mkdir()
+        else:
+            secret = secrets.token_hex(24)
+            (root / "config.yaml").write_text(
+                f'chat: []\nenable_web: true\nweb_login_secret: "{secret}"\n',
+                encoding="utf8",
+            )
+            shutil.copyfile(ROOT / "examples/data.example.yaml", root / "data.yaml")
         for directory in ("downloads", "log", "temp"):
             (root / directory).mkdir()
         env = root / ".env"
@@ -185,6 +188,28 @@ def bridge_check(image, platform):
             docker(*cmd, "up", "-d", "--no-build", "--pull", "never")
             browser = Browser(port)
             browser.wait()
+            if quick:
+                secret = docker(
+                    *cmd,
+                    "exec",
+                    "-T",
+                    "telegram_media_downloader",
+                    "python",
+                    "-c",
+                    "from pathlib import Path; from module.config_yaml import config_yaml; "
+                    "print(config_yaml().load(Path('/app/settings/config.yaml').read_text())['web_login_secret'])",
+                )
+                logs = docker(*cmd, "logs", "--no-color")
+                if (
+                    len(secret) != 8
+                    or secret in logs
+                    or browser.origin not in logs
+                    or "web_login_secret" not in logs
+                    or not (root / "settings/data.yaml").is_file()
+                ):
+                    raise RuntimeError(
+                        "Fresh Docker setup or password redaction failed"
+                    )
             if b"/assets/app.js" not in browser.call("/"):
                 raise RuntimeError("Web UI unavailable through the bridge")
             browser.call("/api/state", expected=401)
@@ -509,6 +534,7 @@ print(json.dumps(sorted(str(p) for p in Path(".").rglob("*") if p.is_file() and 
         raise RuntimeError("Image contents differ from the Docker allowlist")
     compose_check(image, platform)
     bridge_check(image, platform)
+    bridge_check(image, platform, quick=True)
     try:
         for i, path in enumerate(
             ("/state", "/keys", "/app/sessions", "/app/downloads")

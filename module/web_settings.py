@@ -455,7 +455,7 @@ def apply_patch(doc, changes, *, effective=None):
                     "invalid_bot_token",
                 )
             if k == "webSecret":
-                require(len(secret) >= 12, "short_web_secret")
+                require(len(secret) >= 8, "short_web_secret")
             doc[name] = secret
     if "appId" in patch:
         doc["api_id"] = integer(patch["appId"])

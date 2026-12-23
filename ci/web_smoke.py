@@ -118,6 +118,8 @@ def exercise(root, cmd, proxy):
         TMD_PROFILE_DIR=str(root / ".telegram_media_downloader" / "default"),
         TMD_KEY_FILE=str(root / "keys" / "profile.key"),
         TMD_BOT_CONFIG=str(root / "bot.yaml"),
+        TMD_CONFIG_DIR=str(root),
+        TMD_NO_BROWSER="1",
         PYTHONUTF8="1",
         PYTHONDONTWRITEBYTECODE="1",
     )
