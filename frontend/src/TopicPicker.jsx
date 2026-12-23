@@ -13,7 +13,7 @@ import { Modal, IconButton } from './Controls';
 import { useI18n } from './I18n';
 import { api } from './api';
 import { peerOK } from './settingsModel';
-import { isTopicId, topicIds, topicSelection } from './filterRules';
+import { filterLength, isMessageId, maxFilterLength, topicIds, topicSelection } from './filterRules';
 import { ArchiveEditor, archiveExample } from './ArchiveEditor';
 import './topicPicker.css';
 
@@ -35,7 +35,7 @@ async function fetchPage(peer, query, offset, signal) {
     typeof page.forum !== 'boolean' ||
     !Array.isArray(page.topics) ||
     !page.topics.every(
-      (item) => item && Number.isInteger(item.id) && isTopicId(item.id) && typeof item.name === 'string',
+      (item) => item && Number.isInteger(item.id) && isMessageId(item.id) && typeof item.name === 'string',
     ) ||
     (page.more && (!Number.isInteger(page.offset) || page.offset <= offset))
   )
@@ -191,7 +191,7 @@ export function TopicPicker({ value, topics, apply, close, canClear = false, val
         {search && <IconButton label={t('picker.reset')} icon={X} onClick={() => searchFor('')} />}
       </div>
       {manual && <p className="note tp-limited">{t('picker.limited')}</p>}
-      {manual && isTopicId(manualId) && !draft.includes(manualId) && (
+      {manual && isMessageId(manualId) && !draft.includes(manualId) && (
         <button
           className="link-btn"
           onClick={() => {
@@ -215,7 +215,7 @@ export function TopicPicker({ value, topics, apply, close, canClear = false, val
         )}
       </div>
       <div className="tp-options" role="group" aria-label={t('picker.topic')} aria-busy={!!loading}>
-        {visible.map(({ id, name, count }) => (
+        {visible.map(({ id, name }) => (
           <label key={id} className="tp-row">
             <input
               type="checkbox"
@@ -228,9 +228,6 @@ export function TopicPicker({ value, topics, apply, close, canClear = false, val
             </span>
             <strong dir="auto">{name}</strong>
             <small>#{id}</small>
-            {Number.isSafeInteger(count) && (
-              <span className="tp-volume">{t('picker.messages', { n: count })}</span>
-            )}
           </label>
         ))}
         {loading ? (
@@ -406,7 +403,7 @@ export function TaskTopics({
           value={current}
           topics={topics}
           close={close}
-          valid={(ids) => [...rule.withIds(ids)].length <= 2048}
+          valid={(ids) => filterLength(rule.withIds(ids)) <= maxFilterLength}
           apply={(ids) => {
             change(rule.withIds(ids));
             close();

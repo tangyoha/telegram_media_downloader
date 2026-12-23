@@ -2,7 +2,9 @@ import { useI18n, Message } from './I18n';
 import React, { useState, useRef } from 'react';
 import { Download, Forward, Radio, RadioTower, MessageSquareText } from 'lucide-react';
 import { Combo, Modal, Confirm, TextField, ErrorLine } from './Controls';
-import { peerOK } from './settingsModel';
+import { requestKey } from './api';
+import { isMessageId } from './filterRules';
+import { parseMessageLink, peerOK } from './settingsModel';
 import { FilterField, summary } from './DownloadFilter';
 import { TaskTopics, useTopics } from './TopicPicker';
 import { archiveDefaults, archiveOverride } from './ArchiveEditor';
@@ -12,10 +14,6 @@ const kinds = [
   ['forward', 'kind.newForward', Forward],
   ['listen', 'kind.newListen', Radio],
 ];
-// LAN HTTP lacks randomUUID(). The server accepts an opaque idempotency key.
-const newId = () =>
-  Array.from(crypto.getRandomValues(new Uint8Array(16)), (n) => n.toString(16).padStart(2, '0')).join('');
-const isId = (value) => /^[1-9]\d{0,9}$/.test(value) && Number(value) <= 2147483647;
 export function NewTask({
   initial,
   close,
@@ -35,7 +33,7 @@ export function NewTask({
     [archiveChoice, setArchiveChoice] = useState({ peer: prefill?.peer, value: prefill?.archive }),
     [rulePeer, setRulePeer] = useState(prefill?.peer || ''),
     [link, set] = useState(String(prefill?.peer ?? '')),
-    [channel, setChannel] = useState(String(prefill?.peer ?? '')),
+    [channel, setChannel] = useState(null),
     [dest, target] = useState(''),
     [fromId, from] = useState(prefill?.msg ? String(prefill.msg) : ''),
     [toId, end] = useState(''),
@@ -45,25 +43,19 @@ export function NewTask({
   const last = useRef(null);
   const d = kind === 'download',
     whole = d && full,
-    live = kind === 'listen',
-    value = whole
-      ? channel.trim().replace(/^https:\/\/(?:www\.)?(?:t\.me|telegram\.me)\/([a-zA-Z_0-9]+)\/?$/i, '@$1')
-      : link.trim(),
-    peer = dest.trim();
-  const parsed =
-    d &&
-    !whole &&
-    /^https:\/\/(?:www\.)?(?:t\.me|telegram\.me)\/(?:c\/[0-9]+|[A-Za-z0-9_]+)(?:\/[1-9]\d{0,9})?\/([1-9]\d{0,9})(?:\?(?:single(?:=1)?|thread=[1-9]\d{0,9})(?:&single)?)?$/.exec(
-      value,
-    );
-  const mid = parsed?.[1] || fromId.trim(),
+    live = kind === 'listen';
+  const message = d && parseMessageLink(link.trim());
+  const parsed = !whole && message;
+  const inferred = message?.peer || (peerOK(link) ? link.trim() : '');
+  const channelInput = channel ?? inferred;
+  const value = whole
+    ? channelInput.trim().replace(/^https:\/\/(?:www\.)?(?:t\.me|telegram\.me)\/([a-zA-Z_0-9]+)\/?$/i, '@$1')
+    : link.trim();
+  const peer = dest.trim();
+  const mid = parsed ? String(parsed.msg) : fromId.trim(),
     high = toId.trim() || mid;
   const normalize = (s) => String(s).trim().replace(/^@/, '').toLowerCase();
-  const source = parsed
-    ? value.split('/')[3] === 'c'
-      ? '-100' + value.split('/')[4]
-      : value.split('/')[3]
-    : value;
+  const source = parsed?.peer || value;
   const saved = d && source && settings.chats?.find((c) => normalize(c.id) === normalize(source));
   const topics = useTopics(d ? source : '');
   const defaults = archiveDefaults(settings);
@@ -71,18 +63,15 @@ export function NewTask({
     archiveChoice.value && normalize(archiveChoice.peer) === normalize(source)
       ? archiveChoice.value
       : defaults;
-  const thread =
-    parsed &&
-    (value.match(/[?&]thread=(\d+)/)?.[1] || value.match(/\.me\/(?:c\/\d+|[\w]+)\/(\d+)\/\d+/)?.[1]);
   const changedSource = rulePeer && normalize(rulePeer) !== normalize(source) && /\btopic_id\b/.test(filter);
   const issue =
     !parsed && !peerOK(value)
       ? d && !whole
         ? t('create.linkError')
         : t('create.sourceError')
-      : !live && !whole && !isId(mid)
+      : !live && !whole && !isMessageId(mid)
         ? t('create.messageError')
-        : kind === 'forward' && (!isId(high) || +high < +mid)
+        : kind === 'forward' && (!isMessageId(high) || +high < +mid)
           ? t('create.rangeError')
           : !d && !peerOK(peer)
             ? t('create.destError')
@@ -106,7 +95,7 @@ export function NewTask({
     if (d && filter) body.filter = filter;
     if (d && archiveOverride(archive, defaults)) body.archive = archive;
     const fingerprint = JSON.stringify(body);
-    if (last.current?.fingerprint !== fingerprint) last.current = { key: newId(), fingerprint };
+    if (last.current?.fingerprint !== fingerprint) last.current = { key: requestKey(), fingerprint };
     create({ ...body, key: last.current.key });
   };
   function submit() {
@@ -154,7 +143,6 @@ export function NewTask({
                 aria-pressed={(key === 'channel') === whole}
                 onClick={() => {
                   if ((key === 'channel') === whole) return;
-                  if (!whole && !channel && peerOK(source)) setChannel(source);
                   if (whole && !link) set(value);
                   setFull(!whole);
                   mark(false);
@@ -170,7 +158,7 @@ export function NewTask({
         <TextField
           label={d && !whole ? t('create.link') : live ? t('create.watch') : t('details.source')}
           placeholder={d && !whole ? 'https://t.me/channel/123' : t('create.peer')}
-          value={whole ? channel : link}
+          value={whole ? channelInput : link}
           onChange={(e) => (whole ? setChannel : set)(e.target.value)}
         />
         {!live && !whole && !parsed && (
@@ -229,7 +217,7 @@ export function NewTask({
                 <TaskTopics
                   topics={topics}
                   single={!whole}
-                  thread={thread}
+                  thread={parsed?.topic}
                   filter={filter}
                   change={change}
                   settings={settings}

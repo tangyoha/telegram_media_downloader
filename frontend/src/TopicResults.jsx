@@ -13,7 +13,7 @@ import {
 import { Combo } from './Controls';
 import { Unavailable } from './HistoryControls';
 import { useI18n } from './I18n';
-import { archived, createTopicColorCache, processed, statuses } from './historyData';
+import { archived, createTopicColorCache, resultCount, statuses } from './historyData';
 
 export const resultIcons = {
   all: List,
@@ -135,7 +135,7 @@ export function TopicTabs({ status, results, change }) {
           >
             <Icon size={16} aria-hidden="true" />
             <span>{label}</span>
-            <b>{(key === 'all' ? processed({ results }) : results?.[key] || 0).toLocaleString(locale)}</b>
+            <b>{resultCount(results, key).toLocaleString(locale)}</b>
           </button>
         );
       })}

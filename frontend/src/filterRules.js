@@ -1,5 +1,8 @@
 // Small, reversible subset of TMD's download_filter. Never execute a user pattern.
-const media = new Set(['audio', 'photo', 'video', 'document', 'voice', 'video_note']);
+export const media = ['photo', 'video', 'document', 'audio', 'voice', 'video_note'];
+export const mediaLabel = (v, t) => t('media.' + (v === 'video_note' ? 'videoNote' : v));
+export const maxFilterLength = 2048;
+export const filterLength = (text) => [...text].length;
 const factors = new Map([
   ['KB', 1024],
   ['MB', 1024 ** 2],
@@ -8,7 +11,7 @@ const factors = new Map([
 const numbers = ['==', '!=', '>', '>=', '<', '<='];
 const lists = ['==', '!='];
 export const topicIds = (value) => (Array.isArray(value) ? value : value ? [value] : []).map(String);
-export const isTopicId = (value) => /^[1-9]\d{0,9}$/.test(value) && +value <= 2147483647;
+export const isMessageId = (value) => /^[1-9]\d{0,9}$/.test(value) && +value <= 2147483647;
 const texts = ['contains', 'excludes', '==', '!='];
 export const operators = new Map([
   ['media_type', lists],
@@ -34,12 +37,12 @@ export function error(row) {
   if (!ops) return 'filter.invalid';
   if (!ops.includes(op)) return 'filter.invalid';
   if (field === 'topic_id' && Array.isArray(value)) {
-    if (!lists.includes(op) || !value.length || value.some((id) => !isTopicId(id))) return 'picker.invalid';
+    if (!lists.includes(op) || !value.length || !value.every(isMessageId)) return 'picker.invalid';
     if (new Set(topicIds(value)).size !== value.length) return 'filter.invalid';
   } else if (ops === lists) {
     if (!Array.isArray(value) || !value.length || value.some(invalidText))
       return field === 'media_type' ? 'filter.chooseType' : 'filter.extension';
-    if (field === 'media_type' && value.some((s) => !media.has(s))) return 'filter.chooseType';
+    if (field === 'media_type' && value.some((s) => !media.includes(s))) return 'filter.chooseType';
     if (
       field === 'file_extension' &&
       value.some((s) => !/^[\p{L}\p{N}_+-]+$/u.test(s) || s !== s.toLowerCase())
@@ -96,7 +99,7 @@ export function topicSelection(expr) {
   const topics = model.rows.filter((r) => r.field === 'topic_id');
   if (topics.length > 1 || (topics.length && topics[0].op !== '==')) return null;
   const ids = topicIds(topics[0]?.value);
-  if (!ids.every(isTopicId)) return null;
+  if (!ids.every(isMessageId)) return null;
   const rest = model.rows.filter((r) => r.field !== 'topic_id');
   return {
     ids,
@@ -108,7 +111,7 @@ export function presetWithTopics(model, rows) {
   const topics = model?.rows.filter((r) => r.field === 'topic_id') || [];
   if (model?.join === 'or' && topics.length > 1 && topics.every((r) => r.op === '==')) {
     const ids = [...new Set(topics.flatMap((r) => topicIds(r.value)))];
-    if (ids.every(isTopicId)) return [{ ...topics[0], value: ids }, ...rows];
+    if (ids.every(isMessageId)) return [{ ...topics[0], value: ids }, ...rows];
   }
   return [...topics, ...rows];
 }
@@ -219,7 +222,7 @@ function group(s) {
 }
 
 export function parse(expr) {
-  if (typeof expr !== 'string' || [...expr].length > 2048 || /[\x00-\x1f]/.test(expr)) return null;
+  if (typeof expr !== 'string' || filterLength(expr) > maxFilterLength || /[\x00-\x1f]/.test(expr)) return null;
   let s = expr.trim();
   if (!s) return { rows: [], join: 'and' };
   let tree = split(s);

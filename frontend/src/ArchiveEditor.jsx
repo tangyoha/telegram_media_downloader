@@ -2,7 +2,7 @@ import React, { useRef, useState } from 'react';
 import { ArrowDown, ArrowUp, FolderTree, FolderOpen, Plus, Trash2 } from 'lucide-react';
 import { Combo, IconButton, Toggle } from './Controls';
 import { useI18n } from './I18n';
-import { sampleParts } from './settingsModel';
+import { cleanTitle, sampleParts, topicFolders } from './settingsModel';
 import './topicPicker.css';
 
 export const archiveDefaults = (settings) => ({
@@ -15,23 +15,6 @@ export function archiveOverride(archive, defaults) {
     (archive.order.includes('topic') && archive.mode !== defaults.mode)
     ? archive
     : undefined;
-}
-
-function clean(text) {
-  const title = (text || '').normalize('NFC').replace(/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g, '').trim();
-  const safe = title.replace(/[<>:"/\\|?*]/g, '_');
-  const bytes = new TextEncoder().encode(safe).slice(0, 160);
-  const base = new TextDecoder().decode(bytes).replace(/�$/, '').replace(/[. ]+$/, '');
-  return /^(CON|PRN|AUX|NUL|(?:COM|LPT)[0-9¹²³])$/i.test(base.split('.')[0].trimEnd()) ? '_' + base : base;
-}
-function topicFolder({ id, name }, mode, topics) {
-  const safe = clean(name);
-  if (!safe || mode === 'id' || safe === 'Topic_' + id) return 'Topic_' + id;
-  if (mode === 'name') {
-    const first = topics?.find((item) => clean(item.name).toLowerCase() === safe.toLowerCase());
-    if (!first || first.id === id) return safe;
-  }
-  return safe + ' (' + id + ')';
 }
 
 // These are illustrative paths, never a list of downloaded files.
@@ -50,12 +33,12 @@ export function archiveExample(value, settings, source, t) {
     ['summit.jpg', 'photo'],
     ['audio.flac', 'music'],
   ];
-  return items.slice(0, active ? 3 : 1).map((item, i) => {
-    const topic = topicFolder(item, mode, items);
+  const channel = cleanTitle(source?.channel) || t('filter.demoTitle');
+  return topicFolders(items.slice(0, active ? 3 : 1), mode).map((topic, i) => {
     const [name, icon] = examples[i];
     const { parts, separator } = sampleParts(
       { ...settings, dir: order },
-      { channel: clean(source?.channel) || t('filter.demoTitle'), msg: 321 - i, name, icon },
+      { channel, msg: 321 - i, name, icon },
       topic,
     );
     return { parts, separator, topic, directory: parts.slice(0, -1).join(separator) + separator };

@@ -24,7 +24,7 @@ export default function Details({
   feedback,
   busy,
   clearError,
-  useFilter,
+  onPrefill,
 }) {
   const {
     t,
@@ -180,7 +180,7 @@ export default function Details({
           </div>
         )}
         {history ? (
-          <DownloadResults key={j.history} job={j} useFilter={useFilter} />
+          <DownloadResults key={j.history} job={j} onPrefill={onPrefill} />
         ) : (
           <dl className="keyvals">{metadata}</dl>
         )}

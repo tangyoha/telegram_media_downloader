@@ -1,5 +1,9 @@
 let csrf = '';
 
+// LAN HTTP lacks randomUUID(). The server accepts an opaque idempotency key.
+export const requestKey = () =>
+  Array.from(crypto.getRandomValues(new Uint8Array(16)), (n) => n.toString(16).padStart(2, '0')).join('');
+
 export async function api(path, body, signal) {
   const requested = performance.now() / 1000;
   let res;

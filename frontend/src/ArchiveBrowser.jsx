@@ -1,10 +1,10 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useLayoutEffect, useRef, useState } from 'react';
 import { ArrowUpLeft, Check, ChevronRight, Copy, Folder, RefreshCw } from 'lucide-react';
 import { IconButton, Modal } from './Controls';
 import { FileArt, FileName } from './Parts';
 import { HistorySearch, Pages, Unavailable } from './HistoryControls';
 import { TopicLabel } from './TopicResults';
-import { formatSize, useHistory } from './historyData';
+import { formatSize, useHistoryPage } from './historyData';
 import { useI18n } from './I18n';
 
 const limit = 10;
@@ -51,33 +51,18 @@ export function ArchiveBrowser({ job, close }) {
   const [parts, setParts] = useState([]);
   const [selected, show] = useState(null);
   const [query, search] = useState('');
-  const [offset, setOffset] = useState(0);
   const [notice, report] = useState('');
   const bar = useRef(null),
     pathNode = useRef(null),
     lastRow = useRef(null);
-  const { data, error, loading, reload } = useHistory(
-    'archive',
-    {
-      history: job.history,
-      parts,
-      query: query.trim(),
-      offset,
-      limit,
-    },
-    query ? 240 : 0,
-  );
-  const total = data?.total || 0;
-  const rows = data?.items || [];
+  const params = { history: job.history, parts, query: query.trim() };
+  const { data, rows, total, offset, setOffset, error, loading, reload } = useHistoryPage('archive', params, limit);
   const saved = data?.results?.saved || 0;
   const existing = data?.results?.existing || 0;
   const path = selected?.path || parts.join('/');
   const crumb = selected ? selected.path.split('/').slice(0, -1) : parts;
   const number = (n) => n.toLocaleString(locale);
 
-  useEffect(() => {
-    if (data && offset && offset >= total) setOffset(Math.max(0, Math.ceil(total / limit) - 1) * limit);
-  }, [data, offset, total]);
   useLayoutEffect(() => {
     const content = bar.current.closest('.modal-content');
     content.scrollTop = 0;

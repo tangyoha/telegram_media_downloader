@@ -36,7 +36,11 @@ import {
   operators,
   presetWithTopics,
   topicIds,
-  isTopicId,
+  isMessageId,
+  media,
+  mediaLabel,
+  filterLength,
+  maxFilterLength,
 } from './filterRules';
 import { TopicField, TopicPicker, topicSummary, useTopics } from './TopicPicker';
 import './filter.css';
@@ -52,7 +56,6 @@ const fields = {
   topic_id: Hash,
   id: Hash,
 };
-const media = ['photo', 'video', 'document', 'audio', 'voice', 'video_note'];
 const operatorLabels = {
   '==': 'eq',
   '!=': 'ne',
@@ -64,7 +67,6 @@ const operatorLabels = {
   excludes: 'excludes',
 };
 const listField = (field) => field === 'media_type' || field === 'file_extension';
-const mediaLabel = (v, t) => t('media.' + (v === 'video_note' ? 'videoNote' : v));
 function opLabel(field, op, t) {
   const key = listField(field)
     ? op === '=='
@@ -218,7 +220,7 @@ export function FilterField({
             <Templates
               pick={(rows) => {
                 const next = serialize(presetWithTopics(parse(value), rows));
-                if (!next || [...next].length > 2048) show('long');
+                if (!next || filterLength(next) > maxFilterLength) show('long');
                 else replace(next);
               }}
             />
@@ -356,7 +358,7 @@ function Condition({ n, r, join, patch, remove, topics, choices }) {
   const multi =
     r.field === 'topic_id' &&
     ['==', '!='].includes(r.op) &&
-    (Array.isArray(r.value) || (topics.forum && isTopicId(r.value)));
+    (Array.isArray(r.value) || (topics.forum && isMessageId(r.value)));
   return (
     <div className="df-condition">
       {n > 1 && <div className="df-join">{t(join === 'and' ? 'filter.andWord' : 'filter.orWord')}</div>}
@@ -434,7 +436,7 @@ function Samples({ model }) {
   }));
   const files = examples.map((file) => {
     const results = model.rows.map((r) => test(r, file));
-    const hit = !results.length || results[model.join === 'and' ? 'every' : 'some'](Boolean);
+    const hit = results[model.join === 'and' ? 'every' : 'some'](Boolean);
     return { file, results, hit };
   });
   const count = files.filter((x) => x.hit).length;
@@ -499,7 +501,6 @@ function Samples({ model }) {
   );
 }
 
-const empty = { rows: [], join: 'and' };
 export function FilterDialog({
   value = '',
   apply,
@@ -516,26 +517,27 @@ export function FilterDialog({
   const choices = Object.entries(fields).filter(([field]) => field !== 'topic_id' || topics.forum !== false);
   const builder = useRef(null);
   const templateButton = useRef(null);
-  const [draft, change] = useState(value);
-  const [visual, setVisual] = useState(() => !!parse(value));
-  const [model, setModel] = useState(() => parse(value) || empty);
+  // Keep the original bytes (including legacy syntax) until a visual edit actually occurs.
+  const [editor, setEditor] = useState(() => ({ draft: value, model: parse(value) }));
+  const { draft, model } = editor;
+  const [visual, setVisual] = useState(!!model);
   const [menu, show] = useState(''),
     [backup, save] = useState(null);
-  const sampleModel = visual ? model : parse(draft);
-  // Keep the original bytes (including legacy syntax) until a visual edit actually occurs.
   const invalid = visual && model.rows.some(error);
-  const long = [...draft].length > 2048;
+  const length = filterLength(draft);
+  const long = length > maxFilterLength;
   const templates = menu === 'templates';
   const canApply = !invalid && !long;
+  function change(text) {
+    setEditor({ draft: text, model: parse(text) });
+  }
   function update(rows, join = model.join, undo = false) {
-    save(undo ? { model, draft } : null);
-    setModel({ rows, join });
-    change(serialize(rows, join));
+    save(undo ? editor : null);
+    setEditor({ model: { rows, join }, draft: serialize(rows, join) });
     show('');
   }
   function toggle(next) {
-    if (next === visual || invalid || !sampleModel) return;
-    if (next) setModel(sampleModel);
+    if (next === visual || invalid || !model) return;
     show('');
     save(null);
     setVisual(next);
@@ -556,8 +558,7 @@ export function FilterDialog({
     <button
       className="df-undo"
       onClick={() => {
-        setModel(backup.model);
-        change(backup.draft);
+        setEditor(backup);
         save(null);
         show('');
       }}
@@ -589,7 +590,7 @@ export function FilterDialog({
     >
       <div className="df-top">
         <div className="df-options" role="group" aria-label={t('filter.mode')}>
-          <button aria-pressed={visual} disabled={!sampleModel} onClick={() => toggle(true)}>
+          <button aria-pressed={visual} disabled={!model} onClick={() => toggle(true)}>
             <SlidersHorizontal size={15} />
             {t('filter.visual')}
           </button>
@@ -700,7 +701,7 @@ export function FilterDialog({
           <label>
             <span>
               {scope === 'bot' ? 'bot_download_filter' : 'download_filter'}
-              <small>{[...draft].length} / 2048</small>
+              <small>{length} / {maxFilterLength}</small>
             </span>
             <textarea
               autoFocus
@@ -710,11 +711,11 @@ export function FilterDialog({
               onChange={(e) => change(e.target.value)}
             />
           </label>
-          <p className="note">{t(sampleModel ? 'filter.codeHint' : 'filter.raw')}</p>
+          <p className="note">{t(model ? 'filter.codeHint' : 'filter.raw')}</p>
         </div>
       )}
       {long && <ErrorLine>{t('filter.length')}</ErrorLine>}
-      {!templates && !!sampleModel?.rows.length && canApply && <Samples model={sampleModel} />}
+      {!templates && !!model?.rows.length && canApply && <Samples model={model} />}
     </Modal>
   );
 }

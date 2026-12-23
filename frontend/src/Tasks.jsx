@@ -19,7 +19,7 @@ import { Combo, IconButton } from './Controls';
 import { NewTask } from './JobDialogs';
 import Details from './Details';
 import { HistoryButton } from './DownloadHistory';
-import { processed } from './historyData';
+import { resultCount } from './historyData';
 import { actionFor, pendingVerification } from './jobs';
 import { useI18n } from './I18n';
 import { useMedia, Sheet, FileArt, Track, QuickAction, JobName } from './Parts';
@@ -71,7 +71,7 @@ function Info({ job: j, restored }) {
             <CircleAlert size={14} />
             {status(j)}
           </span>
-          {f && j.results && <span>{t('records.processed', { n: processed(j) })}</span>}
+          {f && j.results && <span>{t('records.processed', { n: resultCount(j.results) })}</span>}
           {!f && <span>{t('tasks.forwarded', { n: j.done })}</span>}
         </span>
         <span className="pace">
@@ -98,7 +98,7 @@ function Info({ job: j, restored }) {
         <span className="progress-cell">
           <span className="inline-value done-label">
             <CheckCircle2 size={14} />
-            {t('records.processed', { n: processed(j) })}
+            {t('records.processed', { n: resultCount(j.results) })}
           </span>
           <span>{t('records.saved')} · {j.results.saved}</span>
         </span>
@@ -514,7 +514,7 @@ export default function Tasks({
     <Details
       key={job.id}
       {...{ job, change, held, close, mobile, ready, busy, clearError }}
-      useFilter={openNew}
+      onPrefill={openNew}
       feedback={feedback || (mobile && syncMessage)}
       proxy={() => {
         close();

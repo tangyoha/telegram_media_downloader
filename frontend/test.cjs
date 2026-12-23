@@ -561,9 +561,24 @@ async function test() {
     await title('任务队列');
     await btn('新建任务');
     // Private peer IDs use Telegram's numeric offset regardless of the length of the link.
+    await page.route('**/api/tasks/topics', (route) =>
+      route.fulfill({ json: { forum: true, topics: [{ id: 9, name: 'Topic_42' }] } }), { times: 1 });
+    const lookup = page.waitForResponse((res) => res.url().endsWith('/api/tasks/topics'));
     await field('消息链接或频道').fill('https://t.me/c/123456/9/13');
+    assert.equal((await lookup).request().postDataJSON().peer, '-1000000123456');
+    await page.locator('.tp-readonly').filter({ hasText: 'Topic_42' }).waitFor();
+    await page.locator('.tp-item').last().click();
+    await page.locator('.arc-editor .switch-row').click();
+    await get('combobox', '话题目录命名').click();
+    await get('option', /仅话题名称/).click();
+    assert.equal(await page.locator('.arc-branch b').innerText(), 'Topic_42 (9)');
+    await page.keyboard.press('Escape');
     await btn('整个频道');
     assert.equal(await page.locator('dialog input').first().inputValue(), '-1000000123456');
+    await btn('单条消息');
+    await field('消息链接或频道').fill('https://t.me/c/12345678901/14');
+    await btn('整个频道');
+    assert.equal(await page.locator('dialog input').first().inputValue(), '-1012345678901');
     // Real forum detection, filter producer and SQLite archive over HTTP.
     await page.locator('dialog input').first().fill('nature_archive');
     await page.getByText('下载话题', { exact: true }).click();

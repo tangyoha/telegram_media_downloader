@@ -16,15 +16,17 @@ import { Combo, Confirm, ErrorLine, IconButton, Modal } from './Controls';
 import { FileArt } from './Parts';
 import { FilterDialog, summary } from './DownloadFilter';
 import { useI18n } from './I18n';
+import { requestKey } from './api';
 import {
   exportHistory,
   formatSize,
   formatTime,
-  processed,
+  resultCount,
   reasonLabel,
   request,
   statuses,
   useHistory,
+  useHistoryPage,
   useTopicBreakdown,
 } from './historyData';
 import {
@@ -41,10 +43,8 @@ import { HistorySearch, Pages, Unavailable } from './HistoryControls';
 import './downloadHistory.css';
 
 const MAX_RETRIES = 20;
-const requestKey = () =>
-  Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
 
-export function DownloadResults({ job, useFilter, past }) {
+export function DownloadResults({ job, onPrefill, past }) {
   const { t, locale } = useI18n();
   const [list, show] = useState(null);
   const topics = useTopicBreakdown(job);
@@ -53,7 +53,7 @@ export function DownloadResults({ job, useFilter, past }) {
   const [editing, edit] = useState(false);
   const one = job.range === 'one';
   const filter = job.filter || '';
-  const filterButton = useFilter && job.peer && (!one || job.msg) && (
+  const filterButton = onPrefill && job.peer && (!one || job.msg) && (
     <button className="edit-task-filter" aria-haspopup="dialog" onClick={() => edit(true)}>
       <SlidersHorizontal size={16} />
       <span>{t('records.filter')}</span>
@@ -66,7 +66,7 @@ export function DownloadResults({ job, useFilter, past }) {
       <section className={'rec-index' + (job.forum ? ' tr-compact' : '')} aria-label={t('records.results')}>
         <div className="rec-caption">
           <h3>{t('records.results')}</h3>
-          <span>{t('records.processed', { n: processed(job).toLocaleString(locale) })}</span>
+          <span>{t('records.processed', { n: resultCount(job.results).toLocaleString(locale) })}</span>
         </div>
         {job.pendingRetry > 0 && (
           <p className="rec-deferred">{t('records.pendingRetryNote', { n: job.pendingRetry })}</p>
@@ -83,7 +83,7 @@ export function DownloadResults({ job, useFilter, past }) {
             >
               <Icon size={17} />
               <span>{t('records.' + k)}</span>
-              <b>{(job.results[k] || 0).toLocaleString(locale)}</b>
+              <b>{resultCount(job.results, k).toLocaleString(locale)}</b>
               <ChevronRight size={16} />
             </button>
           );
@@ -109,7 +109,7 @@ export function DownloadResults({ job, useFilter, past }) {
           applyLabel={t('records.useNew')}
           apply={(expr) => {
             edit(false);
-            useFilter({
+            onPrefill({
               peer: job.peer,
               archive: job.archive,
               range: one ? 'one' : 'channel',
@@ -160,20 +160,15 @@ function HistoryList({ close, jobs }) {
     locale,
     jobs: { sourceLabels },
   } = useI18n();
-  const [offset, jump] = useState(0);
   const [selected, select] = useState(null);
   const [confirm, ask] = useState(null);
   const [busy, wait] = useState(false);
   const [issue, report] = useState('');
   const limit = 8;
-  const { data, error, reload, loading } = useHistory('list', { offset, limit });
-  const rows = data?.items || [];
+  const { data, rows, total, offset, setOffset, error, reload, loading } = useHistoryPage('list', {}, limit);
   const anchor = useRef(null);
   const heading = useRef(null);
   const detail = selected && jobs.find((j) => j.history === selected.history);
-  useEffect(() => {
-    if (data && offset && offset >= data.total) jump(Math.max(0, offset - limit));
-  }, [data, offset]);
   useLayoutEffect(() => {
     if (selected) heading.current?.focus();
     else if (anchor.current?.isConnected) anchor.current.focus({ preventScroll: true });
@@ -204,7 +199,7 @@ function HistoryList({ close, jobs }) {
           </button>
         ) : (
           <>
-            <Pages {...{ offset, limit, jump }} total={data?.total || 0} disabled={loading} />
+            <Pages {...{ offset, limit, total }} jump={setOffset} disabled={loading} />
             <IconButton icon={RefreshCw} label={t('records.refresh')} onClick={reload} disabled={loading} />
           </>
         )
@@ -231,7 +226,7 @@ function HistoryList({ close, jobs }) {
                   {r.pendingRetry > 0 && ' · ' + t('records.pendingRetry', { n: r.pendingRetry })}
                 </small>
               </span>
-              <span>{t('records.processed', { n: processed(r).toLocaleString(locale) })}</span>
+              <span>{t('records.processed', { n: resultCount(r.results).toLocaleString(locale) })}</span>
               <ChevronRight size={16} />
             </button>
             <IconButton
@@ -349,14 +344,11 @@ function Original({ job, row, topics }) {
 function ResultList({ job, initial, topics, close }) {
   const { t, locale, describe } = useI18n();
   const history = job.history;
-  const [status, switchStatus] = useState(initial.status);
-  const [topic, switchTopic] = useState(initial.topic);
+  const [criteria, setCriteria] = useState({ ...initial, query: '', reason: '' });
+  const { status, topic, query, reason } = criteria;
   const groups = topics.data?.topics || [];
   const catalog = { forum: job.forum, catalog: groups };
   const [limit] = useState(() => (innerWidth < 790 ? (innerHeight < 700 ? 3 : 5) : 6));
-  const [offset, setOffset] = useState(0);
-  const [query, search] = useState('');
-  const [reason, choose] = useState('');
   const [selected, pick] = useState(new Map());
   const [queued, added] = useState(new Set());
   const [peek, show] = useState(null);
@@ -375,14 +367,13 @@ function ResultList({ job, initial, topics, close }) {
     query: query.trim(),
     ...(topic !== 'all' ? { topic: Number(topic) } : {}),
   };
-  const { data, loading, error, reload } = useHistory('page', { ...params, offset, limit }, query ? 240 : 0);
-  const total = data?.total ?? 0;
-  const rows = (data?.items || []).map((row) => (job.hideFileName ? { ...row, name: '', path: '' } : row));
+  const { data, rows: items, total, offset, setOffset, loading, error, reload } = useHistoryPage('page', params, limit);
+  const rows = job.hideFileName ? items.map((row) => ({ ...row, name: '', path: '' })) : items;
   const filter = status === 'filtered';
   const selectable = filter || status === 'failed';
   const results =
     data?.results || (topic === 'all' ? job.results : groups.find((g) => g.id === Number(topic))?.results);
-  const count = status === 'all' ? processed({ results }) : results?.[status] || 0;
+  const count = resultCount(results, status);
   const label = t(status === 'all' ? 'topicDetails.messages' : 'records.' + status);
   const retryText = (row) => t((row.status || status) === 'filtered' ? 'records.download' : 'common.retry');
   const canRetry = (row) => selectable || (status === 'all' && ['filtered', 'failed'].includes(row.status));
@@ -396,9 +387,6 @@ function ResultList({ job, initial, topics, close }) {
     reasons.push({ value: reason, label: reasonLabel(reason, t) });
   const choices = [{ value: '', label: t('records.allReasons') }, ...reasons];
   useEffect(() => () => exportController.current?.abort(), []);
-  useEffect(() => {
-    if (data && offset && offset >= total) setOffset(Math.max(0, Math.ceil(total / limit) - 1) * limit);
-  }, [total, data, limit, offset]);
   useLayoutEffect(() => {
     if (!peek && focus.current?.isConnected) focus.current.focus({ preventScroll: true });
   }, [peek]);
@@ -408,11 +396,13 @@ function ResultList({ job, initial, topics, close }) {
     setOffset(value);
     scroll.current?.scrollTo({ top: 0, behavior: 'instant' });
   }
-  function reset(q, code) {
+  function changeCriteria(patch) {
+    const next = { ...criteria, ...patch };
+    if (next.status !== status || next.topic !== topic) next.reason = '';
+    else if (next.query === query && next.reason === reason) return;
     exportController.current?.abort();
     jump(0);
-    search(q);
-    choose(code);
+    setCriteria(next);
     pick(new Map());
   }
   function toggle(items, on) {
@@ -547,30 +537,12 @@ function ResultList({ job, initial, topics, close }) {
     >
       <div className="rec-body" hidden={!!peek}>
         {job.forum && (
-          <TopicTabs
-            status={status}
-            results={results}
-            change={(value) => {
-              if (value !== status) {
-                switchStatus(value);
-                reset(query, '');
-              }
-            }}
-          />
+          <TopicTabs status={status} results={results} change={(status) => changeCriteria({ status })} />
         )}
         <div className="rec-tools">
-          <HistorySearch label={t('records.search')} query={query} change={(value) => reset(value, reason)} />
+          <HistorySearch label={t('records.search')} query={query} change={(query) => changeCriteria({ query })} />
           {job.forum && (
-            <TopicFilter
-              topic={topic}
-              groups={groups}
-              change={(value) => {
-                if (value !== topic) {
-                  switchTopic(value);
-                  reset(query, '');
-                }
-              }}
-            />
+            <TopicFilter topic={topic} groups={groups} change={(topic) => changeCriteria({ topic })} />
           )}
           {selectable && (
             <Combo
@@ -578,7 +550,7 @@ function ResultList({ job, initial, topics, close }) {
               label={t('records.reason')}
               options={choices}
               value={reason}
-              onChange={(v) => reset(query, v)}
+              onChange={(reason) => changeCriteria({ reason })}
               compact
             />
           )}
@@ -695,10 +667,7 @@ function ResultList({ job, initial, topics, close }) {
             {(query || reason || topic !== 'all') && (
               <button
                 className="link-btn"
-                onClick={() => {
-                  switchTopic('all');
-                  reset('', '');
-                }}
+                onClick={() => changeCriteria({ topic: 'all', query: '', reason: '' })}
               >
                 {t('tasks.clear')}
               </button>

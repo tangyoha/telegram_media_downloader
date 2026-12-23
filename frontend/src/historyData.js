@@ -29,7 +29,8 @@ export function createTopicColorCache(limit = 32) {
 }
 
 export const statuses = ['saved', 'filtered', 'existing', 'failed'];
-export const processed = (job) => statuses.reduce((sum, k) => sum + (job.results?.[k] || 0), 0);
+export const resultCount = (results, status = 'all') =>
+  status === 'all' ? statuses.reduce((sum, k) => sum + (results?.[k] || 0), 0) : results?.[status] || 0;
 export const archived = (row) => row.status === 'saved' || row.status === 'existing';
 export const request = (action, body, signal) => api('tasks/history', { action, ...body }, signal);
 
@@ -70,6 +71,17 @@ export function useHistory(action, args, delay = 0) {
     loading: !!action && !current,
     reload: () => bump((n) => n + 1),
   };
+}
+
+export function useHistoryPage(action, params, limit) {
+  const [offset, setOffset] = useState(0);
+  const page = useHistory(action, { ...params, offset, limit }, params.query ? 240 : 0);
+  const total = page.data?.total;
+  useEffect(() => {
+    // Rows may disappear on refresh. Wait for a response before correcting the offset.
+    if (total != null && offset && offset >= total) setOffset(Math.max(0, Math.ceil(total / limit) - 1) * limit);
+  }, [total, limit, offset]);
+  return { ...page, rows: page.data?.items || [], total: total ?? 0, offset, setOffset };
 }
 
 // Coalesce live progress updates, leaving the displayed table and selected rows undisturbed.
