@@ -26,6 +26,7 @@ from module.download_stat import begin_bot_attachment, update_download_status
 from module.language import _t
 from module.pyrogram_extension import (
     fetch_message,
+    filename_extension,
     get_extension,
     record_download_status,
     report_bot_download_status,
@@ -145,6 +146,7 @@ _FORMAT_ALIASES = {
     ("audio", "mpeg"): "mp3",
     ("audio", "mp4"): "m4a",
     ("audio", "x-wav"): "wav",
+    ("text", "plain"): "txt",
     ("video", "quicktime"): "mov",
     ("video", "x-matroska"): "mkv",
     ("video", "x-msvideo"): "avi",
@@ -164,8 +166,7 @@ def _can_download(
     allowed = {item.strip().lower().lstrip(".") for item in file_formats[_type]}
     if "all" in allowed:
         return True
-    name = getattr(media, "file_name", None)
-    extension = os.path.splitext(name)[1][1:].lower() if isinstance(name, str) else ""
+    extension = filename_extension(media)
     if extension and extension in allowed:
         return True
     subtype = (file_format or "").split(";", 1)[0].strip().lower()

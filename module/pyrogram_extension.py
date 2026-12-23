@@ -354,6 +354,31 @@ async def retry(func: Callable, args: tuple = (), max_attempts=3, wait_second=15
     return None
 
 
+def filename_extension(media) -> str:
+    """Normalize only the suffix Telegram supplied, never the generated path."""
+    name = getattr(media, "file_name", None)
+    if not isinstance(name, str):
+        return ""
+    return os.path.splitext(name)[1][1:].strip().lower()
+
+
+def _filter_extension(media) -> str:
+    suffix = filename_extension(media)
+    if suffix:
+        return suffix
+
+    mime = getattr(media, "mime_type", None) or ""
+    bare_mime = mime.partition(";")[0].strip().lower()
+    # IPC may already have guessed a generic document suffix for a MIME
+    # with parameters, e.g. text/plain; charset=utf-8.
+    if bare_mime == "text/plain":
+        return "txt"
+    inferred = getattr(media, "extension", None) or get_extension(
+        media.file_id, bare_mime, False
+    )
+    return inferred.lstrip(".").lower()
+
+
 def set_meta_data(
     meta_data: MetaData, message: pyrogram.types.Message, caption: str = None
 ):
@@ -387,9 +412,7 @@ def set_meta_data(
     meta_data.media_width = getattr(media_obj, "width", None)
     meta_data.media_height = getattr(media_obj, "height", None)
     meta_data.media_duration = getattr(media_obj, "duration", None)
-    meta_data.file_extension = getattr(media_obj, "extension", None) or get_extension(
-        media_obj.file_id, getattr(media_obj, "mime_type", ""), False
-    )
+    meta_data.file_extension = _filter_extension(media_obj)
 
 
 async def parse_link(client: RustUserClient, link_str: str):
