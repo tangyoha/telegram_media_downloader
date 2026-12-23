@@ -31,6 +31,19 @@ export function useMedia(query) {
   return match;
 }
 export const actionIcon = { pause: Pause, resume: Play, retry: RotateCw };
+// Keep the extension and the end of the stem together while retaining the
+// complete, selectable filename. Nested spans must not introduce whitespace.
+export function FileName({ name }) {
+  const tail = name.match(/[\p{L}\p{N}_-]{0,5}\.[a-zA-Z0-9]{1,10}$/u);
+  if (!tail) return name;
+  return (
+    <span className="wrap-filename">
+      {name.slice(0, tail.index)}
+      <span>{tail[0]}</span>
+    </span>
+  );
+}
+
 export function JobName({ job: j }) {
   const {
     t,

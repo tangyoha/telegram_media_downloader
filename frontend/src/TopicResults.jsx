@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { createContext, useContext, useLayoutEffect, useState } from 'react';
 import {
   CheckCircle2,
   ChevronRight,
@@ -13,7 +13,7 @@ import {
 import { Combo } from './Controls';
 import { Unavailable } from './HistoryControls';
 import { useI18n } from './I18n';
-import { archived, processed, statuses } from './historyData';
+import { archived, createTopicColorCache, processed, statuses } from './historyData';
 
 export const resultIcons = {
   all: List,
@@ -23,12 +23,23 @@ export const resultIcons = {
   failed: CircleAlert,
 };
 
-const colors = ['#3177cd', '#27a17c', '#d59737', '#9765cb', '#d86f79', '#368da6', '#72849b'];
-const color = (id) => colors[id % colors.length];
+const TopicPalette = createContext(new Map());
+const colorsForHistory = createTopicColorCache();
+
+// The summary, result dialogs and archive share one job's color assignments.
+export function TopicColors({ history, groups, children }) {
+  const [colors, setColors] = useState(() => new Map());
+  useLayoutEffect(() => {
+    if (history && groups?.length) setColors(colorsForHistory(history, groups));
+  }, [history, groups]);
+  return <TopicPalette.Provider value={colors}>{children}</TopicPalette.Provider>;
+}
+
 const shown = 6;
 
 export function TopicSummary({ job, topics, open, browse, children }) {
   const { t, locale } = useI18n();
+  const colors = useContext(TopicPalette);
   const [expanded, expand] = useState(false);
   const groups = topics.data?.topics || [];
   const grouped = job.archive?.order?.includes('topic');
@@ -68,7 +79,7 @@ export function TopicSummary({ job, topics, open, browse, children }) {
       {groups.length > 1 && (
         <div className="tr-share" aria-hidden="true">
           {groups.map(({ id, total }) => (
-            <i key={id} style={{ background: color(id), flexGrow: total }} />
+            <i key={id} style={{ background: colors.get(id), flexGrow: total }} />
           ))}
         </div>
       )}
@@ -81,7 +92,7 @@ export function TopicSummary({ job, topics, open, browse, children }) {
           data-topic={id}
           onClick={() => open('all', String(id))}
         >
-          <i className="tr-dot" style={{ background: color(id) }} />
+          <i className="tr-dot" style={{ background: colors.get(id) }} />
           <span title={name}>{name}</span>
           <small>#{id}</small>
           <b>{total.toLocaleString(locale)}</b>
@@ -156,10 +167,11 @@ export function TopicFilter({ topic, groups, change }) {
 }
 
 export function TopicLabel({ row, full = false }) {
+  const colors = useContext(TopicPalette);
   if (row.topicId == null) return null;
   return (
     <span className="tr-inline">
-      <i className="tr-dot" style={{ background: color(row.topicId) }} />
+      <i className="tr-dot" style={{ background: colors.get(row.topicId) }} />
       {row.topicName}
       {full && ' · #' + row.topicId}
     </span>

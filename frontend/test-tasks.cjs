@@ -234,6 +234,17 @@ module.exports = async function taskEdges({ page, visible, snap, languages }) {
   failRead = false;
   await synced();
   await ui('.details h3').filter({ hasText: 'again.iso' }).waitFor();
+  const longName = '318040 - photo_1234567890123456789.jpg';
+  file.name = longName;
+  await sync();
+  const heading = ui('.detail-id h3');
+  await heading.filter({ hasText: longName }).waitFor();
+  assert.equal(await heading.textContent(), longName);
+  const suffix = heading.locator('.wrap-filename > span');
+  assert.equal(await suffix.textContent(), '56789.jpg');
+  assert.equal(await suffix.evaluate((el) => el.getClientRects().length), 1);
+  assert.ok(await heading.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+  file.name = 'again.iso';
   assert.deepEqual(writes.at(-1), { id: 'file', version: 32, action: 'retry' });
   Object.assign(file, {
     version: 34,

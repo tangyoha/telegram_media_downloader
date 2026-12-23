@@ -1,6 +1,30 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { historyCsv } from './historyData.js';
+import { createTopicColorCache, historyCsv, topicColors } from './historyData.js';
+
+test('returning to a job preserves its topic colors and evicts only the least recently used job', () => {
+  const colors = createTopicColorCache(2);
+  const rows = [{ id: 3 }, { id: 254467 }];
+  const reversed = [...rows].reverse();
+  const first = colors('A', rows);
+  const second = colors('B', reversed);
+  assert.notEqual(first.get(3), second.get(3));
+  assert.equal(colors('A', reversed), first);
+  colors('C', rows);
+  assert.equal(colors('A', reversed), first);
+  assert.deepEqual(colors('B', rows), first);
+});
+
+test('topic colors stay distinct across palette collisions, expansion and rank changes', () => {
+  const rows = [3, 267717, 254467, 5, ...Array.from({ length: 96 }, (_, i) => 7000 + 7 * i)].map((id) => ({ id }));
+  const first = topicColors(rows.slice(0, 4));
+  assert.notEqual(first.get(3), first.get(254467));
+  const all = topicColors([...rows].reverse(), first);
+  assert.equal(first.size, 4);
+  assert.equal(new Set(all.values()).size, rows.length);
+  for (const [id, color] of first) assert.equal(all.get(id), color);
+  assert.equal(topicColors(rows, all), all);
+});
 
 const selected = ['saved', 'existing', 'filtered', 'failed'].map((status, index) => ({
   status,

@@ -3,7 +3,7 @@ import { X, Trash2, Square, ChevronDown, ArrowDown, Clock3, ChevronRight } from 
 import { IconButton, Confirm, ErrorLine } from './Controls';
 import { actionFor, pendingVerification } from './jobs';
 import { useI18n } from './I18n';
-import { FileArt, Track, Status, actionIcon } from './Parts';
+import { FileArt, FileName, Track, Status, actionIcon } from './Parts';
 import { DownloadResults } from './DownloadHistory';
 function Row({ k, children }) {
   return (
@@ -120,7 +120,7 @@ export default function Details({
         <div className="detail-id">
           <FileArt job={j} />
           <div>
-            <h3>{title(j)}</h3>
+            <h3>{file && j.name ? <FileName name={title(j)} /> : title(j)}</h3>
             {history ? (
               <div className="rec-source">
                 <Status job={j} />

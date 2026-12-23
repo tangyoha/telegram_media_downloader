@@ -580,10 +580,18 @@ async function test() {
     await btn('开始下载');
     const topicRow = page.locator('.details [data-topic="18"]');
     await topicRow.waitFor();
+    const dotColors = (locator) => page.locator(locator).evaluateAll(
+      (nodes) => nodes.map((el) => getComputedStyle(el).backgroundColor),
+    );
+    const legend = await dotColors('.details .tr-topic .tr-dot');
+    assert.equal(new Set(legend).size, 2);
+    assert.deepEqual(await dotColors('.details .tr-share i'), legend);
     await snap('19-topic-results');
     await topicRow.click();
     await page.locator('.rec-row').filter({ hasText: '日落延时.mp4' }).waitFor();
     assert.equal(await page.locator('.rec-row').count(), 1);
+    const topicColor = await topicRow.locator('.tr-dot').evaluate((el) => getComputedStyle(el).backgroundColor);
+    assert.deepEqual(await dotColors('.rec-row .tr-dot'), [topicColor]);
     await page.keyboard.press('Escape');
     await page.locator('.details .tr-tree').click();
     await page.locator('.arc-entry').filter({ hasText: '自然影像馆' }).click();

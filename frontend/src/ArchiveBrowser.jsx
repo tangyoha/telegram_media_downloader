@@ -1,7 +1,7 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowUpLeft, Check, ChevronRight, Copy, Folder, RefreshCw } from 'lucide-react';
 import { IconButton, Modal } from './Controls';
-import { FileArt } from './Parts';
+import { FileArt, FileName } from './Parts';
 import { HistorySearch, Pages, Unavailable } from './HistoryControls';
 import { TopicLabel } from './TopicResults';
 import { formatSize, useHistory } from './historyData';
@@ -15,7 +15,9 @@ function FileLocation({ file }) {
     <div className="arc-inspect">
       <div className="arc-selected">
         <FileArt job={{ kind: 'download', name: file.name }} />
-        <strong>{file.name}</strong>
+        <strong>
+          <FileName name={file.name} />
+        </strong>
       </div>
       <dl>
         <div>

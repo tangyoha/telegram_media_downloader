@@ -148,6 +148,12 @@ class ForumTopics:
             self.ready = False
             return f"Topic_{topic}"
 
+    def _discard_pages(self, chat, query, topic):
+        """Drop one cursor chain without disturbing other searches or title lookups."""
+        for key in tuple(self.pages):
+            if key[0] == chat and key[1] == query and key[3] == topic:
+                del self.pages[key]
+
     async def page(self, chat, query="", offset=0, *, topic=None):
         """Expose numeric offsets only for cursors returned by this account."""
         async with self.lock:
@@ -163,6 +169,10 @@ class ForumTopics:
                 if not prev or prev[0] <= monotonic() or not prev[2]:
                     raise ValueError("invalid_offset")
                 cursor = prev[2]
+            else:
+                # Later pages can outlive page zero after a refresh or eviction.
+                # Their numeric offsets belong to the previous Telegram order.
+                self._discard_pages(chat, query, topic)
             rows = []
             next_cursor = None
             limited = False
@@ -186,6 +196,11 @@ class ForumTopics:
                         rows.append((tid, _title(title) or f"Topic_{tid}"))
                 next_cursor = result.get("next") if not topic else None
             except Exception:
+                if offset:
+                    # The picker retries from page zero. Never reuse a failed
+                    # cursor or substitute cached names for a continuation.
+                    self._discard_pages(chat, query, topic)
+                    raise
                 # A forum may still have downloadable messages after a topic
                 # was deleted, or when Telegram denies the list request.
                 limited = True

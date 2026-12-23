@@ -1,6 +1,33 @@
 import { useEffect, useEffectEvent, useState } from 'react';
 import { api } from './api.js';
 
+const palette = ['#3177cd', '#27a17c', '#d59737', '#9765cb', '#d86f79', '#368da6', '#72849b'];
+
+// Allocate once per topic, independent of message totals and rank. Keep the
+// short palette distinct, then space additional hues around the color wheel.
+export function topicColors(groups, previous = new Map()) {
+  let colors = previous;
+  for (const { id } of groups) {
+    if (colors.has(id)) continue;
+    if (colors === previous) colors = new Map(previous);
+    const i = colors.size;
+    colors.set(id, palette[i] || 'hsl(' + ((i * 137.508) % 360).toFixed(3) + ' 56% ' + (41 + (i % 5) * 4) + '%)');
+  }
+  return colors;
+}
+
+// Keep recently viewed jobs consistent across detail panels and remounts.
+export function createTopicColorCache(limit = 32) {
+  const recent = new Map();
+  return (history, groups) => {
+    const colors = topicColors(groups, recent.get(history));
+    recent.delete(history);
+    recent.set(history, colors);
+    if (recent.size > limit) recent.delete(recent.keys().next().value);
+    return colors;
+  };
+}
+
 export const statuses = ['saved', 'filtered', 'existing', 'failed'];
 export const processed = (job) => statuses.reduce((sum, k) => sum + (job.results?.[k] || 0), 0);
 export const archived = (row) => row.status === 'saved' || row.status === 'existing';

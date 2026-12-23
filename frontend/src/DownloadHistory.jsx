@@ -27,7 +27,15 @@ import {
   useHistory,
   useTopicBreakdown,
 } from './historyData';
-import { resultIcons, TopicFilter, TopicLabel, TopicMetadata, TopicSummary, TopicTabs } from './TopicResults';
+import {
+  resultIcons,
+  TopicColors,
+  TopicFilter,
+  TopicLabel,
+  TopicMetadata,
+  TopicSummary,
+  TopicTabs,
+} from './TopicResults';
 import { ArchiveBrowser } from './ArchiveBrowser';
 import { HistorySearch, Pages, Unavailable } from './HistoryControls';
 import './downloadHistory.css';
@@ -54,7 +62,7 @@ export function DownloadResults({ job, useFilter, past }) {
     </button>
   );
   return (
-    <>
+    <TopicColors key={job.history || job.id} history={job.history} groups={topics.data?.topics}>
       <section className={'rec-index' + (job.forum ? ' tr-compact' : '')} aria-label={t('records.results')}>
         <div className="rec-caption">
           <h3>{t('records.results')}</h3>
@@ -117,7 +125,7 @@ export function DownloadResults({ job, useFilter, past }) {
           close={() => show(null)}
         />
       )}
-    </>
+    </TopicColors>
   );
 }
 

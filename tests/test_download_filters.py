@@ -306,6 +306,85 @@ class WebFilterTests(IpcFixture):
             with self.assertRaises(WebError):
                 await self.tasks.dispatch("topics", body)
 
+    async def test_refreshed_topic_list_discards_only_its_older_pages(self):
+        self.forum()
+        self.engine.forum_topics.side_effect = [
+            dict(topics=[dict(id=1, title="First")], next="old"),
+            dict(topics=[dict(id=2, title="Second")], next=None),
+            dict(topics=[dict(id=3, title="Other")], next=None),
+            dict(topics=[dict(id=2, title="Second")], next="new"),
+            dict(topics=[dict(id=1, title="First")], next=None),
+        ]
+        body = dict(peer="source")
+        search = dict(peer="source", query="Other")
+        with patch("module.forum_topics.monotonic", return_value=0) as now:
+            first = await self.tasks.dispatch("topics", body)
+            now.return_value = 250
+            await self.tasks.dispatch("topics", dict(body, offset=first["offset"]))
+            other = await self.tasks.dispatch("topics", search)
+            now.return_value = 301
+            fresh = await self.tasks.dispatch("topics", body)
+            second = await self.tasks.dispatch(
+                "topics", dict(body, offset=fresh["offset"])
+            )
+            self.assertEqual(second["topics"], [dict(id=1, name="First")])
+            self.assertEqual(
+                self.engine.forum_topics.await_args.kwargs["cursor"], "new"
+            )
+            self.assertEqual(await self.tasks.dispatch("topics", search), other)
+            self.assertEqual(self.engine.forum_topics.await_count, 5)
+
+    async def test_expired_web_topic_offset_can_restart_from_first_page(self):
+        self.forum()
+        self.engine.forum_topics.side_effect = [
+            dict(topics=[dict(id=1, title="First")], next="old"),
+            dict(topics=[dict(id=1, title="First")], next="new"),
+            dict(topics=[dict(id=2, title="Second")], next=None),
+        ]
+        body = dict(peer="source")
+        with patch("module.forum_topics.monotonic", return_value=0) as now:
+            first = await self.tasks.dispatch("topics", body)
+            now.return_value = 300
+            with self.assertRaises(WebError):
+                await self.tasks.dispatch("topics", dict(body, offset=first["offset"]))
+            self.assertEqual(self.engine.forum_topics.await_count, 1)
+            retry = await self.tasks.dispatch("topics", body)
+            second = await self.tasks.dispatch(
+                "topics", dict(body, offset=retry["offset"])
+            )
+            self.assertEqual(second["topics"], [dict(id=2, name="Second")])
+            self.assertEqual(
+                self.engine.forum_topics.await_args.kwargs["cursor"], "new"
+            )
+
+    async def test_failed_topic_continuation_can_restart_from_first_page(self):
+        self.forum()
+        for query, error in (
+            ("timeout", TimeoutError()),
+            ("expired", ValueError("invalid_topic_cursor")),
+        ):
+            with self.subTest(query=query):
+                self.engine.forum_topics.side_effect = [
+                    dict(topics=[dict(id=1, title="First")], next="old"),
+                    error,
+                    dict(topics=[dict(id=1, title="First")], next="new"),
+                    dict(topics=[dict(id=2, title="Second")], next=None),
+                ]
+                body = dict(peer="source", query=query)
+                first = await self.tasks.dispatch("topics", body)
+                with self.assertRaises(WebError):
+                    await self.tasks.dispatch(
+                        "topics", dict(body, offset=first["offset"])
+                    )
+                retry = await self.tasks.dispatch("topics", body)
+                second = await self.tasks.dispatch(
+                    "topics", dict(body, offset=retry["offset"])
+                )
+                self.assertEqual(second["topics"], [dict(id=2, name="Second")])
+                self.assertEqual(
+                    self.engine.forum_topics.await_args.kwargs["cursor"], "new"
+                )
+
     async def test_expired_topic_outside_first_page_is_refreshed_by_id(self):
         self.forum()
         cache = catalog(self.client)
