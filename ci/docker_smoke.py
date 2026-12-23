@@ -51,12 +51,15 @@ assert Path("/app/downloads/tmd-runtime-check/Unicode 测试").is_dir()
 RCLONE = """
 import asyncio, os, tempfile
 from pathlib import Path
+from zipfile import ZipFile
 from module.cloud_drive import CloudDrive, CloudDriveConfig
 
 async def smoke():
-    os.environ["RCLONE_CONFIG"] = os.devnull
     with tempfile.TemporaryDirectory() as folder:
         base=Path(folder)
+        config=base/"rclone.conf"
+        config.touch()
+        os.environ["RCLONE_CONFIG"]=str(config)
         source=base/"local"
         remote=base/"remote"
         source.mkdir()
@@ -69,6 +72,16 @@ async def smoke():
         assert await upload()
         assert copy.read_bytes()==original.read_bytes()==b"first"
         assert await upload()
+        cfg.before_upload_file_zip=True
+        sibling=original.with_suffix(".zip")
+        sibling.write_bytes(b"local archive")
+        assert await upload()
+        assert await upload()
+        with ZipFile(remote/sibling.name) as archive:
+            assert archive.namelist()==[original.name]
+            assert archive.read(original.name)==original.read_bytes()==b"first"
+        assert sibling.read_bytes()==b"local archive"
+        cfg.before_upload_file_zip=False
         cfg.after_upload_file_delete=True
         original.write_bytes(b"other")
         assert not await upload()
@@ -77,7 +90,7 @@ async def smoke():
         original.write_bytes(b"next")
         assert await upload() and not original.exists()
         assert (remote/original.name).read_bytes()==b"next"
-        assert cfg.total_upload_success_file_count==3
+        assert cfg.total_upload_success_file_count==5
 asyncio.run(smoke())
 """
 
@@ -509,7 +522,7 @@ def check(image, arch, wheels=None):
     launch("python", "-c", RCLONE)
     print(
         platform,
-        "offline rclone copy, retry, collision and deletion policy passed",
+        "offline rclone copy, ZIP, retry, collision and deletion policy passed",
         flush=True,
     )
     print(launch("rclone", "version").splitlines()[0], flush=True)

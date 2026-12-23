@@ -140,8 +140,9 @@ async def _rclone(config, path, folder, callback, args):
         return False
     if stats.get("transfers") == 1:
         return stats.get("bytes") == path.stat().st_size
-    if stats.get("transfers") != 0 or not stats.get("checks"):
+    if stats.get("transfers") != 0:
         return False
+    # --ignore-existing can report zero checks even for an existing file.
     # A skipped destination may be a different file with the same size.
     query = await asyncio.create_subprocess_exec(
         config.rclone_path,

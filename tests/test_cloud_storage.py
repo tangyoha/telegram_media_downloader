@@ -1,6 +1,8 @@
 """Synthetic file trees and workers, no external remote or configuration."""
 
 import asyncio
+import hashlib
+import json
 from pathlib import Path
 from types import SimpleNamespace
 import tempfile
@@ -51,11 +53,10 @@ class CloudStorageTests(unittest.IsolatedAsyncioTestCase):
                 app.pre_run()
 
     @staticmethod
-    def finished(exit_code):
+    def finished(exit_code, **overrides):
         stream = asyncio.StreamReader()
-        stream.feed_data(
-            b'{"stats":{"transfers":1,"bytes":4,"totalBytes":4,"errors":0}}\n'
-        )
+        stats = {"transfers": 1, "bytes": 4, "totalBytes": 4, "errors": 0, **overrides}
+        stream.feed_data(json.dumps({"stats": stats}).encode() + b"\n")
         stream.feed_eof()
         return SimpleNamespace(
             stdout=stream, returncode=exit_code, wait=AsyncMock(return_value=exit_code)
@@ -76,6 +77,62 @@ class CloudStorageTests(unittest.IsolatedAsyncioTestCase):
             app.assign_config(
                 {**base, "upload_drive": {"after_upload_file_delete": "false"}}
             )
+
+    async def test_rclone_success_keeps_original_and_sibling_zip_by_default(self):
+        sibling = self.path
+        self.path = sibling.with_suffix(".bin")
+        self.path.write_bytes(b"original")
+        copied = self.root / "uploaded"
+
+        async def copy(*args, **kwargs):
+            copied.write_bytes(Path(args[-2]).read_bytes())
+            size = copied.stat().st_size
+            return self.finished(0, bytes=size, totalBytes=size)
+
+        for zipped in (False, True):
+            self.cfg.before_upload_file_zip = zipped
+            with patch("asyncio.create_subprocess_exec", side_effect=copy) as run:
+                self.assertTrue(await self.upload())
+            target = sibling.name if zipped else self.path.name
+            self.assertEqual(
+                run.call_args.args[-1], "test:/archive/folder with spaces/" + target
+            )
+            if zipped:
+                with ZipFile(copied) as archive:
+                    self.assertEqual(archive.namelist(), [self.path.name])
+                    self.assertEqual(archive.read(self.path.name), b"original")
+            else:
+                self.assertEqual(copied.read_bytes(), b"original")
+            self.assertEqual(self.path.read_bytes(), b"original")
+            self.assertEqual(sibling.read_bytes(), b"safe")
+
+    async def test_ignored_destination_with_zero_checks_still_requires_a_hash(self):
+        for remote, cleanup, matches in (
+            (b"safe", False, True),
+            (b"else", True, False),
+            (None, True, False),
+            (b"safe", True, True),
+        ):
+            with self.subTest(remote=remote, cleanup=cleanup):
+                self.path.write_bytes(b"safe")
+                hashes = {}
+                if remote is not None:
+                    hashes["sha256"] = hashlib.sha256(remote).hexdigest()
+                metadata = json.dumps({"Size": 4, "Hashes": hashes}).encode()
+                query = SimpleNamespace(
+                    returncode=0, communicate=AsyncMock(return_value=(metadata, None))
+                )
+                skipped = self.finished(0, transfers=0, checks=0, bytes=0, totalBytes=0)
+                self.cfg.after_upload_file_delete = cleanup
+                with patch(
+                    "asyncio.create_subprocess_exec", side_effect=[skipped, query]
+                ) as run:
+                    self.assertEqual(await self.upload(), matches)
+                self.assertEqual(run.call_args.args[1], "lsjson")
+                if cleanup and matches:
+                    self.assertFalse(self.path.exists())
+                else:
+                    self.assertEqual(self.path.read_bytes(), b"safe")
 
     async def test_final_exit_wins_over_full_progress(self):
         self.cfg.after_upload_file_delete = True
