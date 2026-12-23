@@ -7,6 +7,8 @@ const factors = new Map([
 ]);
 const numbers = ['==', '!=', '>', '>=', '<', '<='];
 const lists = ['==', '!='];
+export const topicIds = (value) => (Array.isArray(value) ? value : value ? [value] : []).map(String);
+export const isTopicId = (value) => /^[1-9]\d{0,9}$/.test(value) && +value <= 2147483647;
 const texts = ['contains', 'excludes', '==', '!='];
 export const operators = new Map([
   ['media_type', lists],
@@ -31,7 +33,10 @@ export function error(row) {
   const ops = operators.get(field);
   if (!ops) return 'filter.invalid';
   if (!ops.includes(op)) return 'filter.invalid';
-  if (ops === lists) {
+  if (field === 'topic_id' && Array.isArray(value)) {
+    if (!lists.includes(op) || !value.length || value.some((id) => !isTopicId(id))) return 'picker.invalid';
+    if (new Set(topicIds(value)).size !== value.length) return 'filter.invalid';
+  } else if (ops === lists) {
     if (!Array.isArray(value) || !value.length || value.some(invalidText))
       return field === 'media_type' ? 'filter.chooseType' : 'filter.extension';
     if (field === 'media_type' && value.some((s) => !media.has(s))) return 'filter.chooseType';
@@ -57,8 +62,8 @@ const escapeLiteral = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/'
 const logic = (join) => (join === 'or' ? ' || ' : ' && ');
 function encode({ field, op, value, unit }) {
   const ops = operators.get(field);
-  if (ops === lists) {
-    const parts = value.map((s) => field + ' ' + op + " '" + s + "'");
+  if (Array.isArray(value)) {
+    const parts = value.map((s) => field + ' ' + op + ' ' + (field === 'topic_id' ? s : "'" + s + "'"));
     return parts.length === 1 ? parts[0] : '(' + parts.join(op === '==' ? ' || ' : ' && ') + ')';
   }
   if (ops === texts) {
@@ -83,12 +88,40 @@ export function serialize(rows, join = 'and') {
   return rows.map(encode).join(logic(join));
 }
 
+// Only the simple AND form is editable from the task shortcut. Leave advanced
+// rules intact and route them through the full filter editor instead.
+export function topicSelection(expr) {
+  const model = parse(expr);
+  if (!model || (model.join === 'or' && model.rows.length > 1)) return null;
+  const topics = model.rows.filter((r) => r.field === 'topic_id');
+  if (topics.length > 1 || (topics.length && topics[0].op !== '==')) return null;
+  const ids = topicIds(topics[0]?.value);
+  if (!ids.every(isTopicId)) return null;
+  const rest = model.rows.filter((r) => r.field !== 'topic_id');
+  return {
+    ids,
+    withIds: (value) => serialize(value.length ? [{ field: 'topic_id', op: '==', value }, ...rest] : rest),
+  };
+}
+
+export function presetWithTopics(model, rows) {
+  const topics = model?.rows.filter((r) => r.field === 'topic_id') || [];
+  if (model?.join === 'or' && topics.length > 1 && topics.every((r) => r.op === '==')) {
+    const ids = [...new Set(topics.flatMap((r) => topicIds(r.value)))];
+    if (ids.every(isTopicId)) return [{ ...topics[0], value: ids }, ...rows];
+  }
+  return [...topics, ...rows];
+}
+
 export function test(row, file) {
   if (error(row)) return false;
   const { field, op, value, unit } = row;
   const actual = file?.[field];
   if (actual == null) return false;
-  if (Array.isArray(value)) return op === '==' ? value.includes(actual) : !value.includes(actual);
+  if (Array.isArray(value)) {
+    const found = field === 'topic_id' ? topicIds(value).includes(String(actual)) : value.includes(actual);
+    return op === '==' ? found : !found;
+  }
   if (op === 'contains' || op === 'excludes') return (op === 'contains') === String(actual).includes(value);
   const rhs =
     operators.get(field) === numbers ? +value * (field === 'file_size' ? factors.get(unit) : 1) : value;
@@ -176,7 +209,7 @@ function group(s) {
   const first = items[0];
   if (!first || items.length === 1) return first;
   if (
-    !Array.isArray(first.value) ||
+    (!Array.isArray(first.value) && !(first.field === 'topic_id' && lists.includes(first.op))) ||
     inner.join !== (first.op === '==' ? 'or' : 'and') ||
     items.some((r) => !r || r.field !== first.field || r.op !== first.op)
   )

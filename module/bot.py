@@ -29,6 +29,7 @@ from module.app import (
     TaskType,
 )
 from module.download_results import begin_history, rejected
+from module.forum_topics import prepare_topic
 from module.filter import Filter
 from module.language import Language, _t
 from module.state_files import atomic_yaml
@@ -801,6 +802,7 @@ async def direct_download(
     node.client = client
     if linked:
         node.source_id = source.id
+        await prepare_topic(download_bot.client, download_bot.app, node, download_message)
         node.start_offset_id = node.end_offset_id = download_message.id
 
     if rule.download_filter:

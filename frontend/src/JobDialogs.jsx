@@ -4,6 +4,8 @@ import { Download, Forward, Radio, RadioTower, MessageSquareText } from 'lucide-
 import { Combo, Modal, Confirm, TextField, ErrorLine } from './Controls';
 import { peerOK } from './settingsModel';
 import { FilterField, summary } from './DownloadFilter';
+import { TaskTopics, useTopics } from './TopicPicker';
+import { archiveDefaults, archiveOverride } from './ArchiveEditor';
 
 const kinds = [
   ['download', 'kind.newDownload', Download],
@@ -30,6 +32,8 @@ export function NewTask({
   const [kind, pick] = useState(prefill || initial === 'all' ? 'download' : initial),
     [full, setFull] = useState(prefill?.range === 'channel'),
     [filter, setFilter] = useState(prefill?.filter || ''),
+    [archiveChoice, setArchiveChoice] = useState({ peer: prefill?.peer, value: prefill?.archive }),
+    [rulePeer, setRulePeer] = useState(prefill?.peer || ''),
     [link, set] = useState(String(prefill?.peer ?? '')),
     [channel, setChannel] = useState(String(prefill?.peer ?? '')),
     [dest, target] = useState(''),
@@ -61,6 +65,16 @@ export function NewTask({
       : value.split('/')[3]
     : value;
   const saved = d && source && settings.chats?.find((c) => normalize(c.id) === normalize(source));
+  const topics = useTopics(d ? source : '');
+  const defaults = archiveDefaults(settings);
+  const archive =
+    archiveChoice.value && normalize(archiveChoice.peer) === normalize(source)
+      ? archiveChoice.value
+      : defaults;
+  const thread =
+    parsed &&
+    (value.match(/[?&]thread=(\d+)/)?.[1] || value.match(/\.me\/(?:c\/\d+|[\w]+)\/(\d+)\/\d+/)?.[1]);
+  const changedSource = rulePeer && normalize(rulePeer) !== normalize(source) && /\btopic_id\b/.test(filter);
   const issue =
     !parsed && !peerOK(value)
       ? d && !whole
@@ -90,6 +104,7 @@ export function NewTask({
             ...(d ? {} : { dest: peer, mode, confirm: true }),
           };
     if (d && filter) body.filter = filter;
+    if (d && archiveOverride(archive, defaults)) body.archive = archive;
     const fingerprint = JSON.stringify(body);
     if (last.current?.fingerprint !== fingerprint) last.current = { key: newId(), fingerprint };
     create({ ...body, key: last.current.key });
@@ -199,13 +214,40 @@ export function NewTask({
         )}
         {d && (
           <FilterField
+            key={normalize(source)}
             value={filter}
+            topics={topics}
             channelRule={saved?.filter}
             onChange={(v) => {
+              setRulePeer(source);
               setFilter(v);
               clearError();
             }}
-          />
+          >
+            {(openRules, change) => (
+              <>
+                <TaskTopics
+                  topics={topics}
+                  single={!whole}
+                  thread={thread}
+                  filter={filter}
+                  change={change}
+                  settings={settings}
+                  archive={archive}
+                  setArchive={(next) => {
+                    setArchiveChoice({ peer: source, value: next });
+                    clearError();
+                  }}
+                  openRules={openRules}
+                />
+                {changedSource && (
+                  <small className="note" role="status">
+                    {t('picker.review')}
+                  </small>
+                )}
+              </>
+            )}
+          </FilterField>
         )}
         <small className="note">
           {whole
@@ -227,7 +269,13 @@ export function NewTask({
           disabled={busy}
         >
           <Message id="filter.checkBody" values={{ source: <bdi>{value}</bdi> }} />
-          <p className="df-confirm">{summary(filter, t)}</p>
+          <p className="df-confirm">{summary(filter, t, topics)}</p>
+          {topics.forum && (
+            <p className="df-confirm">
+              {t('picker.archive')} ·{' '}
+              {t(archive.order.includes('topic') ? 'picker.' + archive.mode : 'picker.off')}
+            </p>
+          )}
         </Confirm>
       )}
       {confirm && !whole && (

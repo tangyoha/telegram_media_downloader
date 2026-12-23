@@ -8,6 +8,7 @@ from pathlib import Path
 
 from loguru import logger
 
+from module.forum_topics import prepare_topic
 from module.app import DownloadStatus, ForwardStatus, UploadProgressStat
 from module.pyrogram_extension import set_meta_data
 from module.topic_scope import caption_key, eligible, in_source
@@ -431,6 +432,7 @@ async def run_upload_history(client, app, node, rule, download, save_text):
                         return
                     state, _ = result
                 elif row.text and app.enable_download_txt:
+                    await prepare_topic(client, app, node, row, reserve=True)
                     state, _ = await save_text(app, node.chat_id, row)
                 if state not in (
                     DownloadStatus.SuccessDownload,

@@ -4,6 +4,8 @@ import re
 from datetime import datetime
 
 from module.app import DownloadStatus
+from module.download_paths import relative_output
+from module.forum_topics import prepare_topic
 from module.pyrogram_extension import set_meta_data
 from module.topic_scope import eligible
 from module.user_message import UserMessage
@@ -35,11 +37,19 @@ def begin_history(node, chat, expression, scope):
     )
     job.expression = expression or ""
     job.scope = scope
+    job.forum = bool(getattr(chat, "is_forum", False))
     if not getattr(job, "ledger", None):
         return
     try:
         job.ledger.start(
-            job.id, str(node.chat_id), job.channel, job.source, job.expression, scope
+            job.id,
+            str(node.chat_id),
+            job.channel,
+            job.source,
+            job.expression,
+            scope,
+            forum=job.forum,
+            archive=node.archive,
         )
         job.ledger.bind(job.id, chat.id, job.channel)
         job.history = job.id
@@ -69,6 +79,11 @@ def record(node, message, status, reason, detail=""):
             size,
             int(stamp.timestamp()) if isinstance(stamp, datetime) else 0,
             detail,
+            topic_id=message.message_thread_id
+            if getattr(message.chat, "is_forum", False)
+            else None,
+            topic_name=getattr(message, "topic_name", ""),
+            path=relative_output(job.ledger.app, node, message, status),
         )
         job.results_dirty = True
     except Exception as exc:
@@ -107,6 +122,7 @@ def receipt(app, node, message, status, filename=None):
 
 async def single_allowed(client, app, node, message, expression):
     """Apply an explicit Web rule with the same album caption as a channel scan."""
+    await prepare_topic(client, app, node, message)
     if not expression:
         return True
     if not isinstance(message, UserMessage) or not eligible(node, message):

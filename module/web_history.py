@@ -5,6 +5,8 @@ import re
 
 from module.user_client import operator_can_access, user_problem
 from module.web_login import WebError
+from module.forum_topics import catalog
+from module.web_settings import peer
 
 
 def _check(ok):
@@ -26,6 +28,57 @@ def _link(chat, mid):
     return ""
 
 
+async def topic_request(registry, body):
+    if registry.closing or not isinstance(body, dict):
+        raise WebError("invalid_task")
+    client = registry.client
+    owner = client.me.id
+    query = body.get("query", "")
+    offset = body.get("offset", 0)
+    if (
+        not isinstance(query, str)
+        or len(query) > 128
+        or type(offset) is not int
+        or not 0 <= offset < 2**31
+    ):
+        raise WebError("invalid_task")
+    query = query.strip()
+    topic = None
+    if re.fullmatch(r"#?[0-9]+", query):
+        topic = int(query.removeprefix("#"))
+        if not 0 < topic < 2**31:
+            raise WebError("invalid_task")
+        query = ""
+    try:
+        source = await client.get_chat(peer(body.get("peer")))
+        if (
+            registry.closing
+            or client.me.id != owner
+            or getattr(source, "is_bot", False)
+            or not operator_can_access(source.id, owner, owner)
+        ):
+            raise WebError("invalid_task")
+        result = dict(
+            forum=bool(getattr(source, "is_forum", False)),
+            channel=getattr(source, "title", None) or str(source.id),
+            topics=[],
+            more=False,
+            limited=False,
+            offset=0,
+        )
+        if result["forum"]:
+            result.update(
+                await catalog(client).page(source.id, query, offset, topic=topic)
+            )
+        if registry.closing or client.me.id != owner:
+            raise WebError("invalid_task")
+        return result
+    except WebError:
+        raise
+    except Exception as exc:
+        raise WebError(user_problem(exc)) from None
+
+
 async def history_request(registry, body):
     store = registry.ledger
     if not store or registry.closing:
@@ -38,12 +91,23 @@ async def history_request(registry, body):
         return store.list_tasks(offset, limit)
     history = body.get("history")
     _check(isinstance(history, str) and re.fullmatch("[0-9a-f]{32}", history))
+    if action == "topics":
+        return {"topics": store.topics(history)}
+    if action == "archive":
+        query = body.get("query", "")
+        _check(isinstance(query, str) and len(query) <= 512)
+        return store.archive(history, body.get("parts", []), query, offset, limit)
     if action == "page":
         reason, query = body.get("reason", ""), body.get("query", "")
         _check(isinstance(reason, str) and len(reason) <= 32)
         _check(isinstance(query, str) and len(query) <= 512)
-        _check(body.get("status") in ("saved", "filtered", "existing", "failed"))
-        return store.page(history, body["status"], reason, query, offset, limit)
+        _check(body.get("status") in ("saved", "filtered", "existing", "failed", "all"))
+        topic = body.get("topic")
+        if topic is not None:
+            _number(topic, 1, 2**31 - 1)
+        return store.page(
+            history, body["status"], reason, query, offset, limit, topic=topic
+        )
     if action == "clear":
         job = registry.jobs.get(history)
         if job and ("remove" not in job.actions(job.state) or job.pending):
@@ -96,7 +160,13 @@ async def history_request(registry, body):
         request_key = hashlib.sha256(f"{history}:{key}:{mid}".encode()).hexdigest()
         try:
             response = registry._create(
-                {"key": request_key, "kind": "download", "peer": chat_id, "msg": mid},
+                {
+                    "key": request_key,
+                    "kind": "download",
+                    "peer": chat_id,
+                    "msg": mid,
+                    **({"archive": run["archive"]} if run.get("archive") else {}),
+                },
                 retry_result=True,
             )
         except WebError:

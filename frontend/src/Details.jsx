@@ -177,7 +177,7 @@ export default function Details({
           </div>
         )}
         {history ? (
-          <DownloadResults job={j} useFilter={useFilter} />
+          <DownloadResults key={j.history} job={j} useFilter={useFilter} />
         ) : (
           <dl className="keyvals">{metadata}</dl>
         )}

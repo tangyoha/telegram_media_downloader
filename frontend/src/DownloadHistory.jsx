@@ -1,19 +1,13 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   Check,
-  CheckCircle2,
-  ChevronLeft,
   ChevronRight,
-  CircleAlert,
   Download,
   ExternalLink,
   FileDown,
-  Files,
   Filter,
   History,
   RefreshCw,
-  Search,
-  SearchX,
   SlidersHorizontal,
   Trash2,
   X,
@@ -31,96 +25,43 @@ import {
   request,
   statuses,
   useHistory,
+  useTopicBreakdown,
 } from './historyData';
+import { resultIcons, TopicFilter, TopicLabel, TopicMetadata, TopicSummary, TopicTabs } from './TopicResults';
+import { ArchiveBrowser } from './ArchiveBrowser';
+import { HistorySearch, Pages, Unavailable } from './HistoryControls';
 import './downloadHistory.css';
 
-const icons = { saved: CheckCircle2, filtered: Filter, existing: Files, failed: CircleAlert };
 const MAX_RETRIES = 20;
 const requestKey = () =>
   Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
 
-function Pages({ offset, limit, total, jump, disabled }) {
+export function DownloadResults({ job, useFilter, past }) {
   const { t, locale } = useI18n();
-  const n = Math.floor(offset / limit) + 1;
-  const pages = Math.max(1, Math.ceil(total / limit));
-  const [input, write] = useState(null);
-  function submit(e) {
-    e.preventDefault();
-    if (input !== null && /^[1-9]\d*$/.test(input) && +input <= pages) jump((+input - 1) * limit);
-    write(null);
-  }
-  return (
-    <form className="rec-pages" onSubmit={submit}>
-      <span className="rec-range">
-        {total ? offset + 1 : 0}–{Math.min(offset + limit, total)} / {total.toLocaleString(locale)}
-      </span>
-      <IconButton
-        icon={ChevronLeft}
-        label={t('records.prev')}
-        disabled={disabled || !offset}
-        onClick={() => jump(Math.max(0, offset - limit))}
-      />
-      <label>
-        <input
-          aria-label={t('records.page')}
-          value={input ?? n}
-          inputMode="numeric"
-          onChange={(e) => write(e.target.value)}
-          onBlur={() => write(null)}
-          onFocus={(e) => e.target.select()}
-          disabled={disabled || pages <= 1}
-        />
-        / {pages}
-      </label>
-      <IconButton
-        icon={ChevronRight}
-        label={t('records.next')}
-        disabled={disabled || n >= pages}
-        onClick={() => jump(offset + limit)}
-      />
-    </form>
-  );
-}
-
-function Unavailable({ error, retry, empty, children }) {
-  const { t, describe } = useI18n();
-  return (
-    <div role="status" className="rec-empty">
-      {error ? (
-        <>
-          <ErrorLine>{describe(error)}</ErrorLine>
-          <button className="btn plain" onClick={retry}>
-            {t('common.retry')}
-          </button>
-        </>
-      ) : empty ? (
-        <>
-          <SearchX size={24} />
-          {empty}
-          {children}
-        </>
-      ) : (
-        t('records.loading')
-      )}
-    </div>
-  );
-}
-
-export function DownloadResults({ job, useFilter }) {
-  const { t, locale } = useI18n();
-  const [status, open] = useState('');
+  const [list, show] = useState(null);
+  const topics = useTopicBreakdown(job);
+  const [browsing, browse] = useState(false);
+  const open = (status, topic = 'all') => show({ status, topic });
   const [editing, edit] = useState(false);
   const one = job.range === 'one';
   const filter = job.filter || '';
+  const filterButton = useFilter && job.peer && (!one || job.msg) && (
+    <button className="edit-task-filter" aria-haspopup="dialog" onClick={() => edit(true)}>
+      <SlidersHorizontal size={16} />
+      <span>{t('records.filter')}</span>
+      <small>{t(filter ? 'records.on' : 'records.off')}</small>
+      <ChevronRight size={16} />
+    </button>
+  );
   return (
     <>
-      <section className="rec-index" aria-label={t('records.results')}>
+      <section className={'rec-index' + (job.forum ? ' tr-compact' : '')} aria-label={t('records.results')}>
         <div className="rec-caption">
           <h3>{t('records.results')}</h3>
           <span>{t('records.processed', { n: processed(job).toLocaleString(locale) })}</span>
         </div>
         {statuses.map((k) => {
-          const Icon = icons[k];
+          const Icon = resultIcons[k];
           return (
             <button
               key={k}
@@ -137,23 +78,29 @@ export function DownloadResults({ job, useFilter }) {
           );
         })}
       </section>
-      {useFilter && job.peer && (!one || job.msg) && (
-        <button className="edit-task-filter" aria-haspopup="dialog" onClick={() => edit(true)}>
-          <SlidersHorizontal size={16} />
-          {t('records.filter')}
-          <small>{t(filter ? 'records.on' : 'records.off')}</small>
-          <ChevronRight size={16} />
-        </button>
+      {job.forum ? (
+        <TopicSummary job={job} topics={topics} open={open} browse={() => browse(true)}>
+          {filterButton}
+        </TopicSummary>
+      ) : (
+        filterButton
       )}
+      {past && filter && (
+        <p className="rec-rule">{summary(filter, t, { forum: job.forum, catalog: topics.data?.topics })}</p>
+      )}
+      {browsing && job.forum && !job.hideFileName && <ArchiveBrowser job={job} close={() => browse(false)} />}
       {editing && (
         <FilterDialog
           value={filter}
+          peer={job.peer}
+          forum={job.forum}
           close={() => edit(false)}
           applyLabel={t('records.useNew')}
           apply={(expr) => {
             edit(false);
             useFilter({
               peer: job.peer,
+              archive: job.archive,
               range: one ? 'one' : 'channel',
               filter: expr,
               msg: one ? job.msg : undefined,
@@ -161,7 +108,15 @@ export function DownloadResults({ job, useFilter }) {
           }}
         />
       )}
-      {status && <ResultList job={job} status={status} close={() => open('')} />}
+      {list && (
+        <ResultList
+          key={String(!!job.hideFileName)}
+          job={job}
+          initial={list}
+          topics={topics}
+          close={() => show(null)}
+        />
+      )}
     </>
   );
 }
@@ -285,8 +240,7 @@ function HistoryList({ close, jobs }) {
             {selected.channel || selected.peer}
           </h3>
           <small>{formatTime(selected.created, locale)}</small>
-          <DownloadResults job={detail || selected} />
-          {!!selected.filter && <p className="rec-rule">{summary(selected.filter, t)}</p>}
+          <DownloadResults job={detail || selected} past />
         </div>
       )}
       {confirm && (
@@ -328,24 +282,28 @@ function CheckRow({ label, checked, partial, disabled, toggle }) {
   );
 }
 
-function Reason({ row }) {
+function Reason({ row, showStatus, topics }) {
   const { t } = useI18n();
   return (
     <span className="rec-reason">
-      <b>{reasonLabel(row.reason, t)}</b>
+      {showStatus ? (
+        <b className={'tr-status tr-' + row.status}>{t('records.' + row.status)}</b>
+      ) : (
+        <b>{reasonLabel(row.reason, t)}</b>
+      )}
       {row.detail && (
         <span>
           <em>{t('records.rule')}</em>
-          {summary(row.detail, t)}
+          {summary(row.detail, t, topics)}
         </span>
       )}
     </span>
   );
 }
 
-function Original({ history, row }) {
+function Original({ job, row, topics }) {
   const { t, locale } = useI18n();
-  const { data, error, reload } = useHistory('message', { history, id: row.id });
+  const { data, error, reload } = useHistory('message', { history: job.history, id: row.id });
   const heading = useRef(null);
   useLayoutEffect(() => {
     heading.current?.focus();
@@ -363,8 +321,9 @@ function Original({ history, row }) {
           </small>
         </div>
       </div>
+      {job.forum && <TopicMetadata row={row} hidden={job.hideFileName} />}
       {data ? <p>{data.text || t('records.noText')}</p> : <Unavailable error={error} retry={reload} />}
-      <Reason row={row} />
+      <Reason row={row} topics={topics} />
       {typeof data?.link === 'string' && /^https:\/\/t\.me\//i.test(data.link) && (
         <a href={data.link} target="_blank" rel="noopener noreferrer" className="link-btn">
           <ExternalLink size={16} />
@@ -375,9 +334,13 @@ function Original({ history, row }) {
   );
 }
 
-function ResultList({ job, status, close }) {
+function ResultList({ job, initial, topics, close }) {
   const { t, locale, describe } = useI18n();
   const history = job.history;
+  const [status, switchStatus] = useState(initial.status);
+  const [topic, switchTopic] = useState(initial.topic);
+  const groups = topics.data?.topics || [];
+  const catalog = { forum: job.forum, catalog: groups };
   const [limit] = useState(() => (innerWidth < 790 ? (innerHeight < 700 ? 3 : 5) : 6));
   const [offset, setOffset] = useState(0);
   const [query, search] = useState('');
@@ -393,15 +356,24 @@ function ResultList({ job, status, close }) {
   const exportController = useRef(null);
   const focus = useRef(null);
   const scroll = useRef(null);
-  const input = useRef(null);
-  const params = { history, status, reason, query: query.trim() };
+  const params = {
+    history,
+    status,
+    reason,
+    query: query.trim(),
+    ...(topic !== 'all' ? { topic: Number(topic) } : {}),
+  };
   const { data, loading, error, reload } = useHistory('page', { ...params, offset, limit }, query ? 240 : 0);
   const total = data?.total ?? 0;
-  const rows = data?.items || [];
+  const rows = (data?.items || []).map((row) => (job.hideFileName ? { ...row, name: '', path: '' } : row));
   const filter = status === 'filtered';
   const selectable = filter || status === 'failed';
-  const label = t('records.' + status);
-  const retryText = filter ? t('records.download') : t('common.retry');
+  const results =
+    data?.results || (topic === 'all' ? job.results : groups.find((g) => g.id === Number(topic))?.results);
+  const count = status === 'all' ? processed({ results }) : results?.[status] || 0;
+  const label = t(status === 'all' ? 'topicDetails.messages' : 'records.' + status);
+  const retryText = (row) => t((row.status || status) === 'filtered' ? 'records.download' : 'common.retry');
+  const canRetry = (row) => selectable || (status === 'all' && ['filtered', 'failed'].includes(row.status));
   const eligible = rows.filter((r) => !queued.has(r.id));
   const marked = eligible.filter((r) => selected.has(r.id));
   const reasons = Object.entries(data?.reasons || {}).map(([value, count]) => ({
@@ -425,6 +397,7 @@ function ResultList({ job, status, close }) {
     scroll.current?.scrollTo({ top: 0, behavior: 'instant' });
   }
   function reset(q, code) {
+    exportController.current?.abort();
     jump(0);
     search(q);
     choose(code);
@@ -485,6 +458,8 @@ function ResultList({ job, status, close }) {
         selected: [...selected.values()],
         total,
         channel: job.channel || job.peer,
+        forum: job.forum,
+        hideFileName: job.hideFileName,
         t,
         locale,
         signal: controller.signal,
@@ -502,9 +477,7 @@ function ResultList({ job, status, close }) {
   const title = (
     <>
       {peek ? t('records.original') : label}
-      <span className="rec-total">
-        {peek ? '#' + peek.id : (job.results[status] || 0).toLocaleString(locale)}
-      </span>
+      <span className="rec-total">{peek ? '#' + peek.id : count.toLocaleString(locale)}</span>
       <span className="rec-owner">{job.channel || job.peer}</span>
     </>
   );
@@ -513,9 +486,9 @@ function ResultList({ job, status, close }) {
       <button className="btn plain" onClick={() => show(null)}>
         {t('common.back')}
       </button>
-      {selectable && (
+      {canRetry(peek) && (
         <button className="btn primary" disabled={queued.has(peek.id)} onClick={() => review([peek])}>
-          {queued.has(peek.id) ? t('records.queued') : retryText}
+          {queued.has(peek.id) ? t('records.queued') : retryText(peek)}
         </button>
       )}
     </>
@@ -554,43 +527,39 @@ function ResultList({ job, status, close }) {
 
   return (
     <Modal
-      kind="result-list"
+      kind={'result-list' + (job.forum ? ' tr-dialog' : '')}
       title={title}
       back={!!peek}
       onClose={() => (peek ? show(null) : close())}
       actions={actions}
     >
       <div className="rec-body" hidden={!!peek}>
+        {job.forum && (
+          <TopicTabs
+            status={status}
+            results={results}
+            change={(value) => {
+              if (value !== status) {
+                switchStatus(value);
+                reset(query, '');
+              }
+            }}
+          />
+        )}
         <div className="rec-tools">
-          <div className="rec-search">
-            <Search size={16} />
-            <input
-              ref={input}
-              placeholder={t('records.search')}
-              aria-label={t('records.search')}
-              value={query}
-              maxLength={100}
-              onChange={(e) => reset(e.target.value, reason)}
-              onKeyDown={(e) => {
-                if (e.key === 'Escape' && query) {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  reset('', reason);
+          <HistorySearch label={t('records.search')} query={query} change={(value) => reset(value, reason)} />
+          {job.forum && (
+            <TopicFilter
+              topic={topic}
+              groups={groups}
+              change={(value) => {
+                if (value !== topic) {
+                  switchTopic(value);
+                  reset(query, '');
                 }
               }}
             />
-            {query && (
-              <IconButton
-                label={t('tasks.clearSearch')}
-                icon={X}
-                size={15}
-                onClick={() => {
-                  reset('', reason);
-                  input.current.focus();
-                }}
-              />
-            )}
-          </div>
+          )}
           {selectable && (
             <Combo
               icon={Filter}
@@ -601,7 +570,16 @@ function ResultList({ job, status, close }) {
               compact
             />
           )}
-          <IconButton icon={RefreshCw} label={t('records.refresh')} disabled={loading} onClick={reload} />
+          <IconButton
+            icon={RefreshCw}
+            label={t('records.refresh')}
+            disabled={loading || exporting}
+            onClick={() => {
+              pick(new Map());
+              reload();
+              if (job.forum) topics.reload();
+            }}
+          />
           <button
             className="btn plain rec-export"
             title={t('records.export')}
@@ -634,7 +612,7 @@ function ResultList({ job, status, close }) {
               {t('records.size')}
             </div>
             <div role="columnheader" className="rec-wide">
-              {t('records.reason')}
+              {t(status === 'all' ? 'topicDetails.status' : 'records.reason')}
             </div>
             <div role="columnheader" className="rec-op">
               {t('records.actions')}
@@ -670,6 +648,7 @@ function ResultList({ job, status, close }) {
                         #{row.id}
                         <span className="rec-wide"> · {formatTime(row.date, locale)}</span>
                         <span className="rec-mobile"> · {size}</span>
+                        {job.forum && <TopicLabel row={row} />}
                       </small>
                     </button>
                   </div>
@@ -677,20 +656,20 @@ function ResultList({ job, status, close }) {
                     {size}
                   </div>
                   <div role="cell" className="rec-why">
-                    <Reason row={row} />
+                    <Reason row={row} showStatus={status === 'all'} topics={catalog} />
                   </div>
                   <div className="rec-op" role="cell">
                     <button onClick={open} aria-label={t('records.view') + ' #' + row.id}>
                       {t('records.view')}
                     </button>
-                    {selectable && (
+                    {canRetry(row) && (
                       <button
                         disabled={seen}
                         onClick={() => review([row])}
-                        aria-label={(seen ? t('records.queued') : retryText) + ' #' + row.id}
+                        aria-label={(seen ? t('records.queued') : retryText(row)) + ' #' + row.id}
                       >
                         {seen ? <Check size={16} /> : <Download size={16} />}
-                        {seen ? t('records.queued') : retryText}
+                        {seen ? t('records.queued') : retryText(row)}
                       </button>
                     )}
                   </div>
@@ -701,8 +680,14 @@ function ResultList({ job, status, close }) {
         </div>
         {!rows.length && (
           <Unavailable error={error} retry={reload} empty={data && t('common.noMatches')}>
-            {(query || reason) && (
-              <button className="link-btn" onClick={() => reset('', '')}>
+            {(query || reason || topic !== 'all') && (
+              <button
+                className="link-btn"
+                onClick={() => {
+                  switchTopic('all');
+                  reset('', '');
+                }}
+              >
                 {t('tasks.clear')}
               </button>
             )}
@@ -714,10 +699,14 @@ function ResultList({ job, status, close }) {
             : feedback || (selected.size ? t('records.picked', { n: selected.size }) : t('records.onDemand'))}
         </div>
       </div>
-      {peek && <Original row={peek} history={history} />}
+      {peek && <Original row={peek} job={job} topics={catalog} />}
       {confirm && (
         <Confirm
-          title={t(filter ? 'records.override' : 'records.retry')}
+          title={t(
+            filter || confirm.items.some((r) => r.status === 'filtered')
+              ? 'records.override'
+              : 'records.retry',
+          )}
           close={() => !busy && ask(null)}
           label={t('common.confirm')}
           confirm={enqueue}

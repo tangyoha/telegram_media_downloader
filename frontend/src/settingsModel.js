@@ -31,11 +31,12 @@ export const peerOK = (s) =>
   (/^(@?[a-zA-Z][a-zA-Z_\d]{3,31}|-?[1-9]\d{0,15})$/.test(s.trim()) &&
     (isNaN(Number(s)) || Number.isSafeInteger(Number(s))));
 export const newChannel = { id: '', from: '', to: '', limit: '', filter: '', dest: '' };
-export function sampleName(s, job) {
+export function sampleParts(s, job, topic) {
   const split = job?.name?.lastIndexOf('.') ?? -1;
   const ext = split > 0 ? job.name.slice(split) : '.iso';
   const today = new Date();
   const values = {
+    topic,
     chat_title: 'MiniOS News',
     media_datetime: s.date
       .replaceAll('%Y', String(today.getFullYear()))
@@ -49,14 +50,27 @@ export function sampleName(s, job) {
   if (job)
     Object.assign(values, {
       chat_title: job.channel,
-      media_type: job.icon === 'video' ? 'video' : job.icon === 'music' ? 'audio' : 'document',
+      media_type:
+        job.icon === 'video'
+          ? 'video'
+          : job.icon === 'music'
+            ? 'audio'
+            : job.icon === 'photo'
+              ? 'photo'
+              : 'document',
       message_id: String(job.msg),
       file_name: split > 0 ? job.name.slice(0, split) : job.name,
       caption: job.channel,
     });
   const basePath = s.save.trim().replace(/[\\/]+$/, '');
   const d = basePath.includes('\\') ? '\\' : '/';
-  return [basePath, ...s.dir.map((k) => values[k]), s.name.map((k) => values[k]).join(s.sep) + ext].join(d);
+  const parts = [basePath, ...s.dir.map((k) => values[k]), s.name.map((k) => values[k]).join(s.sep) + ext];
+  return { parts, separator: d };
+}
+
+export function sampleName(s, job) {
+  const { parts, separator } = sampleParts(s, job, job?.topic);
+  return parts.join(separator);
 }
 
 export function settingsText(t) {
@@ -76,6 +90,7 @@ export function settingsText(t) {
     video_note: t('media.videoNote'),
   };
   const prefixNames = {
+    topic: t('picker.topic'),
     chat_title: t('prefix.chat'),
     media_datetime: t('prefix.date'),
     media_type: t('prefix.type'),
@@ -93,8 +108,7 @@ export function settingsText(t) {
     if (!peerOK(row.id)) return t('validate.channel');
     if (
       others.some(
-        (r) =>
-          r.id.trim().replace(/^@/, '').toLowerCase() === row.id.trim().replace(/^@/, '').toLowerCase(),
+        (r) => r.id.trim().replace(/^@/, '').toLowerCase() === row.id.trim().replace(/^@/, '').toLowerCase(),
       )
     )
       return t('validate.exists');
@@ -132,8 +146,7 @@ export function settingsText(t) {
     if (changed('sep') && /[\\/:*?"<>|]/.test(s.sep)) return ['naming', t('validate.sep')];
     if (changed('appId') && s.appId && (!/^[1-9]\d{0,9}$/.test(s.appId) || +s.appId >= 2147483648))
       return ['account', t('validate.appId')];
-    if (changed('bind') && s.bind && !/^[1-9]\d{0,14}$/.test(s.bind))
-      return ['account', t('validate.user')];
+    if (changed('bind') && s.bind && !/^[1-9]\d{0,14}$/.test(s.bind)) return ['account', t('validate.user')];
     if (
       s.bot &&
       (changed('bot') || changed('allow')) &&
@@ -142,8 +155,7 @@ export function settingsText(t) {
       return ['bot', t('validate.allow')];
     if (s.drive && (changed('drive') || changed('remote') || changed('adapter')) && !s.remote.trim())
       return ['cloud', t('validate.remote')];
-    if (s.web && (changed('web') || changed('host')) && !goodHost(s.host))
-      return ['web', t('validate.bind')];
+    if (s.web && (changed('web') || changed('host')) && !goodHost(s.host)) return ['web', t('validate.bind')];
     if (s.web && (changed('web') || changed('webPort')) && !isPort(s.webPort))
       return ['web', t('validate.webPort')];
     if (s.apiHash && !/^[0-9a-f]{32}$/i.test(s.apiHash)) return ['account', t('validate.hash')];

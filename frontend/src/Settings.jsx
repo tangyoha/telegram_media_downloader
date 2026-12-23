@@ -18,13 +18,12 @@ import {
   LockKeyhole,
   RadioTower,
   CheckCircle2,
-  ArrowUp,
-  ArrowDown,
   FolderTree,
   Settings2,
 } from 'lucide-react';
 import { TextField, Secret, Combo, Modal, Toggle, Tick, Confirm, IconButton, ErrorLine } from './Controls';
-import { sampleName, newChannel } from './settingsModel';
+import { ArchiveEditor, Order, archiveDefaults } from './ArchiveEditor';
+import { newChannel } from './settingsModel';
 import { useI18n, languages } from './I18n';
 import { ProxyForm } from './Proxy';
 import { FilterField } from './DownloadFilter';
@@ -53,59 +52,6 @@ function Section({ title, action, info, children }) {
       {info && <p className="section-info">{info}</p>}
       {children}
     </section>
-  );
-}
-function Order({ options, selected, set, group }) {
-  const {
-    t,
-    settingsText: { prefixNames },
-  } = useI18n();
-
-  function move(i, d) {
-    const a = [...selected];
-    a.splice(i + d, 0, a.splice(i, 1)[0]);
-    set(a);
-  }
-  return (
-    <div className="order">
-      {selected.map((id, i) => (
-        <div className="order-item" key={id}>
-          <span className="index-num">{i + 1}</span>
-          <span>{prefixNames[id]}</span>
-          <IconButton
-            label={t('naming.up', { field: prefixNames[id] })}
-            disabled={!i}
-            icon={ArrowUp}
-            onClick={() => move(i, -1)}
-          />
-          <IconButton
-            label={t('naming.down', { field: prefixNames[id] })}
-            disabled={i === selected.length - 1}
-            icon={ArrowDown}
-            onClick={() => move(i, 1)}
-          />
-          <IconButton
-            label={t('naming.remove', { field: prefixNames[id] })}
-            disabled={group === 'name' && selected.length === 1}
-            icon={Trash2}
-            onClick={() => set(selected.filter((v) => v !== id))}
-          />
-        </div>
-      ))}
-      {!selected.length && <p className="note">{t('naming.root')}</p>}
-      {options.some((o) => !selected.includes(o)) && (
-        <div className="add-options">
-          {options
-            .filter((o) => !selected.includes(o))
-            .map((o) => (
-              <button className="link-btn" key={o} onClick={() => set([...selected, o])}>
-                <Plus size={15} />
-                {t('naming.add', { field: prefixNames[o] })}
-              </button>
-            ))}
-        </div>
-      )}
-    </div>
   );
 }
 function ChannelForm({ list, index, close, apply }) {
@@ -146,12 +92,7 @@ function ChannelForm({ list, index, close, apply }) {
       }
     >
       <div className="form-stack">
-        <TextField
-          label={t('create.peer')}
-          data-initial
-          placeholder={t('channel.sample')}
-          {...bind('id')}
-        />
+        <TextField label={t('create.peer')} data-initial placeholder={t('channel.sample')} {...bind('id')} />
         <div className="pair">
           <TextField
             label={t('create.from')}
@@ -173,7 +114,12 @@ function ChannelForm({ list, index, close, apply }) {
           inputMode="numeric"
           {...bind('limit')}
         />
-        <FilterField scope="channel" value={row.filter} onChange={(filter) => write({ ...row, filter })} />
+        <FilterField
+          scope="channel"
+          peer={row.id}
+          value={row.filter}
+          onChange={(filter) => write({ ...row, filter })}
+        />
         <TextField label={t('channel.dest')} placeholder={t('create.peer')} {...bind('dest')} />
         <small className="note">{t('channel.saveHint')}</small>
         <ErrorLine>{tried && problem}</ErrorLine>
@@ -402,19 +348,13 @@ function SettingsBody({ page, s, update, hasError, signed, login, logout, identi
   if (page === 'naming')
     return (
       <>
-        <div className="path-example">
-          <div>
-            <FolderOpen size={18} />
-            {t('naming.example')}
-          </div>
-          <code>{sampleName(s)}</code>
-        </div>
-        <Section title={t('naming.folders')}>
-          <Order
-            group="path"
-            options={['chat_title', 'media_datetime', 'media_type']}
-            selected={s.dir}
-            set={(dir) => update({ dir })}
+        <section className="settings-section" aria-label={t('naming.folders')}>
+          <ArchiveEditor
+            value={archiveDefaults(s)}
+            settings={s}
+            onChange={({ order, mode }) =>
+              update({ dir: order, ...(mode !== (s.topicMode || 'both') && { topicMode: mode }) })
+            }
           />
           {s.dir.includes('media_datetime') && (
             <Combo
@@ -428,7 +368,7 @@ function SettingsBody({ page, s, update, hasError, signed, login, logout, identi
               {...ctrl('date')}
             />
           )}
-        </Section>
+        </section>
         <Section title={t('naming.name')}>
           <Order
             group="name"

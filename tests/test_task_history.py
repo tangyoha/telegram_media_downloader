@@ -57,6 +57,9 @@ class TaskHistoryTests(unittest.TestCase):
                 bytes=18000000,
                 date=1234,
                 detail="file_size <= 10MB",
+                topicId=None,
+                topicName="",
+                path="",
             ),
         )
         with self.assertRaisesRegex(WebError, "history_not_found"):
@@ -124,6 +127,60 @@ class TaskHistoryTests(unittest.TestCase):
         self.assertEqual(self.history.lookup("job", 1)["name"], "")
         self.app.hide_file_name = False
         self.assertEqual(self.history.lookup("job", 4)["name"], "")
+
+    def test_archive_path_scope_and_privacy(self):
+        self.start()
+        self.history.record(
+            "job",
+            1,
+            "saved",
+            "saved",
+            "one.mp4",
+            topic_id=42,
+            topic_name="Science",
+            path="A/Science/one.mp4",
+        )
+        self.history.record("job", 2, "filtered", "type", path="A/Science/two.mp3")
+        for mid, path in enumerate(
+            ("../file", "/var/log", "C:/secrets", "A/../file"), 3
+        ):
+            self.history.record("job", mid, "saved", "saved", path=path)
+            self.assertEqual(self.history.lookup("job", mid)["path"], "")
+        self.assertEqual(self.history.archive("job", [])["items"][0]["count"], 1)
+        self.assertEqual(
+            self.history.archive("job", ["A"], "one")["items"][0]["topicName"],
+            "Science",
+        )
+        self.assertEqual(self.history.archive("job", ["A"], "two")["total"], 0)
+        for parts in ([".."], ["A/Science"], ["C:"], [None], "", True, [""]):
+            with self.assertRaises(WebError):
+                self.history.archive("job", parts)
+        self.app.hide_file_name = True
+        self.assertEqual(self.history.lookup("job", 1)["path"], "")
+        self.assertEqual(self.history.archive("job", [], "one")["total"], 0)
+        self.history.record("job", 10, "existing", "exists", "hidden", path="A/hidden")
+        self.app.hide_file_name = False
+        self.assertEqual(self.history.lookup("job", 10)["path"], "")
+
+    def test_history_upgrade_preserves_prior_rows(self):
+        self.start()
+        self.history.record("job", 5, "saved", "saved", "example.jpg")
+        self.history.close()
+        with self.journal.transaction():
+            db = self.journal.db
+            db.execute("DROP INDEX download_results_topic")
+            for table, fields in (
+                ("download_runs", ("forum", "archive")),
+                ("download_results", ("topic_id", "topic_name", "path")),
+            ):
+                for field in fields:
+                    db.execute(f"ALTER TABLE {table} DROP COLUMN {field}")
+        self.history = TaskHistory(self.app, self.client)
+        self.assertEqual(self.history.get("job")["results"]["saved"], 1)
+        self.assertFalse(self.history.get("job")["forum"])
+        self.assertEqual(self.history.lookup("job", 5)["name"], "example.jpg")
+        self.assertEqual(self.history.topics("job"), [])
+        self.assertEqual(self.history.archive("job", [])["items"], [])
 
     def test_expiry_does_not_break_a_paused_worker(self):
         day = 86400

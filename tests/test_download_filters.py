@@ -1,7 +1,12 @@
 """Exercise real Web producers, queue accounting, filters and SQLite together offline."""
 
 from uuid import uuid4
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
+from pathlib import Path
+
+from module.config_yaml import ConfigError
+from module.forum_topics import catalog, folder_name
+from tests.test_topics import forum_row
 
 import media_downloader as md
 from module.web_login import WebError
@@ -142,7 +147,10 @@ class WebFilterTests(IpcFixture):
 
     async def test_single_rule_survives_restart(self):
         expression = "file_size < 1MB"
-        job = await self.produce(msg=8, filter=expression)
+        self.forum()
+        self.engine.content = [forum_row(8, 1)]
+        archive = dict(order=["topic"], mode="id")
+        job = await self.produce(msg=8, filter=expression, archive=archive)
         self.assertIsNotNone(job.pending)
         await self.tasks.close()
         md.queue.get_nowait()
@@ -156,7 +164,11 @@ class WebFilterTests(IpcFixture):
         await job.runner
         self.assertTrue(job.recovered)
         self.assertEqual(job.expression, expression)
+        self.assertEqual(job.node.archive, archive)
         await self.drain()
+        self.assertTrue(
+            restored.ledger.lookup(job.history, 8)["path"].startswith("Topic_1/")
+        )
         self.assertEqual(job.snapshot()["results"]["saved"], 1)
 
     async def test_invalid_or_ambiguous_request_cannot_scan(self):
@@ -172,6 +184,201 @@ class WebFilterTests(IpcFixture):
             with self.subTest(changes=changes), self.assertRaises(WebError):
                 await self.produce(**changes)
         self.assertFalse(self.tasks.jobs)
+
+    def forum(self):
+        self.engine.forums.add(SRC)
+        self.engine.forum_topics = AsyncMock(
+            return_value=dict(
+                topics=[
+                    {"id": 42, "title": "风光摄影"},
+                    {"id": 18, "title": "航拍与延时"},
+                ],
+                next=None,
+            )
+        )
+
+    async def test_topic_filter_folders_history_and_retry(self):
+        self.forum()
+        self.engine.content = [
+            forum_row(101, 42),
+            forum_row(102, 18),
+            forum_row(103, 42),
+        ]
+        archive = dict(mode="both", order=["chat_title", "topic", "media_type"])
+        job = await self.produce(
+            range="channel",
+            confirm=True,
+            archive=archive,
+            filter="(topic_id == 42 || topic_id == 19) && media_type == 'video'",
+        )
+        await self.drain()
+        snap = job.snapshot()
+        self.assertTrue(snap["forum"])
+        self.assertEqual(snap["archive"], archive)
+        self.assertEqual(
+            snap["results"], dict(saved=2, filtered=1, existing=0, failed=0)
+        )
+        self.assertEqual(self.engine.forum_topics.await_count, 1)
+        store = self.tasks.ledger
+        self.assertEqual(store.get(job.history)["archive"], archive)
+        self.assertEqual(store.get(job.history)["forum"], True)
+        self.assertEqual([r["total"] for r in store.topics(job.history)], [2, 1])
+        result = store.page(job.history, "all", topic=18)
+        self.assertEqual(result["results"]["filtered"], 1)
+        self.assertEqual(result["total"], 1)
+        skipped = result["items"][0]
+        self.assertEqual(skipped["reason"], "topic")
+        self.assertIn("航拍与延时 (18)", skipped["path"])
+        self.assertFalse((Path(self.app.save_path) / skipped["path"]).exists())
+        tree = store.archive(job.history, ["Fixture"])
+        self.assertEqual(
+            tree["items"],
+            [
+                dict(
+                    dir=True,
+                    name="风光摄影 (42)",
+                    path="Fixture/风光摄影 (42)",
+                    count=2,
+                )
+            ],
+        )
+        self.assertEqual(store.archive(job.history, [], offset=5)["total"], 1)
+        files = store.archive(job.history, [], "#101")
+        file = files["items"][0]
+        self.assertEqual(file["topicId"], 42)
+        self.assertEqual(file["path"], store.lookup(job.history, 101)["path"])
+        self.assertTrue((Path(self.app.save_path) / file["path"]).is_file())
+        self.assertEqual(
+            store.archive(job.history, file["path"].split("/")[:-1])["total"], 2
+        )
+        repeat = await self.produce(msg=101, archive=archive)
+        await self.drain()
+        self.assertEqual(store.lookup(repeat.history, 101)["status"], "existing")
+        self.assertEqual(store.archive(repeat.history, [])["results"]["existing"], 1)
+        retry = await self.tasks.dispatch(
+            "history",
+            dict(
+                history=job.history,
+                action="retry",
+                key=uuid4().hex,
+                confirm=True,
+                ids=[102],
+            ),
+        )
+        task = self.tasks.jobs[retry["ids"][0]]
+        await task.runner
+        await self.drain()
+        self.assertEqual(task.node.archive, archive)
+        self.assertEqual(store.lookup(task.history, 102)["path"], skipped["path"])
+        self.assertTrue((Path(self.app.save_path) / skipped["path"]).is_file())
+        self.assertEqual(store.lookup(job.history, 102)["status"], "filtered")
+
+    async def test_topic_pages_and_ordinary_channels(self):
+        self.assertFalse(
+            (await self.tasks.dispatch("topics", dict(peer="source")))["forum"]
+        )
+        self.forum()
+        self.engine.forum_topics.side_effect = [
+            dict(topics=[dict(id=42, title="First")], next="cursor"),
+            dict(topics=[dict(id=18, title="Second")], next=None),
+            dict(topics=[dict(id=18, title="Second")], next=None),
+            dict(topics=[dict(id=42, title="First")], next=None),
+        ]
+        first = await self.tasks.dispatch("topics", dict(peer="source"))
+        self.assertTrue(first["more"])
+        self.assertEqual(
+            first, await self.tasks.dispatch("topics", dict(peer="source"))
+        )
+        page = await self.tasks.dispatch(
+            "topics", dict(peer="source", offset=first["offset"])
+        )
+        self.assertFalse(page["more"])
+        self.assertEqual(self.engine.forum_topics.await_args.kwargs["cursor"], "cursor")
+        await self.tasks.dispatch("topics", dict(peer="source", query="Second"))
+        self.assertEqual(self.engine.forum_topics.await_args.kwargs["query"], "Second")
+        await self.tasks.dispatch("topics", dict(peer="source", query="#42"))
+        self.assertEqual(self.engine.forum_topics.await_args.kwargs["ids"], [42])
+        for body in (
+            dict(peer=777000),
+            dict(peer="source", offset=True),
+            dict(peer="source", query="a" * 129),
+        ):
+            with self.assertRaises(WebError):
+                await self.tasks.dispatch("topics", body)
+
+    async def test_expired_topic_outside_first_page_is_refreshed_by_id(self):
+        self.forum()
+        cache = catalog(self.client)
+        cache.names[SRC, 19] = (0, "Old name")
+        self.engine.forum_topics.side_effect = [
+            dict(topics=[dict(id=1, title="General")], next="next-page"),
+            dict(topics=[dict(id=19, title="New name")], next=None),
+        ]
+        self.assertEqual(await cache.resolve(SRC, 19), "New name")
+        self.assertEqual(self.engine.forum_topics.await_args.kwargs["ids"], [19])
+        self.assertEqual(await cache.resolve(SRC, 19), "New name")
+        self.assertEqual(self.engine.forum_topics.await_count, 2)
+
+    async def test_names_survive_restart_and_fallback(self):
+        self.forum()
+        cache = catalog(self.client)
+
+        def assign(tid, title):
+            return cache.folder(SRC, tid, title, "name", reserve=True)
+
+        self.assertEqual(assign(42, "Forest"), "Forest")
+        self.assertEqual(assign(18, "forest"), "forest (18)")
+        self.assertEqual(assign(8, "CON"), "_CON")
+        self.assertEqual(assign(9, ".."), "Topic_9")
+        self.assertEqual(assign(10, " A/B:*? "), "A_B___")
+        self.assertLessEqual(len(folder_name(2, "景" * 256, "both").encode()), 180)
+        self.client.topic_catalog = None
+        cache = catalog(self.client)
+        self.assertEqual(assign(42, "Renamed"), "Forest")
+        self.assertEqual(
+            cache.folder(SRC - 1, 42, "Other", "name", reserve=True), "Other"
+        )
+        self.engine.forum_topics.side_effect = TimeoutError()
+        self.engine.content = [forum_row(106, 7, kind=None, text="风景")]
+        self.app.enable_download_txt = True
+        self.app.file_path_prefix = ["topic"]
+        job = await self.produce(msg=106)
+        await self.drain()
+        path = self.tasks.ledger.lookup(job.history, 106)["path"]
+        self.assertEqual(path, "Topic_7/106.txt")
+        self.assertEqual((Path(self.app.save_path) / path).read_text("utf8"), "风景")
+        self.assertEqual(self.engine.forum_topics.await_count, 1)
+
+    async def test_ordinary_thread_is_not_a_forum_and_bad_layouts_rejected(self):
+        self.app.file_path_prefix = ["chat_title", "topic"]
+        job = await self.produce(msg=8)
+        await self.drain()
+        self.assertFalse(job.snapshot()["forum"])
+        item = self.tasks.ledger.lookup(job.history, 8)
+        self.assertIsNone(item["topicId"])
+        self.assertEqual(Path(item["path"]).parent, Path("Fixture"))
+        for bad in (
+            None,
+            [],
+            dict(mode="bad", order=[]),
+            dict(mode=[], order=[]),
+            dict(mode="both", order=["topic", "topic"]),
+            dict(mode="both", order=[".."]),
+        ):
+            with self.assertRaises(WebError):
+                await self.produce(msg=8, archive=bad)
+
+    def test_archive_settings_are_opt_in(self):
+        doc = settings()
+        original = doc.copy()
+        apply_patch(doc, dict(topicMode="both"))
+        self.assertEqual(doc, original)
+        apply_patch(doc, dict(dir=["topic", "media_type"], topicMode="name"))
+        self.assertEqual(doc["file_path_prefix"], ["topic", "media_type"])
+        self.assertEqual(doc["topic_folder_format"], "title")
+        self.assertEqual(_view(doc)["topicMode"], "name")
+        with self.assertRaises(ConfigError):
+            apply_patch(doc, dict(topicMode="file"))
 
     def test_bot_rule_only_updates_the_requested_key(self):
         doc = settings(unknown="kept")

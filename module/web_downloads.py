@@ -18,6 +18,7 @@ from module.config_yaml import ConfigError, peer_key
 from module.download_stat import DownloadState, get_download_state
 from module.web_login import WebError
 from module.web_settings import peer
+from module.forum_topics import archive_spec, valid_archive
 
 
 def digest(value):
@@ -42,6 +43,8 @@ def _policy(app):
     return digest(
         [
             _path(getattr(app, "save_path", ".")),
+            # Preserve pre-topic recovery digests for unchanged installations.
+            *([archive_spec(app)["mode"]] if "topic" in getattr(app, "file_path_prefix", ()) else []),
             *[
                 getattr(app, name, None)
                 for name in (
@@ -62,7 +65,8 @@ def _valid_request(spec):
     fields = {"kind", "peer", "msg", "end"}
     return (
         isinstance(spec, dict)
-        and fields <= set(spec) <= fields | {"topic", "filter"}
+        and fields <= set(spec) <= fields | {"topic", "filter", "archive"}
+        and ("archive" not in spec or valid_archive(spec["archive"]))
         and ("filter" not in spec or (
             isinstance(spec["filter"], str) and 0 < len(spec["filter"]) <= 2048
         ))

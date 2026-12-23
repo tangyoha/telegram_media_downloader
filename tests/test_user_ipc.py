@@ -134,7 +134,7 @@ class Engine:
         self.status = AsyncMock(
             return_value=dict(
                 engine="desktop-download",
-                engine_version="0.7.0",
+                engine_version="0.7.1",
                 network_part_size=128 * 1024,
                 schedule=schedule,
             )

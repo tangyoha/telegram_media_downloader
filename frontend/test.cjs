@@ -554,6 +554,46 @@ async function test() {
     assert.equal(read(), beforeFilter);
     await page.reload();
     await title('任务队列');
+    // Real forum detection, filter producer and SQLite archive over HTTP.
+    await btn('新建任务');
+    await btn('整个频道');
+    await page.locator('dialog input').first().fill('nature_archive');
+    await page.getByText('下载话题', { exact: true }).click();
+    await page.locator('.tp-row').filter({ hasText: '风光摄影' }).locator('input').check();
+    // Simulate an expired page cursor. Retry must keep the checked topic.
+    await page.route('**/api/tasks/topics', (route) =>
+      route.fulfill({ status: 400, json: { error: 'invalid_offset' } }), { times: 1 });
+    await btn('加载更多话题');
+    await page.locator('dialog').last().getByRole('button', { name: '重试' }).click();
+    await btn('加载更多话题');
+    await page.locator('.tp-row').filter({ hasText: '航拍与延时' }).waitFor();
+    assert.ok(await page.locator('.tp-row').filter({ hasText: '风光摄影' }).locator('input').isChecked());
+    await snap('17-topic-picker');
+    const applyDialog = () => page.locator('dialog').last().locator('.modal-foot .primary').click();
+    await applyDialog();
+    await page.locator('.tp-item').last().click();
+    await page.locator('.arc-editor .switch-row').click();
+    await page.locator('.arc-branch').first().waitFor();
+    await snap('18-topic-archive');
+    await applyDialog();
+    await btn('创建任务');
+    await btn('开始下载');
+    const topicRow = page.locator('.details [data-topic="18"]');
+    await topicRow.waitFor();
+    await snap('19-topic-results');
+    await topicRow.click();
+    await page.locator('.rec-row').filter({ hasText: '日落延时.mp4' }).waitFor();
+    assert.equal(await page.locator('.rec-row').count(), 1);
+    await page.keyboard.press('Escape');
+    await page.locator('.details .tr-tree').click();
+    await page.locator('.arc-entry').filter({ hasText: '自然影像馆' }).click();
+    await page.locator('.arc-entry').filter({ hasText: '风光摄影 (42)' }).click();
+    await page.locator('.arc-entry').first().click();
+    await page.locator('[data-archive-file="301"]').waitFor();
+    await snap('20-archive-files');
+    assert.equal(read(), beforeFilter);
+    await page.reload();
+    await title('任务队列');
     await require('./test-tasks.cjs')({ page, visible, snap, languages });
     assert.deepEqual(problems, []);
     assert.deepEqual(violations, []);

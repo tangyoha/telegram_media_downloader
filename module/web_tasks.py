@@ -13,7 +13,8 @@ from loguru import logger
 from module.app import ChatDownloadConfig, TaskNode, TaskType
 from module.download_results import begin_history, single_allowed
 from module.task_history import TaskHistory
-from module.web_history import history_request
+from module.web_history import history_request, topic_request
+from module.forum_topics import archive_spec, valid_archive
 from module.config_yaml import ConfigError
 from module.download_stat import get_download_state, set_download_state, DownloadState
 from utils.format import extract_info_from_link
@@ -49,6 +50,7 @@ class Job:
         self.history = None
         self.results = None
         self.results_dirty = False
+        self.forum = False
         self.scope = (request or {}).get("range", "one")
         self.expression = (request or {}).get("filter", "")
         self.interrupted = False
@@ -282,6 +284,9 @@ class Job:
         return dict(
             id=self.id,
             history=self.history,
+            forum=self.forum,
+            archive=n.archive,
+            hideFileName=bool(self.ledger and self.ledger.hidden),
             results=self.results if self.history else None,
             filter=self.expression,
             range=self.scope if self.kind == "download" else None,
@@ -340,6 +345,7 @@ class TaskRegistry:
         job = Job(
             node, source, request, transfers=getattr(self.app, "web_transfers", None)
         )
+        node.archive = (request or {}).get("archive") or archive_spec(self.app)
         job.ledger = self.ledger
         self.jobs[job.id] = job
         if len(self.jobs) > 300:
@@ -630,10 +636,15 @@ class TaskRegistry:
         if not isinstance(body, dict):
             raise WebError("invalid_task")
         request = dict(body)
-        if body.get("kind") != "download" and {"filter", "range"} & body.keys():
+        if body.get("kind") != "download" and {"filter", "range", "archive"} & body.keys():
             raise WebError("invalid_task")
         expression = self._filter(request.pop("filter", ""))
+        archive = request.pop("archive", None)
+        if "archive" in body and not valid_archive(archive):
+            raise WebError("invalid_task")
         spec = self._spec(request)
+        if archive:
+            spec["archive"] = archive
         if expression:
             spec["filter"] = expression
         key = digest(body["key"])
@@ -779,6 +790,8 @@ class TaskRegistry:
         return {"ok": True}
 
     async def dispatch(self, op, data):
+        if op == "topics":
+            return await topic_request(self, data)
         if op == "history":
             return await history_request(self, data)
         if op == "create":

@@ -1,6 +1,38 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { error, parse, serialize, test as matches } from './filterRules.js';
+import { error, parse, presetWithTopics, serialize, test as matches, topicSelection } from './filterRules.js';
+
+test('selected topics compile to numeric comparisons and survive a template change', () => {
+  const preset = parse("media_type == 'audio'").rows;
+  for (const op of ['==', '!=']) {
+    const expr = op === '==' ? '(topic_id == 42 || topic_id == 18)' : '(topic_id != 42 && topic_id != 18)';
+    const row = { field: 'topic_id', op, value: ['42', '18'], unit: '' };
+    assert.equal(serialize([row]), expr);
+    assert.deepEqual(parse(expr).rows, [row]);
+    assert.equal(matches(row, { topic_id: 42 }), op === '==');
+    assert.equal(matches(row, { topic_id: 7 }), op === '!=');
+    assert.equal(matches(row, {}), false);
+    assert.equal(
+      serialize(presetWithTopics(parse(expr + ' && id > 2'), preset)),
+      expr + " && media_type == 'audio'",
+    );
+  }
+  for (const value of [[], ['0'], ['42', '42'], ['x'], ['2147483648'], ['1 || id > 3']]) {
+    assert.ok(error({ field: 'topic_id', op: '==', value }));
+  }
+  assert.ok(error({ field: 'topic_id', op: '>', value: ['1', '2'] }));
+  assert.equal(serialize(parse('topic_id >= 0').rows), 'topic_id >= 0');
+});
+
+test('topic shortcut preserves unrelated conditions and defers complex rules to the editor', () => {
+  const simple = topicSelection('id >= 2 && topic_id == 1');
+  assert.deepEqual(simple.ids, ['1']);
+  assert.equal(simple.withIds(['42', '18']), '(topic_id == 42 || topic_id == 18) && id >= 2');
+  assert.equal(simple.withIds([]), 'id >= 2');
+  assert.equal(topicSelection('').withIds(['1']), 'topic_id == 1');
+  for (const expr of ['topic_id != 42', 'topic_id == 0', 'topic_id == 2 || id >= 4', 'custom()'])
+    assert.equal(topicSelection(expr), null);
+});
 
 test('one-of lists group equality with OR and exclusion with AND', () => {
   const rows = [

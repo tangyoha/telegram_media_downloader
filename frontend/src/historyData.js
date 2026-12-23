@@ -1,8 +1,9 @@
-import { useEffect, useState } from 'react';
-import { api } from './api';
+import { useEffect, useEffectEvent, useState } from 'react';
+import { api } from './api.js';
 
 export const statuses = ['saved', 'filtered', 'existing', 'failed'];
 export const processed = (job) => statuses.reduce((sum, k) => sum + (job.results?.[k] || 0), 0);
+export const archived = (row) => row.status === 'saved' || row.status === 'existing';
 export const request = (action, body, signal) => api('tasks/history', { action, ...body }, signal);
 
 function checkPage(result) {
@@ -18,11 +19,13 @@ export function useHistory(action, args, delay = 0) {
   const [response, setResponse] = useState(null);
   const key = JSON.stringify(args);
   useEffect(() => {
+    if (!action) return;
     const abort = new AbortController();
     const timer = setTimeout(async () => {
       try {
         const result = await request(action, JSON.parse(key), abort.signal);
-        const data = action === 'message' ? result : checkPage(result);
+        if (action === 'topics' && !Array.isArray(result.topics)) throw new Error('request_failed');
+        const data = action === 'message' || action === 'topics' ? result : checkPage(result);
         if (!abort.signal.aborted) setResponse({ key, version, data });
       } catch (e) {
         if (!abort.signal.aborted) setResponse({ key, version, error: e.message });
@@ -35,11 +38,30 @@ export function useHistory(action, args, delay = 0) {
   }, [action, key, version, delay]);
   const current = response?.key === key && response.version === version ? response : null;
   return {
-    data: current?.data,
+    data: action === 'topics' && response?.key === key ? response.data : current?.data,
     error: current?.error,
-    loading: !current,
+    loading: !!action && !current,
     reload: () => bump((n) => n + 1),
   };
+}
+
+// Coalesce live progress updates, leaving the displayed table and selected rows undisturbed.
+export function useTopicBreakdown(job) {
+  const history = job.forum && job.history;
+  const topics = useHistory(history ? 'topics' : null, { history });
+  const counts = statuses.map((s) => job.results?.[s] || 0).join(',');
+  const [last, setLast] = useState(counts);
+  const dirty = !!history && counts !== last && !topics.loading;
+  const refresh = useEffectEvent(() => {
+    setLast(counts);
+    topics.reload();
+  });
+  useEffect(() => {
+    if (!dirty) return;
+    const timer = setTimeout(() => refresh(), 2000);
+    return () => clearTimeout(timer);
+  }, [dirty, history]);
+  return topics;
 }
 
 export function formatSize(bytes, locale) {
@@ -98,7 +120,17 @@ export function csvLine(values) {
   );
 }
 
-export async function exportHistory({ params, selected, total, channel, t, locale, signal }) {
+export async function historyCsv({
+  params,
+  selected,
+  total,
+  channel,
+  forum,
+  hideFileName,
+  t,
+  locale,
+  signal,
+}) {
   const parts = [
     '\ufeff',
     csvLine(
@@ -110,6 +142,8 @@ export async function exportHistory({ params, selected, total, channel, t, local
         'records.time',
         'records.reason',
         'records.rule',
+        ...(forum ? ['topicDetails.topicId', 'topicDetails.topic', 'topicDetails.status'] : []),
+        ...(forum && !hideFileName ? ['topicDetails.actual', 'topicDetails.expected'] : []),
       ].map((key) => t(key)),
     ),
   ];
@@ -123,11 +157,13 @@ export async function exportHistory({ params, selected, total, channel, t, local
         csvLine([
           channel,
           r.id,
-          r.name,
+          hideFileName ? '' : r.name,
           r.bytes,
           formatTime(r.date, locale),
           reasonLabel(r.reason, t),
           r.detail,
+          ...(forum ? [r.topicId, r.topicName, t('records.' + r.status)] : []),
+          ...(forum && !hideFileName ? [archived(r) ? r.path : '', archived(r) ? '' : r.path] : []),
         ]),
       );
     }
@@ -138,16 +174,23 @@ export async function exportHistory({ params, selected, total, channel, t, local
     for (let offset = 0; offset < total; ) {
       const page = checkPage(await request('page', { ...params, offset, limit: 100 }, signal));
       if (signal.aborted) return;
-      if (page.total !== total || !page.items.length) throw new Error('history_changed');
+      if (page.total !== total || !page.items.length || offset + page.items.length > total)
+        throw new Error('history_changed');
       collect(page.items);
       offset += page.items.length;
     }
   }
   if (signal.aborted) return;
+  return new Blob(parts, { type: 'text/csv;charset=utf-8' });
+}
+
+export async function exportHistory(options) {
+  const blob = await historyCsv(options);
+  if (!blob || options.signal.aborted) return;
   const link = document.createElement('a');
-  const url = URL.createObjectURL(new Blob(parts, { type: 'text/csv;charset=utf-8' }));
+  const url = URL.createObjectURL(blob);
   link.href = url;
-  link.download = 'TMD-' + params.status + '-' + seen.size + '.csv';
+  link.download = 'TMD-' + options.params.status + '-' + (options.selected.length || options.total) + '.csv';
   link.click();
   setTimeout(() => URL.revokeObjectURL(url), 30000);
 }

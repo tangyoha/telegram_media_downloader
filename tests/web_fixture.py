@@ -23,6 +23,7 @@ class Client:
         self.journal = Journal(root / "test.sqlite3")
         self.journal.bind(self.me.id)
         self.signed = False
+        self.engine = self
 
     async def start(self):
         if not self.signed:
@@ -31,14 +32,27 @@ class Client:
     async def configured_chat(self, peer, role):
         return await self.get_chat(peer)
 
+    async def forum_topics(self, chat, *, ids=None, query="", cursor=None, **kwargs):
+        topics = [
+            dict(id=topic, title=title)
+            for topic, title in [(42, "风光摄影"), (18, "航拍与延时")]
+            if (not ids or topic in ids) and query in title
+        ]
+        if ids or query:
+            return dict(topics=topics, next=None)
+        if cursor:
+            return dict(topics=topics[1:], next=None)
+        return dict(topics=topics[:1], next="next-page")
+
     async def get_chat(self, peer):
-        pid = {"minios_news": -1001122, "archive": -1002233}.get(
+        pid = {"minios_news": -1001122, "archive": -1002233, "nature_archive": -1003344}.get(
             str(peer).removeprefix("@").lower(), peer
         )
         pid = int(pid)
         return NS(
             id=pid,
-            title="MiniOS News" if pid == -1001122 else str(pid),
+            title={-1001122: "MiniOS News", -1003344: "自然影像馆"}.get(pid, str(pid)),
+            is_forum=pid == -1003344,
             is_bot=False,
             has_protected_content=False,
         )
@@ -58,6 +72,16 @@ class Client:
         return NS(id=mid, empty=(mid == 404))
 
     async def history(self, chat, **kwargs):
+        if chat == -1003344:
+            from module.user_message import UserMessage
+            from tests.test_topics import forum_row
+
+            for mid, tid, name in [(301, 42, "山谷晨雾.mp4"), (302, 18, "日落延时.mp4")]:
+                dto = forum_row(mid, tid, chat=chat)
+                dto["chat"]["title"] = "自然影像馆"
+                dto["media"]["name"] = name
+                yield UserMessage(dto)
+            return
         if kwargs.get("limit") == 1:
             yield NS(id=123)
 
@@ -153,7 +177,28 @@ async def run(root):
         await controller.connect(client)
         if controller.stopping:
             return
-        registry = TaskRegistry(app, client, enqueue, None)
+        async def scan(client, rule, node, *, source):
+            # Use the real producer, naming logic and result ledger, with an
+            # isolated fake transfer receipt in place of Telegram and the disk.
+            import media_downloader as md
+            from module.app import DownloadStatus
+            from module.download_results import receipt
+
+            md.app = app
+            await md.download_chat_task(client, rule, node, source=source)
+            while not md.queue.empty():
+                msg, task_node = md.queue.get_nowait()
+                try:
+                    media = msg.media_info
+                    msg.download_target, _, _ = await md._get_media_meta(
+                        task_node.chat_id, msg, media, media.kind)
+                    task_node.stat(DownloadStatus.SuccessDownload)
+                    task_node.record_download(msg.id, DownloadStatus.SuccessDownload)
+                    receipt(app, task_node, msg, DownloadStatus.SuccessDownload)
+                finally:
+                    md.queue.task_done()
+
+        registry = TaskRegistry(app, client, enqueue, scan)
         await registry.start()
         registry.attach(
             TaskNode(

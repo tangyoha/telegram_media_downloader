@@ -15,6 +15,7 @@
 !module/cloud_drive.py
 !module/config_yaml.py
 !module/download_results.py
+!module/download_paths.py
 !module/download_stat.py
 !module/engine_contract.py
 !module/filter.py
@@ -26,6 +27,7 @@
 !module/runtime_check.py
 !module/state_files.py
 !module/task_history.py
+!module/forum_topics.py
 !module/topic_scope.py
 !module/user_client.py
 !module/user_delivery.py

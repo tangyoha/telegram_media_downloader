@@ -28,7 +28,17 @@ import {
 } from 'lucide-react';
 import { IconButton, Combo, Modal, Tick, ErrorLine } from './Controls';
 import { useI18n } from './I18n';
-import { serialize, parse, test, error, operators } from './filterRules';
+import {
+  serialize,
+  parse,
+  test,
+  error,
+  operators,
+  presetWithTopics,
+  topicIds,
+  isTopicId,
+} from './filterRules';
+import { TopicField, TopicPicker, topicSummary, useTopics } from './TopicPicker';
 import './filter.css';
 
 const fields = {
@@ -78,7 +88,14 @@ function row(field, value, op) {
     unit: field === 'file_size' ? 'MB' : '',
   };
 }
-function describe(r, t) {
+function describe(r, t, topics) {
+  if (topics?.forum && r.field === 'topic_id' && ['==', '!='].includes(r.op)) {
+    return [
+      t('picker.topic'),
+      t(r.op === '==' ? 'filter.in' : 'filter.notin'),
+      topicSummary(topicIds(r.value), topics),
+    ].join(' ');
+  }
   const value = Array.isArray(r.value)
     ? r.value.map((v) => (r.field === 'media_type' ? mediaLabel(v, t) : v)).join(', ')
     : r.value;
@@ -87,12 +104,12 @@ function describe(r, t) {
     listField(r.field) && r.op === '==' ? '' : [t('filter.' + r.field), opLabel(r.field, r.op, t)].join(' ');
   return [label, value, unit].filter(Boolean).join(' ');
 }
-export function summary(expr, t) {
+export function summary(expr, t, topics) {
   if (!expr) return t('filter.noRule');
   const model = parse(expr);
   return model
     ? model.rows
-        .map((r) => describe(r, t))
+        .map((r) => describe(r, t, topics))
         .join(model.join === 'and' ? ' · ' : ' ' + t('filter.orWord') + ' ')
     : expr;
 }
@@ -126,77 +143,100 @@ function Templates({ pick }) {
   );
 }
 
-export function FilterField({ value = '', onChange, scope = 'once', channelRule = '' }) {
+export function FilterField({
+  value = '',
+  onChange,
+  scope = 'once',
+  channelRule = '',
+  peer,
+  topics,
+  children,
+}) {
   const { t } = useI18n();
   const [dialog, show] = useState(''),
     [previous, remember] = useState(null);
   function replace(next) {
-    if (next !== value) {
-      remember(value);
-      onChange(next);
-    }
+    if (next !== value) remember(value);
+    onChange(next);
     show('');
   }
   const edit = () => show('editor');
   return (
-    <section className="df-field" aria-label={t('filter.title')}>
-      <div className="df-title">
-        <button type="button" aria-haspopup="dialog" aria-label={t('filter.title')} onClick={edit}>
-          <Filter size={16} />
-          {t('filter.title')}
-          <small>{t('filter.optional')}</small>
-        </button>
-        {previous !== null ? (
-          <button
-            type="button"
-            onClick={() => {
-              onChange(previous);
-              remember(null);
-            }}
-          >
-            <Undo2 size={14} />
-            {t('filter.undo')}
+    <>
+      {children?.(edit, replace)}
+      <section className="df-field" aria-label={t('filter.title')}>
+        <div className="df-title">
+          <button type="button" aria-haspopup="dialog" aria-label={t('filter.title')} onClick={edit}>
+            <Filter size={16} />
+            {t('filter.title')}
+            <small>{t('filter.optional')}</small>
           </button>
-        ) : (
-          !value &&
-          channelRule && (
-            <button type="button" onClick={() => replace(channelRule)}>
-              {t('filter.reuse')}
+          {previous !== null ? (
+            <button
+              type="button"
+              onClick={() => {
+                onChange(previous);
+                remember(null);
+              }}
+            >
+              <Undo2 size={14} />
+              {t('filter.undo')}
             </button>
-          )
-        )}
-      </div>
-      <div className="df-panel">
-        {value && (
-          <div className="df-picked">
-            <CheckCircle2 size={16} />
-            <span role="status">{summary(value, t)}</span>
-            <IconButton icon={X} label={t('filter.remove')} size={16} onClick={() => replace('')} />
-          </div>
-        )}
-        <div className="df-buttons">
-          <button type="button" aria-haspopup="dialog" onClick={edit}>
-            <SlidersHorizontal size={16} />
-            {value ? t('filter.edit') : t('filter.add')}
-          </button>
-          <button type="button" aria-haspopup="dialog" onClick={() => show('templates')}>
-            <Layers size={16} />
-            {t('filter.templates')}
-            <ChevronDown size={14} />
-          </button>
+          ) : (
+            !value &&
+            channelRule && (
+              <button type="button" onClick={() => replace(channelRule)}>
+                {t('filter.reuse')}
+              </button>
+            )
+          )}
         </div>
-        {scope === 'once' && <p className="note">{t('filter.taskHint')}</p>}
-        {scope === 'bot' && <p className="note">{t('filter.botHint')}</p>}
-      </div>
-      {dialog === 'templates' && (
-        <Modal title={t('filter.templates')} kind="df-selector" onClose={() => show('')}>
-          <Templates pick={(rows) => replace(serialize(rows))} />
-        </Modal>
-      )}
-      {dialog === 'editor' && (
-        <FilterDialog value={value} apply={replace} close={() => show('')} scope={scope} />
-      )}
-    </section>
+        <div className="df-panel">
+          {value && (
+            <div className="df-picked">
+              <CheckCircle2 size={16} />
+              <span role="status">{summary(value, t, topics)}</span>
+              <IconButton icon={X} label={t('filter.remove')} size={16} onClick={() => replace('')} />
+            </div>
+          )}
+          <div className="df-buttons">
+            <button type="button" aria-haspopup="dialog" onClick={edit}>
+              <SlidersHorizontal size={16} />
+              {value ? t('filter.edit') : t('filter.add')}
+            </button>
+            <button type="button" aria-haspopup="dialog" onClick={() => show('templates')}>
+              <Layers size={16} />
+              {t('filter.templates')}
+              <ChevronDown size={14} />
+            </button>
+          </div>
+          {scope === 'once' && <p className="note">{t('filter.taskHint')}</p>}
+          {scope === 'bot' && <p className="note">{t('filter.botHint')}</p>}
+        </div>
+        {dialog === 'templates' && (
+          <Modal title={t('filter.templates')} kind="df-selector" onClose={() => show('')}>
+            <Templates
+              pick={(rows) => {
+                const next = serialize(presetWithTopics(parse(value), rows));
+                if (!next || [...next].length > 2048) show('long');
+                else replace(next);
+              }}
+            />
+          </Modal>
+        )}
+        {dialog === 'long' && <ErrorLine>{t('filter.length')}</ErrorLine>}
+        {dialog === 'editor' && (
+          <FilterDialog
+            value={value}
+            apply={replace}
+            close={() => show('')}
+            scope={scope}
+            peer={peer}
+            topics={topics}
+          />
+        )}
+      </section>
+    </>
   );
 }
 
@@ -310,9 +350,13 @@ function Value({ r, patch, n }) {
   );
 }
 
-function Condition({ n, r, join, patch, remove }) {
+function Condition({ n, r, join, patch, remove, topics, choices }) {
   const { t } = useI18n();
   const failure = error(r);
+  const multi =
+    r.field === 'topic_id' &&
+    ['==', '!='].includes(r.op) &&
+    (Array.isArray(r.value) || (topics.forum && isTopicId(r.value)));
   return (
     <div className="df-condition">
       {n > 1 && <div className="df-join">{t(join === 'and' ? 'filter.andWord' : 'filter.orWord')}</div>}
@@ -321,22 +365,35 @@ function Condition({ n, r, join, patch, remove }) {
           compact
           label={t('filter.field', { n })}
           value={r.field}
-          options={Object.entries(fields).map(([value, icon]) => ({
+          options={(r.field === 'topic_id' ? Object.entries(fields) : choices).map(([value, icon]) => ({
             value,
             icon,
-            label: t('filter.' + value),
+            label: t(value === 'topic_id' && topics.forum ? 'picker.topic' : 'filter.' + value),
           }))}
-          onChange={(field) => field !== r.field && patch({ ...row(field), raw: undefined })}
+          onChange={(field) =>
+            field !== r.field &&
+            patch({
+              ...(field === 'topic_id' && topics.forum ? row(field, [], '==') : row(field)),
+              raw: undefined,
+            })
+          }
         />
         <Combo
           compact
           label={t('filter.operator', { n })}
           value={r.op}
-          options={operators.get(r.field).map((value) => ({ value, label: opLabel(r.field, value, t) }))}
+          options={(multi ? ['==', '!='] : operators.get(r.field)).map((value) => ({
+            value,
+            label: multi ? t(value === '==' ? 'filter.in' : 'filter.notin') : opLabel(r.field, value, t),
+          }))}
           onChange={(op) => patch({ op })}
         />
         <div className={'df-value' + (failure ? ' bad' : '')}>
-          <Value {...{ r, n, patch }} />
+          {multi ? (
+            <TopicField value={r.value} topics={topics} change={(value) => patch({ value })} />
+          ) : (
+            <Value {...{ r, n, patch }} />
+          )}
         </div>
         <IconButton label={t('filter.removeRow', { n })} icon={Trash2} size={17} onClick={remove} />
       </div>
@@ -443,8 +500,20 @@ function Samples({ model }) {
 }
 
 const empty = { rows: [], join: 'and' };
-export function FilterDialog({ value = '', apply, close, applyLabel, scope = 'once' }) {
+export function FilterDialog({
+  value = '',
+  apply,
+  close,
+  applyLabel,
+  scope = 'once',
+  peer,
+  forum,
+  topics: shared,
+}) {
   const { t } = useI18n();
+  const discovered = useTopics(shared ? '' : peer, forum);
+  const topics = shared || discovered;
+  const choices = Object.entries(fields).filter(([field]) => field !== 'topic_id' || topics.forum !== false);
   const builder = useRef(null);
   const templateButton = useRef(null);
   const [draft, change] = useState(value);
@@ -472,6 +541,10 @@ export function FilterDialog({ value = '', apply, close, applyLabel, scope = 'on
     setVisual(next);
   }
   function add(field) {
+    if (field === 'topic_id' && topics.forum) {
+      show('pick');
+      return;
+    }
     update([...model.rows, row(field, field === 'media_type' ? ['video'] : undefined)], model.join, true);
     requestAnimationFrame(() => {
       const el = builder.current?.querySelector('.df-condition:last-child .df-value :is(input,button)');
@@ -543,10 +616,17 @@ export function FilterDialog({ value = '', apply, close, applyLabel, scope = 'on
           </button>
         )}
       </div>
+      {menu === 'pick' && (
+        <TopicPicker
+          topics={topics}
+          close={() => show('')}
+          apply={(ids) => update([...model.rows, row('topic_id', ids, '==')], model.join, true)}
+        />
+      )}
       {templates ? (
         <Templates
           pick={(rows) => {
-            update(rows, 'and', true);
+            update(presetWithTopics(model, rows), 'and', true);
             templateButton.current?.focus();
           }}
         />
@@ -577,6 +657,8 @@ export function FilterDialog({ value = '', apply, close, applyLabel, scope = 'on
                 key={i}
                 n={i + 1}
                 r={r}
+                topics={topics}
+                choices={choices}
                 join={model.join}
                 patch={(part) => update(model.rows.map((x, j) => (j === i ? { ...x, ...part } : x)))}
                 remove={() =>
@@ -600,12 +682,12 @@ export function FilterDialog({ value = '', apply, close, applyLabel, scope = 'on
           ) : (
             <p className="note">{t('filter.choose')}</p>
           )}
-          {(menu === 'add' || !model.rows.length) && (
+          {(menu === 'add' || menu === 'pick' || !model.rows.length) && (
             <div className="df-fields">
-              {Object.entries(fields).map(([field, Icon]) => (
+              {choices.map(([field, Icon]) => (
                 <button key={field} onClick={() => add(field)}>
                   <Icon size={17} />
-                  {t('filter.' + field)}
+                  {t(field === 'topic_id' && topics.forum ? 'picker.topic' : 'filter.' + field)}
                   <Plus size={15} />
                 </button>
               ))}

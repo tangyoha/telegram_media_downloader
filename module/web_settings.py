@@ -8,6 +8,7 @@ from pathlib import PurePosixPath, PureWindowsPath
 from ruamel.yaml.comments import CommentedSeq
 
 from module.app import Application
+from module.forum_topics import FORMATS, PARTS, archive_spec
 from module.cloud_drive import aligo_available
 from module.config_yaml import (
     FILE_TYPES,
@@ -62,6 +63,7 @@ WRITABLE = (
         "types",
         "formats",
         "dir",
+        "topicMode",
         "name",
         "proxy",
         "allow",
@@ -161,6 +163,7 @@ def _view(doc):
         keep=not app.after_upload_telegram_delete,
         txt=app.enable_download_txt,
         dir=list(app.file_path_prefix),
+        topicMode=archive_spec(app)["mode"],
         name=list(app.file_name_prefix),
         sep=app.file_name_prefix_split,
         date=app.date_format,
@@ -193,6 +196,7 @@ def preview(doc):
             "web_port",
             "media_types",
             "file_path_prefix",
+            "topic_folder_format",
             "file_name_prefix",
             "allowed_user_ids",
             "bot_download_filter",
@@ -485,10 +489,13 @@ def apply_patch(doc, changes, *, effective=None):
     if "keep" in patch:
         require(type(patch["keep"]) is bool)
         doc["after_upload_telegram_delete"] = not patch["keep"]
+    if "topicMode" in patch:
+        require(patch["topicMode"] in tuple(FORMATS))
+        doc["topic_folder_format"] = FORMATS[patch["topicMode"]]
     if "dir" in patch:
         doc["file_path_prefix"] = unique_strings(
             patch["dir"],
-            ("chat_title", "media_datetime", "media_type"),
+            PARTS,
             allow_empty=True,
         )
     if "name" in patch:

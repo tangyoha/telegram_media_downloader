@@ -17,6 +17,7 @@ from ruamel import yaml
 
 from module.cloud_drive import CloudDrive, CloudDriveConfig
 from module.filter import Filter
+from module.forum_topics import FORMATS
 from module.language import Language, set_language
 from module.mounted_yaml import read_yaml_bytes
 from module.state_files import atomic_yaml
@@ -202,6 +203,7 @@ class TaskNode:
         self.topic_id = topic_id
         # The destination topic (above) is independent of the read scope.
         self.source_topic_id = None
+        self.archive = None
         self.reply_to_message = None
         self.source_id = None
         self.listener_cursor = None
@@ -475,6 +477,7 @@ class Application:
         self.restart_program = False
         self.config: dict = {}
         self.app_data: dict = {}
+        self.topic_folder_format = "title_id"
         self.file_path_prefix: List[str] = ["chat_title", "media_datetime"]
         self.file_name_prefix: List[str] = ["message_id", "file_name"]
         self.file_name_prefix_split: str = " - "
@@ -623,6 +626,9 @@ class Application:
         self.proxy = configured_proxy(_config)
         if _config.get("restart_program"):
             self.restart_program = _config["restart_program"]
+        self.topic_folder_format = _config.get("topic_folder_format", "title_id")
+        if self.topic_folder_format not in FORMATS.values():
+            raise ConfigError("topic_folder_format must be title_id, title or id")
         folders = _config.get("file_path_prefix")
         self.file_path_prefix = (
             ["chat_title", "media_datetime"] if folders is None else folders
@@ -822,7 +828,7 @@ class Application:
         )
 
     def get_file_save_path(
-        self, media_type: str, chat_title: str, media_datetime: str
+        self, media_type: str, chat_title: str, media_datetime: str, *, message=None
     ) -> str:
         """Get file save path prefix.
 
@@ -844,8 +850,12 @@ class Application:
         """
 
         res: str = self.save_path
-        for prefix in self.file_path_prefix:
-            if prefix == "chat_title":
+        archive = getattr(message, "archive", None)
+        order = archive["order"] if archive else self.file_path_prefix
+        for prefix in order:
+            if prefix == "topic" and (folder := getattr(message, "topic_folder", None)):
+                res = os.path.join(res, folder)
+            elif prefix == "chat_title":
                 res = os.path.join(res, chat_title)
             elif prefix == "media_datetime":
                 res = os.path.join(res, media_datetime)
