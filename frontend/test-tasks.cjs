@@ -5,34 +5,7 @@ const assert = require('node:assert/strict');
 module.exports = async function taskEdges({ page, visible, snap, languages }) {
   const btn = (name) => page.getByRole('button', { name, exact: typeof name === 'string' });
   const ui = (selector) => page.locator(selector);
-  const active = {
-    id: 'file',
-    kind: 'download',
-    name: 'image.iso',
-    channel: 'MiniOS',
-    from: 'web',
-    peer: 'minios_news',
-    msg: 354,
-    end: 354,
-    version: 10,
-    state: 'active',
-    done: 2,
-    total: 50,
-    rate: 4.8,
-    verified: 1,
-    files: 1,
-    completed: 0,
-    tries: 0,
-    skipped: 0,
-    failed: 0,
-    age: 1,
-    cursor: null,
-    last: null,
-    dest: '',
-    mode: null,
-    error: null,
-    actions: ['pause', 'stop'],
-  };
+  const { active } = require('./visual/queue.cjs');
   const listener = {
     ...active,
     id: 'live',
@@ -114,7 +87,7 @@ module.exports = async function taskEdges({ page, visible, snap, languages }) {
   await ui('.empty-chart').waitFor();
   const original = tasks;
   await require('./test-layout.cjs')({
-    page, active, languages, snap,
+    page, languages, snap,
     render: async (snapshot) => {
       tasks = snapshot;
       await sync();

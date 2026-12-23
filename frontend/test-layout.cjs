@@ -1,7 +1,7 @@
 // Use the same queue snapshot API as the race tests. No account or live media is needed.
 const assert = require('node:assert/strict');
 
-module.exports = async function layout({ page, active, render, languages, snap }) {
+module.exports = async function layout({ page, render, languages, snap }) {
   const ui = (s) => page.locator(s);
   const row = (id) => ui('[data-row-id="' + id + '"] .transfer-body');
   const list = ui('.all-batches');
@@ -38,72 +38,8 @@ module.exports = async function layout({ page, active, render, languages, snap }
     assert.deepEqual(errors, [], JSON.stringify([page.viewportSize(), errors]));
   }
 
-  const file = {
-    ...active,
-    id: 'iso',
-    name: 'minios-noble-xfce-amd64.iso',
-    channel: 'MiniOS News',
-    total: 1130.8,
-    done: 428,
-    verified: 416,
-    rate: 12.8,
-  };
-  const waiting = (id, name, channel, msg, total) => ({
-    ...active,
-    id,
-    name,
-    channel,
-    msg,
-    end: msg,
-    total,
-    state: 'waiting',
-    done: 0,
-    verified: 0,
-    rate: 0,
-    actions: ['pause', 'stop'],
-  });
-  const sample = [
-    file,
-    {
-      ...active,
-      id: 'watch',
-      name: '',
-      kind: 'listen',
-      channel: 'Release Notes',
-      dest: 'Archive',
-      from: 'bot',
-      mode: 'copy',
-      cursor: 206,
-      last: 60,
-      msg: 0,
-      total: 0,
-      done: 12,
-      rate: 0,
-    },
-    { ...waiting('film', 'studio-tour.mp4', 'Field Notes', 81, 362.4), from: 'bot' },
-    { ...waiting('audio', 'evening-session.flac', 'Live Sessions', 24, 58.3), from: 'config' },
-    {
-      ...waiting('archive', 'sample-images.zip', 'Photo Library', 63, 720),
-      state: 'paused',
-      done: 156,
-      verified: 156,
-      actions: ['resume', 'stop'],
-    },
-    {
-      ...waiting('guide', 'quick-start.pdf', 'MiniOS News', 353, 8.5),
-      state: 'done',
-      completed: 1,
-      done: 8.5,
-      verified: 8.5,
-      actions: ['remove'],
-    },
-  ];
-  const show = (jobs, paused = false) =>
-    render({
-      jobs,
-      paused,
-      samples: [7.8, 9.9, 11, 10.2, 11.9, 13.4, 12.8].map((v, i) => [100 + i, v]),
-    });
+  const { file, waiting, sample, samples } = require('./visual/queue.cjs');
+  const show = (jobs, paused = false) => render({ jobs, paused, samples });
   await size(1440, 900);
   await show(sample);
   await row('iso').click();

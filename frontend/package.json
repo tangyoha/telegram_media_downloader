@@ -9,6 +9,7 @@
   },
   "devDependencies": {
     "@axe-core/playwright": "4.11.0",
+    "@playwright/test": "1.56.1",
     "esbuild": "0.25.12",
     "playwright-core": "1.56.1"
   },
@@ -16,6 +17,8 @@
   "private": true,
   "scripts": {
     "build": "node build.cjs",
-    "test": "node test.cjs"
+    "test": "node test.cjs",
+    "test:visual": "node visual/run.cjs",
+    "test:visual:update": "node visual/run.cjs --update"
   }
 }
