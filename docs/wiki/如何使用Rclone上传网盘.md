@@ -1,10 +1,10 @@
-# 用 rclone 上传网盘 · 3.0.0
+# 用 rclone 上传网盘 · 3.0.1
 
 [English](https://github.com/tangyoha/telegram_media_downloader/wiki/Rclone) · [Docker 安装](https://github.com/tangyoha/telegram_media_downloader/wiki/Docker) · [旧版教程](https://github.com/tangyoha/telegram_media_downloader/wiki/如何使用Rclone上传网盘/_history)
 
 ## Docker
 
-3.0.0 镜像已内置 rclone。先按 Docker 教程准备好 Compose 文件、`config.yaml` 和 `data.yaml`，拉取发布版镜像。**先持久化 rclone 配置，再授权网盘**，否则退出一次性容器后可能丢失授权。
+3.0.1 镜像已内置 rclone。请先按 Docker 教程启动一次。快速安装使用自动生成的 `./settings/config.yaml`，单文件挂载的用户沿用宿主机原来的 `config.yaml`。**先持久化 rclone 配置，再授权网盘**，否则退出一次性容器后可能丢失授权。
 
 1. 在项目目录中执行 `docker compose stop` 停止现有服务。若没有现成的 rclone 配置，运行 `mkdir -m 700 rclone-config` 创建私有目录。在 `docker-compose.yaml` 中找到服务的现有 `volumes:` 列表，追加这一行，保留其他挂载。
 
@@ -55,4 +55,4 @@
 
 ## 在宿主机直接运行
 
-Windows 和源码安装请先[安装 rclone](https://rclone.org/downloads/)，使用**运行下载器的同一系统账户**执行 `rclone config`、`rclone listremotes`，按需把 `rclone_path` 改为实际可执行文件路径，例如 `'D:\rclone\rclone.exe'`。宿主机不需要容器挂载。
+Windows、Linux、macOS 原生包和源码安装请先[安装 rclone](https://rclone.org/downloads/)，使用**运行下载器的同一系统账户**执行 `rclone config`、`rclone listremotes`，按需把 `rclone_path` 改为实际可执行文件路径，例如 `'D:\rclone\rclone.exe'`。宿主机不需要容器挂载。
