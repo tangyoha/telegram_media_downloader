@@ -1,13 +1,8 @@
 /* The desktop column never covers or disables list actions. */
 .inspector {
-  position: sticky;
-  top: 0;
-  align-self: start;
-  height: 100vh;
-  height: 100dvh;
-  border-left: 1px solid var(--line);
-  background: var(--paper);
   min-width: 0;
+  height: 100%;
+  background: var(--paper);
   overflow: hidden;
 }
 .details {

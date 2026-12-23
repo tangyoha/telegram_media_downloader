@@ -16,8 +16,8 @@ import {
   Settings,
 } from 'lucide-react';
 import { Brand, IconButton } from './Controls';
-import { kindLabels } from './jobs';
-import { labelProxy } from './settingsModel';
+import { LanguageMenu } from './LanguageMenu';
+import { useI18n } from './I18n';
 import { pages } from './Settings';
 
 export function useInputMode() {
@@ -54,6 +54,11 @@ export function Tip({ label, children }) {
 }
 const icons = { all: Layers3, download: ArrowDownToLine, forward: Forward, listen: Radio };
 function TaskTabs({ route, go }) {
+  const {
+    t,
+    jobs: { kindLabels },
+  } = useI18n();
+
   const rail = useRef();
   useLayoutEffect(() => {
     const mark = () => {
@@ -69,9 +74,9 @@ function TaskTabs({ route, go }) {
     const ro = new ResizeObserver(mark);
     ro.observe(rail.current);
     return () => ro.disconnect();
-  }, [route]);
+  }, [route, kindLabels]);
   return (
-    <nav ref={rail} aria-label="任务类型" className="task-tabs">
+    <nav ref={rail} aria-label={t('nav.tasks')} className="task-tabs">
       <i className="sliding-ink" aria-hidden="true" />
       {Object.entries(icons).map(([id, Icon]) => (
         <button
@@ -81,16 +86,19 @@ function TaskTabs({ route, go }) {
           onClick={() => go(id)}
         >
           <Icon size={16} strokeWidth={1.85} />
-          <span>{kindLabels[id]}</span>
+          <span className="tab-name">{kindLabels[id]}</span>
+          <span className="tab-short">{t('tab.' + id)}</span>
         </button>
       ))}
     </nav>
   );
 }
 function Account({ go, fromLogin, identity, logout }) {
+  const { t } = useI18n();
+
   return (
     <Menu.Root modal={false}>
-      <Menu.Trigger aria-label="账号菜单" className="profile-open">
+      <Menu.Trigger aria-label={t('nav.account')} className="profile-open">
         <span className="user-picture">
           {fromLogin ? (
             <UserRound size={16} />
@@ -104,21 +112,21 @@ function Account({ go, fromLogin, identity, logout }) {
         <Menu.Positioner className="account-float" sideOffset={8} align="end" collisionPadding={12}>
           <Menu.Popup className="account-menu">
             <div className="menu-name">
-              <b>{fromLogin ? '尚未登录' : identity?.name || 'Telegram'}</b>
-              <span>{fromLogin ? '等待连接 Telegram' : '已连接'}</span>
+              <b>{fromLogin ? t('nav.offline') : identity?.name || 'Telegram'}</b>
+              <span>{fromLogin ? t('nav.waiting') : t('nav.connected')}</span>
             </div>
             <Menu.Item onClick={() => go('settings/account')}>
               <UserRound size={16} />
-              账号与通用
+              {t('page.account')}
             </Menu.Item>
             <Menu.Item onClick={() => go('settings/proxy')}>
               <Cable size={16} />
-              网络代理
+              {t('page.proxy')}
             </Menu.Item>
             <Menu.Separator className="menu-rule" />
             <Menu.Item onClick={logout}>
               <LockKeyhole size={16} />
-              锁定管理页
+              {t('nav.lock')}
             </Menu.Item>
           </Menu.Popup>
         </Menu.Positioner>
@@ -127,13 +135,18 @@ function Account({ go, fromLogin, identity, logout }) {
   );
 }
 export function Mast({ go, route, settings, fromLogin, back, identity, logout }) {
+  const {
+    t,
+    settingsText: { labelProxy },
+  } = useI18n();
+
   const prefs = route.startsWith('settings/');
   return (
     <header className={'masthead' + (prefs ? ' is-prefs' : '')}>
       <div className="mast-inner">
         <button
           className="brand-home"
-          aria-label={prefs ? 'Telegram 下载器主页' : '回到全部任务'}
+          aria-label={prefs ? t('nav.home') : t('nav.all')}
           onClick={prefs ? back : () => go('all')}
         >
           <Brand />
@@ -141,15 +154,20 @@ export function Mast({ go, route, settings, fromLogin, back, identity, logout })
         {prefs ? (
           <button className="back-link" onClick={back}>
             <ArrowLeft size={16} />
-            {fromLogin ? '返回登录' : '返回任务'}
+            {fromLogin ? t('nav.toLogin') : t('nav.toTasks')}
           </button>
         ) : (
           <TaskTabs {...{ route, go }} />
         )}
         <div className="mast-actions">
+          <LanguageMenu />
           {!prefs && (
             <>
-              <button className="net-link" aria-label="网络代理" onClick={() => go('settings/proxy')}>
+              <button
+                className="net-link"
+                aria-label={t('page.proxy')}
+                onClick={() => go('settings/proxy')}
+              >
                 <Cable size={14} aria-hidden="true" />
                 {labelProxy(settings.proxy)}
                 <span className="port">
@@ -157,10 +175,10 @@ export function Mast({ go, route, settings, fromLogin, back, identity, logout })
                 </span>
               </button>
               <span className="mast-divider" />
-              <Tip label="设置">
+              <Tip label={t('nav.settings')}>
                 <button
                   className="mast-settings"
-                  aria-label="设置"
+                  aria-label={t('nav.settings')}
                   onClick={() => go('settings/account')}
                 >
                   <Settings size={19} />
@@ -175,10 +193,12 @@ export function Mast({ go, route, settings, fromLogin, back, identity, logout })
   );
 }
 export function PreferencesNav({ route, go }) {
+  const { t } = useI18n();
+
   return (
     <aside className="pref-rail">
-      <h2>设置</h2>
-      <nav aria-label="设置菜单">
+      <h2>{t('nav.settings')}</h2>
+      <nav aria-label={t('nav.menu')}>
         {pages.map(([key, label, Icon]) => (
           <button
             key={key}
@@ -186,16 +206,17 @@ export function PreferencesNav({ route, go }) {
             aria-current={route === 'settings/' + key ? 'page' : undefined}
           >
             <Icon size={17} />
-            {label}
+            {t(label)}
           </button>
         ))}
       </nav>
     </aside>
   );
 }
-export function Feedback({ notice, notify, resume }) {
+export function Feedback({ notice, text, notify, resume }) {
+  const { t } = useI18n();
+
   const [hover, set] = useState(false);
-  const text = notice?.text || notice;
   useEffect(() => {
     if (!notice) set(false);
   }, [notice]);
@@ -240,17 +261,17 @@ export function Feedback({ notice, notify, resume }) {
         {resume && (
           <button
             className="recover"
-            aria-label="继续刚才暂停的任务"
+            aria-label={t('nav.resume')}
             onClick={() => {
               set(false);
               resume();
             }}
           >
-            继续
+            {t('common.resume')}
           </button>
         )}
         <IconButton
-          label="收起提示"
+          label={t('nav.hide')}
           icon={X}
           size={15}
           onClick={() => {

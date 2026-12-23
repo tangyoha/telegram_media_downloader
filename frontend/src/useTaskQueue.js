@@ -1,16 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
 import { api } from './api';
-import { kindName } from './jobs';
 
 const blank = { jobs: [], samples: [], paused: false };
 const results = {
-  pause: '已暂停',
-  resume: '已继续',
-  retry: '已安排重试',
-  stop: '停止请求已提交',
-  remove: '记录已移除',
-  pause_downloads: '已暂停下载队列',
-  resume_downloads: '已恢复下载队列',
+  pause: 'state.paused',
+  resume: 'notice.resumed',
+  retry: 'notice.retry',
+  stop: 'notice.stop',
+  remove: 'notice.removed',
+  pause_downloads: 'notice.pausedAll',
+  resume_downloads: 'notice.resumedAll',
 };
 
 // Every write invalidates the controls until the next authoritative snapshot.
@@ -55,7 +54,7 @@ export function useTaskQueue({ enabled, perform, notify, offline, toast, route, 
     if (action === 'create' || action === 'retry') {
       if (!job) {
         select({ id: null });
-        notify('操作已确认，但此任务已不在队列中');
+        notify({ key: 'notice.gone' });
         return;
       }
       if (route.child !== 'all' && route.child !== job.kind) navigate({ page: 'tasks', child: job.kind });
@@ -71,13 +70,15 @@ export function useTaskQueue({ enabled, perform, notify, offline, toast, route, 
       notify({
         jobId: id,
         version: job.version,
-        text: '已暂停' + kindName[job.kind] + ' · ' + job.channel,
+        key: 'notice.paused',
+        kind: job.kind,
+        channel: job.channel,
       });
-    } else if (duplicate) notify('这条任务已在队列中');
-    else if (action === 'create') notify(kindName[job.kind] + '任务已加入队列');
+    } else if (duplicate) notify({ key: 'notice.duplicate' });
+    else if (action === 'create') notify({ key: 'notice.created', kind: job.kind });
     else if (action === 'resume' && job?.kind === 'download' && snapshot.paused)
-      notify('任务已恢复，下载队列仍暂停');
-    else notify(results[action]);
+      notify({ key: 'notice.held' });
+    else notify({ key: results[action] });
   }
   function dispatch(data, { create = false, quick = false } = {}) {
     if (!ready || document.hidden || synced.current !== engine) return false;

@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
 import { ChevronRight, Settings, ShieldCheck, Globe2 } from 'lucide-react';
 import { Combo, Modal, Toggle, TextField, Secret, ErrorLine, NetworkIcon } from './Controls';
-import { addressSchemes, proxyIssue, labelProxy, isPort, goodHost } from './settingsModel';
+import { isPort, goodHost } from './settingsModel';
+import { useI18n } from './I18n';
 
 export function cleanProxy(value) {
   const { scheme, hostname, port, auth } = value;
@@ -12,12 +13,17 @@ export function cleanProxy(value) {
   return out;
 }
 export function ProxyForm({ value: p, change, attempted = false }) {
+  const {
+    t,
+    settingsText: { addressSchemes },
+  } = useI18n();
+
   const set = (k, v) => change({ ...p, [k]: v });
   const direct = p.scheme === 'direct';
   return (
     <div className="proxy-form">
       <Combo
-        label="代理类型"
+        label={t('proxy.type')}
         value={p.scheme}
         onChange={(scheme) =>
           change({ ...p, scheme, password: '', username: '', auth: scheme === 'direct' ? false : p.auth })
@@ -25,49 +31,49 @@ export function ProxyForm({ value: p, change, attempted = false }) {
         options={addressSchemes.map((o) => ({ ...o, icon: o.value === 'direct' ? Globe2 : ShieldCheck }))}
       />
       {direct ? (
-        <p className="muted-note">下载器将直接连接 Telegram。保存后将移除代理配置。</p>
+        <p className="muted-note">{t('proxy.remove')}</p>
       ) : (
         <>
           <div className="host-port">
             <TextField
-              label="服务器地址"
-              placeholder="IP 或主机名"
+              label={t('proxy.server')}
+              placeholder={t('proxy.host')}
               value={p.hostname}
               onChange={(e) => set('hostname', e.target.value)}
               maxLength={254}
-              error={attempted && !goodHost(p.hostname) ? '地址格式有误' : ''}
+              error={attempted && !goodHost(p.hostname) ? t('proxy.badHost') : ''}
             />
             <TextField
-              label="端口"
+              label={t('proxy.port')}
               placeholder="7897"
               inputMode="numeric"
               value={p.port}
               onChange={(e) => set('port', e.target.value)}
               maxLength={6}
-              error={attempted && !isPort(p.port) ? '1 至 65535' : ''}
+              error={attempted && !isPort(p.port) ? t('proxy.validPort') : ''}
             />
           </div>
-          <small className="note">地址以下载器所在设备为准。容器内的 127.0.0.1 指向容器自身。</small>
+          <small className="note">{t('proxy.hostNote')}</small>
           <Toggle
-            label="使用身份验证"
-            description="按代理要求填写凭证"
+            label={t('proxy.auth')}
+            description={t('proxy.authHint')}
             value={p.auth}
             onChange={(v) => change(v ? { ...p, auth: true } : cleanProxy({ ...p, auth: false }))}
           />
           {p.auth && (
             <div className="pair">
               <TextField
-                label="代理用户名"
+                label={t('proxy.user')}
                 value={p.username || ''}
                 onChange={(e) => set('username', e.target.value)}
-                placeholder="已保存可留空"
+                placeholder={t('proxy.keep')}
               />
               {p.scheme !== 'socks4' && (
                 <Secret
-                  label="代理密码"
+                  label={t('proxy.password')}
                   value={p.password || ''}
                   onChange={(e) => set('password', e.target.value)}
-                  placeholder="已保存可留空"
+                  placeholder={t('proxy.keep')}
                 />
               )}
             </div>
@@ -78,6 +84,11 @@ export function ProxyForm({ value: p, change, attempted = false }) {
   );
 }
 export function ProxyDialog({ value, save, close, full, busy, error, conflict, clearError, reload }) {
+  const {
+    t,
+    settingsText: { proxyIssue },
+  } = useI18n();
+
   const [p, set] = useState(value),
     [attempted, mark] = useState(false);
   function commit() {
@@ -86,21 +97,21 @@ export function ProxyDialog({ value, save, close, full, busy, error, conflict, c
   }
   return (
     <Modal
-      title="代理设置"
+      title={t('proxy.title')}
       onClose={close}
       kind="quick-proxy"
       actions={
         <>
           <button className="btn link to-full" onClick={() => full(p)}>
             <Settings size={16} />
-            全部设置
+            {t('proxy.all')}
             <ChevronRight size={15} />
           </button>
           <button className="btn plain" onClick={close}>
-            取消
+            {t('common.cancel')}
           </button>
           <button className="btn primary" disabled={busy} onClick={commit}>
-            保存
+            {t('common.save')}
           </button>
         </>
       }
@@ -116,24 +127,29 @@ export function ProxyDialog({ value, save, close, full, busy, error, conflict, c
       <ErrorLine>{error || (attempted && proxyIssue(p))}</ErrorLine>
       {conflict && (
         <button className="btn link small" disabled={busy} onClick={reload}>
-          放弃编辑并重新载入
+          {t('common.reload')}
         </button>
       )}
-      <small className="note subtle">更新代理服务器时请重新填写凭证。SOCKS4 仅支持用户名。</small>
+      <small className="note subtle">{t('proxy.credentials')}</small>
     </Modal>
   );
 }
 export function ProxyLink({ proxy, onClick, disabled }) {
+  const {
+    t,
+    settingsText: { labelProxy },
+  } = useI18n();
+
   return (
     <button
       type="button"
       className="bare proxy-link"
       disabled={disabled}
       onClick={onClick}
-      aria-label={'代理设置，' + labelProxy(proxy)}
+      aria-label={t('proxy.status', { scheme: labelProxy(proxy) })}
     >
       <NetworkIcon proxy={proxy} size={18} />
-      <span>代理设置</span>
+      <span>{t('proxy.title')}</span>
       <span className="proxy-caption">{labelProxy(proxy)}</span>
     </button>
   );

@@ -21,7 +21,6 @@
   --phonePad: 16px;
   --page: min(1232px, 92vw);
   --mast: 70px;
-  --rail: clamp(294px, 24vw, 326px);
   --lift: 0 0 0 1px #16233716, 0 2px 4px #16233705, 0 5px 14px #16233706;
   --lip: 0 0 0 1px #1b29371f, 0 1px 2px #1b29370d;
   --panel: 0 0 0 1px #202d4214, 0 3px 7px #2129360c, 0 12px 36px -6px #21293622;

@@ -1,18 +1,21 @@
+import { useI18n, Message } from './I18n';
 import React, { useState, useRef } from 'react';
 import { Download, Forward, Radio } from 'lucide-react';
 import { Combo, Modal, Confirm, TextField, ErrorLine } from './Controls';
 import { peerOK } from './settingsModel';
 
-export const kinds = [
-  ['download', '下载', Download],
-  ['forward', '转发', Forward],
-  ['listen', '监听转发', Radio],
+const kinds = [
+  ['download', 'kind.newDownload', Download],
+  ['forward', 'kind.newForward', Forward],
+  ['listen', 'kind.newListen', Radio],
 ];
 // LAN HTTP lacks randomUUID(). The server accepts an opaque idempotency key.
 const newId = () =>
   Array.from(crypto.getRandomValues(new Uint8Array(16)), (n) => n.toString(16).padStart(2, '0')).join('');
 const isId = (value) => /^[1-9]\d{0,9}$/.test(value) && Number(value) <= 2147483647;
 export function NewTask({ initial, close, create, settings, busy, feedback, clearError, submitting }) {
+  const { t } = useI18n();
+
   const [kind, pick] = useState(initial === 'all' ? 'download' : initial),
     [link, set] = useState(''),
     [dest, target] = useState(''),
@@ -36,16 +39,16 @@ export function NewTask({ initial, close, create, settings, busy, feedback, clea
   const issue =
     !parsed && !peerOK(value)
       ? d
-        ? '请输入单条消息链接或有效的频道。'
-        : '请输入有效的来源频道。'
+        ? t('create.linkError')
+        : t('create.sourceError')
       : !live && !isId(mid)
-        ? '请填写有效的消息 ID。'
+        ? t('create.messageError')
         : kind === 'forward' && (!isId(high) || +high < +mid)
-          ? '结束消息 ID 应不小于起始 ID。'
+          ? t('create.rangeError')
           : !d && !peerOK(peer)
-            ? '请填写有效的目标频道。'
+            ? t('create.destError')
             : !d && value.toLowerCase() === peer.toLowerCase()
-              ? '来源和目标不能相同。'
+              ? t('create.loop')
               : '';
   const send = () => {
     if (busy || issue) return;
@@ -72,24 +75,24 @@ export function NewTask({ initial, close, create, settings, busy, feedback, clea
   }
   return (
     <Modal
-      title="新建任务"
+      title={t('tasks.new')}
       onClose={close}
       actions={
         <>
           <button className="btn plain" onClick={close} disabled={submitting}>
-            取消
+            {t('common.cancel')}
           </button>
           <button className="btn primary" disabled={busy} onClick={submit}>
-            {d ? '创建任务' : '核对转发'}
+            {d ? t('create.submit') : t('create.review')}
           </button>
         </>
       }
     >
       <div className="form-stack" onChange={clearError}>
         <Combo
-          label="任务类型"
+          label={t('nav.tasks')}
           value={kind}
-          options={kinds.map(([value, label, icon]) => ({ value, label, icon }))}
+          options={kinds.map(([value, label, icon]) => ({ value, label: t(label), icon }))}
           onChange={(v) => {
             pick(v);
             mark(false);
@@ -97,25 +100,25 @@ export function NewTask({ initial, close, create, settings, busy, feedback, clea
           }}
         />
         <TextField
-          label={d ? '消息链接或频道' : live ? '监听频道' : '来源频道'}
-          placeholder={d ? 'https://t.me/channel/123' : '频道用户名或 ID'}
+          label={d ? t('create.link') : live ? t('create.watch') : t('details.source')}
+          placeholder={d ? 'https://t.me/channel/123' : t('create.peer')}
           value={link}
           onChange={(e) => set(e.target.value)}
         />
         {!live && !parsed && (
           <div className={d ? '' : 'pair'}>
             <TextField
-              label={d ? '消息 ID' : '起始消息 ID'}
+              label={d ? t('details.message') : t('create.from')}
               inputMode="numeric"
-              placeholder="正整数"
+              placeholder={t('create.integer')}
               value={fromId}
               onChange={(e) => from(e.target.value)}
             />
             {!d && (
               <TextField
-                label="结束消息 ID"
+                label={t('create.to')}
                 inputMode="numeric"
-                placeholder="默认仅一条"
+                placeholder={t('create.single')}
                 value={toId}
                 onChange={(e) => end(e.target.value)}
               />
@@ -125,16 +128,16 @@ export function NewTask({ initial, close, create, settings, busy, feedback, clea
         {!d && (
           <>
             <TextField
-              label="目标频道"
-              placeholder="频道用户名或 ID"
+              label={t('details.target')}
+              placeholder={t('create.peer')}
               value={dest}
               onChange={(e) => target(e.target.value)}
             />
             <Combo
-              label="转发方式"
+              label={t('create.method')}
               options={[
-                { value: 'copy', label: '复制消息' },
-                { value: 'forward', label: '原样转发' },
+                { value: 'copy', label: t('mode.copy') },
+                { value: 'forward', label: t('mode.forward') },
               ]}
               value={mode}
               onChange={method}
@@ -142,26 +145,43 @@ export function NewTask({ initial, close, create, settings, busy, feedback, clea
           </>
         )}
         <small className="note">
-          {d
-            ? '按当前下载设置保存到下载器所在设备。'
-            : live
-              ? '从此刻起转发新消息，重启后继续监听。'
-              : '按消息 ID 范围转发，包含起始 ID 和结束 ID。'}
+          {d ? t('create.downloadHint') : live ? t('create.listenHint') : t('create.forwardHint')}
         </small>
         <ErrorLine>{feedback || (tried && issue)}</ErrorLine>
       </div>
       {confirm && (
         <Confirm
-          title={live ? '开启监听转发？' : '确认转发？'}
+          title={live ? t('create.askListen') : t('create.askForward')}
           close={() => ask(false)}
-          label={live ? '开启监听' : '确认转发'}
+          label={live ? t('create.listen') : t('create.forward')}
           confirm={send}
           disabled={busy}
         >
-          将从 <b>{value}</b> {mode === 'copy' ? '复制' : '转发'}
-          {live ? '之后发布的新消息' : '消息 #' + mid + (high !== mid ? ' 至 #' + high : '')} 到{' '}
-          <b>{peer}</b>
-          。目标会收到实际消息。
+          <Message
+            id={
+              live
+                ? mode === 'copy'
+                  ? 'create.liveCopy'
+                  : 'create.liveForward'
+                : mode === 'copy'
+                  ? 'create.rangeCopy'
+                  : 'create.rangeForward'
+            }
+            values={{
+              source: (
+                <bdi>
+                  <b>{value}</b>
+                </bdi>
+              ),
+              dest: (
+                <bdi>
+                  <b>{peer}</b>
+                </bdi>
+              ),
+              range: '#' + mid + (high !== mid ? ' – #' + high : ''),
+            }}
+          />{' '}
+          {t('create.real')}
           <ErrorLine>{feedback}</ErrorLine>
         </Confirm>
       )}

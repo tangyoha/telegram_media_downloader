@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import { getCountries, getCountryCallingCode } from 'libphonenumber-js/min';
 import {
@@ -15,36 +15,43 @@ import {
 } from 'lucide-react';
 import { Brand, TextField, Secret, Combo, IconButton, ErrorLine, ConfigLink } from './Controls';
 import { ProxyLink } from './Proxy';
-import { describe } from './api';
+import { LanguageMenu } from './LanguageMenu';
+import { useI18n, Message } from './I18n';
 
-const names = new Intl.DisplayNames(['zh-CN'], { type: 'region' });
-const intl = new Intl.DisplayNames(['en'], { type: 'region' });
-const regions = getCountries()
-  .map((value) => ({
-    value,
-    label: names.of(value),
-    hint: '+' + getCountryCallingCode(value),
-    search: value + ' ' + intl.of(value) + ' +' + getCountryCallingCode(value),
-  }))
-  .sort((a, b) => a.label.localeCompare(b.label, 'zh-CN'));
+function countryOptions(locale) {
+  const names = new Intl.DisplayNames([locale], { type: 'region' });
+  const english = new Intl.DisplayNames(['en'], { type: 'region' });
+  const compare = new Intl.Collator(locale).compare;
+  return getCountries()
+    .map((value) => ({
+      value,
+      label: names.of(value),
+      hint: '+' + getCountryCallingCode(value),
+      search: value + ' ' + english.of(value) + ' +' + getCountryCallingCode(value),
+    }))
+    .sort((a, b) => compare(a.label, b.label));
+}
 const logo = '/assets/art/telegram-logo.svg';
 const channels = {
-  app: '其他设备上的 Telegram',
-  sms: '手机短信',
-  call: '语音来电',
-  missed_call: '未接来电',
-  email: '电子邮箱',
-  fragment: 'Fragment',
-  word: '短信中的单词',
-  phrase: '短信中的短语',
+  app: 'delivery.app',
+  sms: 'delivery.sms',
+  call: 'delivery.call',
+  missed_call: 'delivery.missed',
+  email: 'delivery.email',
+  fragment: 'delivery.fragment',
+  word: 'delivery.word',
+  phrase: 'delivery.phrase',
 };
 
 export function Unlock({ unlock, feedback, busy, available, retry }) {
+  const { t } = useI18n();
+
   const [password, set] = useState('');
   return (
     <div className="login-screen">
       <header className="login-head">
         <Brand />
+        <LanguageMenu />
       </header>
       <main className="auth auth-unlock">
         <div className="lock-art">
@@ -53,8 +60,8 @@ export function Unlock({ unlock, feedback, busy, available, retry }) {
             <LockKeyhole size={23} />
           </span>
         </div>
-        <h1>解锁下载器</h1>
-        <p className="auth-summary">使用此实例的 Web 管理密码。</p>
+        <h1>{t('unlock.title')}</h1>
+        <p className="auth-summary">{t('unlock.help')}</p>
         <form
           className="auth-fields"
           onSubmit={(e) => {
@@ -66,7 +73,7 @@ export function Unlock({ unlock, feedback, busy, available, retry }) {
           }}
         >
           <Secret
-            label="Web 管理密码"
+            label={t('unlock.password')}
             stored={false}
             autoComplete="current-password"
             required
@@ -76,29 +83,36 @@ export function Unlock({ unlock, feedback, busy, available, retry }) {
           <ErrorLine>{feedback}</ErrorLine>
           {available ? (
             <button className="btn primary auth-next" disabled={busy || !password}>
-              {busy ? '正在验证…' : '解锁'}
+              {busy ? t('unlock.busy') : t('unlock.action')}
             </button>
           ) : (
             <button className="btn primary auth-next" type="button" onClick={retry}>
-              重新连接
+              {t('unlock.retry')}
             </button>
           )}
         </form>
-        <p className="offline">管理密码由服务器的 web_login_secret 设置。</p>
+        <p className="offline">{t('unlock.where')}</p>
       </main>
     </div>
   );
 }
 
 function QrPanel({ state, fresh, qr, clock, wait, hint }) {
+  const { t } = useI18n();
+
   const [slow, setSlow] = useState(false);
   // Use the server clock, and bound transit time by the request start.
   // Date.now() on the browser can be minutes ahead of Telegram.
   const [elapsed, expire] = useState(null);
   const codeKey = state.attempt + '/' + state.step;
   const deadline = (state.requested ?? state.received) + (state.expires - state.serverTime) - 0.15;
-  const valid = fresh && state.phase === 'qr' && !!state.token && elapsed !== codeKey &&
-    Number.isFinite(deadline) && deadline > Math.max(clock, performance.now() / 1000);
+  const valid =
+    fresh &&
+    state.phase === 'qr' &&
+    !!state.token &&
+    elapsed !== codeKey &&
+    Number.isFinite(deadline) &&
+    deadline > Math.max(clock, performance.now() / 1000);
   useEffect(() => {
     if (!valid) return;
     const id = setTimeout(() => expire(codeKey), Math.max(0, deadline * 1000 - performance.now()));
@@ -111,30 +125,48 @@ function QrPanel({ state, fresh, qr, clock, wait, hint }) {
     const timer = setTimeout(() => setSlow(true), 15000);
     return () => clearTimeout(timer);
   }, [valid, loading, fresh]);
-  if (valid) return (
-    <div className="qr-code" aria-label="Telegram 登录二维码" role="img">
-      <QRCodeSVG title="Telegram 登录二维码" aria-label="Telegram 登录二维码"
-        value={'tg://login?token=' + state.token}
-        size={280} level="M" marginSize={4} fgColor="#101921" />
-    </div>
-  );
+  if (valid)
+    return (
+      <div className="qr-code" aria-label={t('qr.label')} role="img">
+        <QRCodeSVG
+          title={t('qr.label')}
+          aria-label={t('qr.label')}
+          value={'tg://login?token=' + state.token}
+          size={280}
+          level="M"
+          marginSize={4}
+          fgColor="#101921"
+        />
+      </div>
+    );
   return (
     <div className="qr-code pending">
       {loading ? (
         <div role="status" className="qr-message">
           <LoaderCircle className="qr-loader" aria-hidden="true" />
-          {slow ? '等待时间较长，请检查代理或取消扫码后重试。' :
-            !fresh ? '正在同步登录状态…' :
-            state.phase === 'qr' ? '正在刷新二维码…' : '正在加载二维码…'}
+          {slow
+            ? t('qr.slow')
+            : !fresh
+              ? t('qr.sync')
+              : state.phase === 'qr'
+                ? t('qr.refresh')
+                : t('qr.loading')}
         </div>
       ) : (
         <div className="qr-message">
           <QrCode aria-hidden="true" />
-          {qr.waitingForEditor ? <span role="status">另一个页面正在修改设置</span> :
-            qr.ended && !hint ? <span role="status">上次扫码已结束</span> : null}
-          <button className="btn primary" disabled={!qr.canStart || wait > 0}
-            onClick={() => qr.start(true)}>
-            <RefreshCw size={18} />重新获取二维码
+          {qr.waitingForEditor ? (
+            <span role="status">{t('qr.editor')}</span>
+          ) : qr.ended && !hint ? (
+            <span role="status">{t('qr.ended')}</span>
+          ) : null}
+          <button
+            className="btn primary"
+            disabled={!qr.canStart || wait > 0}
+            onClick={() => qr.start(true)}
+          >
+            <RefreshCw size={18} />
+            {t('qr.new')}
           </button>
         </div>
       )}
@@ -142,7 +174,22 @@ function QrPanel({ state, fresh, qr, clock, wait, hint }) {
   );
 }
 
-export default function Auth({ state, proxy, openProxy, settings, act, logout, busy, feedback, clearError, fresh, qr }) {
+export default function Auth({
+  state,
+  proxy,
+  openProxy,
+  settings,
+  act,
+  logout,
+  busy,
+  feedback,
+  clearError,
+  fresh,
+  qr,
+}) {
+  const { t, describe, locale } = useI18n();
+
+  const regions = useMemo(() => countryOptions(locale), [locale]);
   const { mode, setMode } = qr;
   const [country, region] = useState('CN'),
     [phone, number] = useState(''),
@@ -194,53 +241,61 @@ export default function Auth({ state, proxy, openProxy, settings, act, logout, b
     <div className="login-screen">
       <header className="login-head">
         <Brand />
-        <nav aria-label="登录选项">
+        <nav aria-label={t('login.options')}>
+          <LanguageMenu />
           <ProxyLink disabled={busy} proxy={proxy} onClick={openProxy} />
           <span className="vr" />
           <ConfigLink disabled={busy} onClick={settings} />
-          <IconButton disabled={busy} icon={LogOut} label="锁定管理页" onClick={logout} />
+          <IconButton disabled={busy} icon={LogOut} label={t('nav.lock')} onClick={logout} />
         </nav>
       </header>
       <main className={'auth auth-' + step}>
         {step === 'setup' && (
           <>
             <img className="auth-art" alt="" src={logo} />
-            <h1>连接 Telegram</h1>
-            <p className="auth-summary">
-              先在账号设置里填写 Telegram 应用的 API ID 和 API Hash，再扫码或用手机号登录。
-            </p>
+            <h1>{t('login.setup')}</h1>
+            <p className="auth-summary">{t('login.setupHint')}</p>
             <button className="btn primary auth-next" onClick={settings}>
               <Settings size={19} />
-              设置应用凭证
+              {t('login.credentials')}
             </button>
           </>
         )}
         {step === 'qr' && (
           <>
             <QrPanel {...{ state, fresh, qr, clock, wait, hint }} />
-            <h1>通过二维码登录 Telegram</h1>
+            <h1>{t('login.qrTitle')}</h1>
             <ol className="steps">
               <li>
                 <span>
-                  在手机上打开 <strong>Telegram</strong>
+                  <Message id="login.open" values={{ app: <strong>Telegram</strong> }} />
                 </span>
               </li>
               <li>
                 <span>
-                  进入 <b>设置</b>
-                  <ChevronRight />
-                  <b>设备</b>
-                  <ChevronRight />
-                  <b>连接桌面设备</b>
+                  <Message
+                    id="login.go"
+                    values={{
+                      path: (
+                        <>
+                          <b>{t('nav.settings')}</b>
+                          <ChevronRight />
+                          <b>{t('login.devices')}</b>
+                          <ChevronRight />
+                          <b>{t('login.linkDevice')}</b>
+                        </>
+                      ),
+                    }}
+                  />
                 </span>
               </li>
               <li>
-                <span>扫描二维码，确认授权此下载器</span>
+                <span>{t('login.scan')}</span>
               </li>
             </ol>
             <button className="auth-switch" disabled={busy} onClick={() => switchMode('phone')}>
               <Smartphone size={19} />
-              使用手机号登录
+              {t('login.usePhone')}
             </button>
             {alive && (
               <button
@@ -248,7 +303,7 @@ export default function Auth({ state, proxy, openProxy, settings, act, logout, b
                 disabled={busy}
                 onClick={() => switchMode('qr')}
               >
-                取消扫码
+                {t('login.cancelQr')}
               </button>
             )}
           </>
@@ -256,17 +311,23 @@ export default function Auth({ state, proxy, openProxy, settings, act, logout, b
         {step === 'phone' && (
           <>
             <img src={logo} className="auth-art" alt="" />
-            <h1>登录 Telegram</h1>
-            <p className="auth-summary">请选择国家或地区，再输入手机号。</p>
+            <h1>{t('login.title')}</h1>
+            <p className="auth-summary">{t('login.countryHelp')}</p>
             <form className="auth-fields" onSubmit={submit}>
-              <Combo label="国家或地区" searchable options={regions} value={country} onChange={region} />
+              <Combo
+                label={t('login.country')}
+                searchable
+                options={regions}
+                value={country}
+                onChange={region}
+              />
               <TextField
-                label="手机号码"
+                label={t('login.phone')}
                 autoComplete="tel"
                 inputMode="tel"
                 value={phone}
                 maxLength={25}
-                placeholder="手机号码"
+                placeholder={t('login.phone')}
                 after={!phone.trim().startsWith('+') && <span className="dial">{dial}</span>}
                 onChange={(e) => {
                   clearError();
@@ -274,28 +335,30 @@ export default function Auth({ state, proxy, openProxy, settings, act, logout, b
                 }}
               />
               <button className="btn primary auth-next" disabled={!accepted || busy || wait > 0}>
-                发送验证码
+                {t('login.send')}
               </button>
             </form>
             <button className="auth-switch" onClick={() => switchMode('qr', true)} disabled={busy}>
               <QrCode size={19} />
-              使用二维码登录
+              {t('login.useQr')}
             </button>
           </>
         )}
         {step === 'code' && (
           <>
             <img className="auth-art" src="/assets/art/monkey.svg" alt="" />
-            <h1>输入验证码</h1>
+            <h1>{t('login.enterCode')}</h1>
             <p className="auth-summary">
-              请查看{channels[state.channel] || 'Telegram'}，输入{state.length ? state.length + ' 位' : ''}
-              验证码。
+              {t(state.length ? 'login.codeLength' : 'login.codeSource', {
+                channel: Object.hasOwn(channels, state.channel) ? t(channels[state.channel]) : 'Telegram',
+                n: state.length,
+              })}
             </p>
             <form className="auth-fields" onSubmit={submit}>
               <TextField
                 key={state.step}
                 autoFocus
-                label="验证码"
+                label={t('login.code')}
                 autoComplete="one-time-code"
                 inputMode={['word', 'phrase', 'email'].includes(state.channel) ? 'text' : 'numeric'}
                 maxLength={state.length || 128}
@@ -306,7 +369,7 @@ export default function Auth({ state, proxy, openProxy, settings, act, logout, b
                 }}
               />
               <button className="btn primary auth-next" disabled={busy || !value.trim()}>
-                下一步
+                {t('login.next')}
               </button>
             </form>
             {left !== null && (
@@ -315,25 +378,29 @@ export default function Auth({ state, proxy, openProxy, settings, act, logout, b
                 disabled={busy || left > 0}
                 onClick={() => act({ action: 'resend' })}
               >
-                {left ? left + ' 秒后可重发' : '重新发送验证码'}
+                {left ? t('login.resendIn', { n: left }) : t('login.resend')}
               </button>
             )}
             <button className="auth-switch" onClick={() => switchMode('phone')} disabled={busy}>
-              更换手机号
+              {t('login.changePhone')}
             </button>
           </>
         )}
         {step === 'password' && (
           <>
-            <img className="auth-art" src={eyes ? '/assets/art/peek.svg' : '/assets/art/cover.svg'} alt="" />
-            <h1>两步验证</h1>
-            <p className="auth-summary">此账号已开启两步验证，请输入 Telegram 云密码。</p>
+            <img
+              className="auth-art"
+              src={eyes ? '/assets/art/peek.svg' : '/assets/art/cover.svg'}
+              alt=""
+            />
+            <h1>{t('login.twoStep')}</h1>
+            <p className="auth-summary">{t('login.twoStepHint')}</p>
             <form className="auth-fields" onSubmit={submit}>
               <TextField
                 autoFocus
                 key={state.step}
                 type={eyes ? 'text' : 'password'}
-                label="两步验证密码"
+                label={t('login.password')}
                 autoComplete="off"
                 value={value}
                 maxLength={1024}
@@ -344,34 +411,34 @@ export default function Auth({ state, proxy, openProxy, settings, act, logout, b
                 after={
                   <IconButton
                     icon={eyes ? EyeOff : Eye}
-                    label={eyes ? '隐藏密码' : '显示密码'}
+                    label={eyes ? t('login.hide') : t('login.show')}
                     onClick={() => show(!eyes)}
                   />
                 }
               />
               <button className="btn primary auth-next" disabled={busy || !value}>
-                登录
+                {t('nav.signIn')}
               </button>
             </form>
             <button className="auth-switch" disabled={busy} onClick={() => switchMode(mode)}>
-              取消登录
+              {t('login.cancel')}
             </button>
           </>
         )}
         {step === 'unavailable' && (
           <>
             <img className="auth-art" src={logo} alt="" />
-            <h1>连接暂时不可用</h1>
+            <h1>{t('login.unavailable')}</h1>
             <button
               className="btn primary auth-next"
               disabled={busy}
               onClick={() => act({ action: 'retry' })}
             >
               <RefreshCw size={19} />
-              重试连接
+              {t('login.connectAgain')}
             </button>
             <button className="auth-switch" onClick={openProxy}>
-              调整网络代理
+              {t('login.adjustProxy')}
             </button>
           </>
         )}
@@ -380,23 +447,23 @@ export default function Auth({ state, proxy, openProxy, settings, act, logout, b
             <img className="auth-art" src={logo} alt="" />
             <h1 role="status">
               {{
-                busy: '另一位管理员正在登录',
-                starting: '正在请求登录…',
-                saving: '正在保存授权…',
-                preparing: '正在加载任务…',
-                cancelling: '正在取消…',
-              }[step] || '正在连接…'}
+                busy: t('login.busy'),
+                starting: t('login.starting'),
+                saving: t('login.saving'),
+                preparing: t('login.preparing'),
+                cancelling: t('login.cancelling'),
+              }[step] || t('login.connecting')}
             </h1>
             {alive && step !== 'saving' && (
               <button className="auth-switch" disabled={busy} onClick={() => switchMode(mode)}>
-                取消登录
+                {t('login.cancel')}
               </button>
             )}
           </>
         )}
         <ErrorLine>{hint}</ErrorLine>
-        {wait > 0 && <p className="offline">{wait} 秒后可重试</p>}
-        <p className="offline">登录后，下载器会在服务器上加密保存 Telegram 会话。</p>
+        {wait > 0 && <p className="offline">{t('login.retryIn', { n: wait })}</p>}
+        <p className="offline">{t('login.storage')}</p>
       </main>
     </div>
   );

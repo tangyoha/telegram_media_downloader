@@ -39,7 +39,11 @@ Save Telegram media to disk or cloud storage. Paste a message link into the web 
   </tr>
 </table>
 
-![Web queue and download details with sample data, shown in Chinese](./screenshot/task-queue.png)
+![Task queue and download details in English, using sample data](./screenshot/task-queue-en.png)
+
+**Web preview for the next release after v3.0.0.** The task queue fills the window. On desktop, you can scroll the list and task details independently while the toolbar stays in view.
+
+The web app follows your browser language and supports English, Simplified Chinese, Russian and Ukrainian. You can switch languages in the upper right before or after signing in. Your choice stays in this browser. Select **Use browser language** to restore automatic detection.
 
 | What you want to do | Where to start |
 | --- | --- |
@@ -264,7 +268,7 @@ Copy only the settings you need from the [full example](./examples/config.full.e
 | `date_format`, `enable_download_txt` | Set the [date format](https://docs.python.org/3/library/datetime.html#strftime-and-strptime-format-codes) and optionally save message text |
 | `telegram_forward_mode`, `forward_limit` | Use `copy` or `forward`. The default limit is 33 per minute |
 | `web_host`, `web_port`, `hide_file_name` | Configure the bind address, port and file name visibility |
-| `language`, `log_level` | Choose `EN`, `ZH`, `RU` or `UA` for app messages and set log verbosity |
+| `language`, `log_level` | Choose `EN`, `ZH`, `RU` or `UA` for downloader and bot messages and set log verbosity. Web language is independent |
 
 Under `upload_drive`, enable `enable_upload_file` and set `remote_dir` and `upload_adapter`. Choose [rclone](https://github.com/tangyoha/telegram_media_downloader/wiki/Rclone) (check `rclone_path`) or install the optional `aligo` dependency. `before_upload_file_zip` creates archives in a private temporary directory. `after_upload_file_delete` defaults to off and only removes files after confirmed uploads. rclone keeps the local copy if it cannot verify a remote file with the same name.
 

@@ -18,44 +18,33 @@ import {
 import { Combo, IconButton } from './Controls';
 import { NewTask } from './JobDialogs';
 import Details from './Details';
-import {
-  kindLabels,
-  stateLabels,
-  sourceLabels,
-  actionFor,
-  speed,
-  title,
-  status,
-  pair,
-  remaining,
-  percent,
-  deliveryLabel,
-  bytes,
-} from './jobs';
-import { describe } from './api';
-import { when, pendingVerification } from './jobs';
+import { actionFor, pendingVerification } from './jobs';
+import { useI18n } from './I18n';
 import { useMedia, Sheet, FileArt, Track, QuickAction, JobName } from './Parts';
 import { Pocket, Speed, Snapshot, Filters, statusKeys } from './Activity';
 const origins = { all: Filter, web: Globe2, bot: Bot, config: FileCog2 };
-const sources = Object.entries(sourceLabels).map(([value, label]) => ({
-  value,
-  label,
-  icon: origins[value],
-}));
 const empty = { query: '', source: 'all', status: 'all' };
-const listenerLine = {
-  active: '等待新消息',
-  paused: '已暂停监听',
-  waiting: '正在初始化监听',
-  stopped: '监听已停止',
-};
-function routeLine(j) {
-  if (j.kind === 'listen') return listenerLine[j.state] || status(j);
-  if (j.skipped) return '已跳过 ' + j.skipped + ' 条';
-  if (!j.msg) return status(j);
-  return '消息 #' + j.msg + (j.end && j.end !== j.msg ? ' – #' + j.end : '');
-}
 function Info({ job: j }) {
+  const {
+    t,
+    describe,
+    jobs: { status, pair, deliveryLabel, when, bytes, speed, stateLabels, percent, remaining },
+  } = useI18n();
+
+  function routeLine(j) {
+    if (j.kind === 'listen') {
+      const line = {
+        active: 'listener.ready',
+        paused: 'listener.paused',
+        waiting: 'listener.waiting',
+        stopped: 'listener.stopped',
+      }[j.state];
+      return line ? t(line) : status(j);
+    }
+    if (j.skipped) return t('tasks.skipped', { n: j.skipped });
+    if (!j.msg) return status(j);
+    return t('tasks.message', { id: j.msg }) + (j.end && j.end !== j.msg ? ' – #' + j.end : '');
+  }
   const f = j.kind === 'download';
   if (j.error)
     return (
@@ -65,10 +54,10 @@ function Info({ job: j }) {
             <CircleAlert size={14} />
             {describe(j.error)}
           </span>
-          <span>{f ? pair(j) : '已转发 ' + j.done + ' 条'}</span>
+          <span>{f ? pair(j) : t('tasks.forwarded', { n: j.done })}</span>
         </span>
         <span className="pace">
-          <b>{j.actions.includes('retry') ? '可重试' : status(j)}</b>
+          <b>{j.actions.includes('retry') ? t('tasks.retryable') : status(j)}</b>
         </span>
       </>
     );
@@ -76,12 +65,12 @@ function Info({ job: j }) {
     return (
       <>
         <span className="progress-cell route-data">
-          <span className="inline-value">已转发 {j.done} 条</span>
+          <span className="inline-value">{t('tasks.forwarded', { n: j.done })}</span>
           <span>{routeLine(j)}</span>
         </span>
         <span className="pace">
           <b>{deliveryLabel(j)}</b>
-          <span>{j.last != null ? when(j.last) : '暂无记录'}</span>
+          <span>{j.last != null ? when(j.last) : t('tasks.noHistory')}</span>
         </span>
       </>
     );
@@ -91,12 +80,12 @@ function Info({ job: j }) {
         <span className="progress-cell">
           <span className="inline-value done-label">
             <CheckCircle2 size={14} />
-            下载完成
+            {t('tasks.complete')}
           </span>
           <span>{j.total > 0 ? bytes(j.total) : pair(j)}</span>
         </span>
         <span className="pace">
-          <b>已完成</b>
+          <b>{t('state.done')}</b>
         </span>
       </>
     );
@@ -104,11 +93,11 @@ function Info({ job: j }) {
     return (
       <>
         <span className="progress-cell">
-          <span className="inline-value">继续后核验</span>
-          <span>已保留下载记录</span>
+          <span className="inline-value">{t('tasks.verify')}</span>
+          <span>{t('tasks.remembered')}</span>
         </span>
         <span className="pace">
-          <b>待核验</b>
+          <b>{t('tasks.unverified')}</b>
         </span>
       </>
     );
@@ -117,7 +106,7 @@ function Info({ job: j }) {
       <>
         <span className="progress-cell">
           <span className="inline-value">{j.total > 0 ? bytes(j.total) : pair(j)}</span>
-          {j.total > 0 && <span>等待下载</span>}
+          {j.total > 0 && <span>{t('tasks.waiting')}</span>}
         </span>
         <span className="pace">
           <b>{j.state === 'active' ? speed(j.rate) : stateLabels[j.state]}</b>
@@ -137,7 +126,7 @@ function Info({ job: j }) {
         {j.state === 'active' ? (
           <>
             <b>{speed(j.rate)}</b>
-            {j.rate > 0 && j.total > j.done && <span>剩余 {remaining(j).replace(/\s/g, '')}</span>}
+            {j.rate > 0 && j.total > j.done && <span>{t('eta.left', { time: remaining(j) })}</span>}
           </>
         ) : (
           <b>{stateLabels[j.state]}</b>
@@ -147,17 +136,23 @@ function Info({ job: j }) {
   );
 }
 function TaskRow({ job: j, change, blocked, selected, choose }) {
+  const {
+    t,
+    describe,
+    jobs: { status, pair, deliveryLabel, title, sourceLabels, speed, kindLabels },
+  } = useI18n();
+
   const isFile = j.kind === 'download',
     origin = sourceLabels[j.from];
   const description = [
     status(j),
     origin,
     isFile ? j.channel + (j.msg ? ' #' + j.msg : '') : deliveryLabel(j),
-    isFile ? describe(j.error) || pair(j) : '已转发 ' + j.done + ' 条',
+    isFile ? describe(j.error) || pair(j) : t('tasks.forwarded', { n: j.done }),
     isFile && j.state === 'active' ? speed(j.rate) : null,
   ]
     .filter(Boolean)
-    .join('，');
+    .join(', ');
   return (
     <li
       data-row-id={j.id}
@@ -165,7 +160,7 @@ function TaskRow({ job: j, change, blocked, selected, choose }) {
     >
       <button
         className="transfer-body"
-        aria-label={'任务详情 · ' + title(j)}
+        aria-label={t('tasks.inspect', { name: title(j) })}
         aria-pressed={selected}
         aria-description={description}
         onClick={(e) => choose(j, e.currentTarget)}
@@ -190,7 +185,7 @@ function TaskRow({ job: j, change, blocked, selected, choose }) {
         {!actionFor(j) ? (
           <button
             className="end-open"
-            aria-label={'详情 · ' + title(j)}
+            aria-label={t('tasks.inspectBrief', { name: title(j) })}
             onClick={(e) => choose(j, e.currentTarget)}
           >
             <ChevronRight size={17} />
@@ -203,6 +198,10 @@ function TaskRow({ job: j, change, blocked, selected, choose }) {
   );
 }
 function Group({ state, rows, closed, collapse, ...props }) {
+  const {
+    jobs: { stateLabels },
+  } = useI18n();
+
   if (!rows.length) return null;
   return (
     <section className={'batch ' + state} aria-label={stateLabels[state]}>
@@ -224,14 +223,19 @@ function Group({ state, rows, closed, collapse, ...props }) {
   );
 }
 function SearchLine({ filter, patch, expanded, reveal, input }) {
+  const {
+    t,
+    jobs: { sourceLabels },
+  } = useI18n();
+
   return (
     <div className={'filter-box' + (expanded ? ' entered' : '')}>
       <div className="finder">
         <Search size={16} />
         <input
-          aria-label="搜索任务"
+          aria-label={t('tasks.search')}
           ref={input}
-          placeholder="搜索文件或频道"
+          placeholder={t('tasks.find')}
           type="text"
           inputMode="search"
           enterKeyHint="search"
@@ -253,7 +257,7 @@ function SearchLine({ filter, patch, expanded, reveal, input }) {
         />
         {filter.query ? (
           <IconButton
-            label="清空搜索"
+            label={t('tasks.clearSearch')}
             className="clear-s"
             icon={X}
             size={14}
@@ -269,8 +273,12 @@ function SearchLine({ filter, patch, expanded, reveal, input }) {
       <div className="origin-filter">
         <Combo
           compact
-          label="任务来源"
-          options={sources}
+          label={t('tasks.source')}
+          options={Object.entries(sourceLabels).map(([value, label]) => ({
+            value,
+            label,
+            icon: origins[value],
+          }))}
           value={filter.source}
           onChange={(source) => patch({ source })}
         />
@@ -287,12 +295,17 @@ export default function Tasks({
   feedback,
   clearError,
   syncMessage,
-  toast,
+  noticeText,
   settings,
   goSettings,
   notify,
   selection,
 }) {
+  const {
+    t,
+    jobs: { kindLabels, sourceLabels, stateLabels },
+  } = useI18n();
+
   const [sel, select] = useState(null),
     [create, add] = useState(false),
     [filter, setFilter] = useState(empty),
@@ -301,7 +314,8 @@ export default function Tasks({
     [mobilePanel, setPanel] = useState(false);
   const mobile = useMedia('(max-width:879px)'),
     compact = useMedia('(max-width:670px)');
-  const input = useRef(null),
+  const listRef = useRef(null),
+    input = useRef(null),
     restore = useRef(null),
     meterButton = useRef(null);
   const { jobs, paused: held } = engine,
@@ -321,6 +335,9 @@ export default function Tasks({
     statusKeys.map((k) => [k, k === 'all' ? pre.length : pre.filter((j) => j.state === k).length]),
   );
   const hasCriteria = filter.query || filter.source !== 'all' || filter.status !== 'all';
+  // The open mobile search already shows the query and its clear button.
+  const showCriteria =
+    hasCriteria && (!compact || !expanded || filter.status !== 'all' || filter.source !== 'all');
   const downloadView = kind === 'all' || kind === 'download',
     toggle = ready ? () => dispatch({ action: held ? 'resume_downloads' : 'pause_downloads' }) : null;
   const close = () => {
@@ -336,6 +353,7 @@ export default function Tasks({
     (lastId.current && row(lastId.current)?.querySelector('.transfer-body')) ||
     (restore.current?.isConnected ? restore.current : document.querySelector('.create-button'));
   const patch = (fields) => {
+    listRef.current?.scrollTo({ top: 0, behavior: 'instant' });
     setFilter((prev) => ({ ...prev, ...fields }));
     close();
     fold([]);
@@ -361,7 +379,6 @@ export default function Tasks({
   const changeStatus = (status) => {
     patch({ status });
     setPanel(false);
-    window.scrollTo({ top: 0, behavior: 'instant' });
   };
   const clear = () => {
     patch(empty);
@@ -426,6 +443,7 @@ export default function Tasks({
           document.querySelector('.clear-all') ||
           document.querySelector('.create-button');
         focus?.focus({ preventScroll: true });
+        focus?.scrollIntoView({ block: 'nearest' });
       });
     }
     return true;
@@ -439,17 +457,20 @@ export default function Tasks({
     notify('');
     add(true);
   };
-  const caption = { all: '任务队列', download: '下载任务', forward: '转发任务', listen: '监听转发' }[
-    kind
-  ];
+  const caption = {
+    all: t('tasks.title'),
+    download: t('tasks.downloads'),
+    forward: t('tasks.forwards'),
+    listen: t('kind.listen'),
+  }[kind];
   const sheetStatus = feedback || syncMessage;
   const sheetBanner = sheetStatus ? (
     <div role="alert" className="sheet-message warning">
       {sheetStatus}
     </div>
-  ) : toast ? (
+  ) : noticeText ? (
     <div role="status" className="sheet-message">
-      {toast.text || toast}
+      {noticeText}
     </div>
   ) : null;
   const details = job ? (
@@ -493,15 +514,15 @@ export default function Tasks({
               <button
                 onClick={openSummary}
                 className="status-trigger title-filter"
-                aria-label="按状态筛选"
+                aria-label={t('activity.filter')}
                 aria-haspopup="dialog"
               >
-                {filter.status === 'all' ? '全部状态' : stateLabels[filter.status]}
+                {filter.status === 'all' ? t('activity.all') : stateLabels[filter.status]}
                 <span>{list.length}</span>
                 <ChevronDown size={15} />
               </button>
             ) : (
-              <span aria-label={'共 ' + list.length + ' 个任务'}>{list.length}</span>
+              <span aria-label={t('tasks.count', { n: list.length })}>{list.length}</span>
             )}
           </div>
           <div className="list-tools">
@@ -509,7 +530,7 @@ export default function Tasks({
             {compact && (
               <button
                 className="mini-search"
-                aria-label={expanded ? '收起搜索' : '搜索和筛选'}
+                aria-label={expanded ? t('tasks.hideSearch') : t('tasks.filters')}
                 aria-expanded={expanded}
                 onClick={toggleExpanded}
               >
@@ -520,66 +541,63 @@ export default function Tasks({
               className="btn primary create-button"
               onClick={openNew}
               disabled={!ready}
-              aria-label="新建任务"
+              aria-label={t('tasks.new')}
             >
               <Plus size={17} strokeWidth={2.35} />
-              新建<span>任务</span>
+              <span>{compact ? t('tasks.shortNew') : t('tasks.new')}</span>
             </button>
           </div>
         </header>
         {compact && expanded && <SearchLine {...{ filter, patch, expanded, reveal, input }} />}
         {mobile && !compact && (
           <div className="mobile-tools">
-            <button onClick={openSummary} className="status-trigger" aria-label="按状态筛选">
+            <button onClick={openSummary} className="status-trigger" aria-label={t('activity.filter')}>
               <SlidersHorizontal size={15} />
-              {filter.status === 'all' ? '全部状态' : stateLabels[filter.status]}
+              {filter.status === 'all' ? t('activity.all') : stateLabels[filter.status]}
               <ChevronDown size={13} />
             </button>
             {downloadView ? (
               <Pocket engine={engine} toggle={toggle} open={openSummary} />
             ) : (
-              <span className="progress-caption">进行中 {counts.active} 项</span>
+              <span className="progress-caption">{t('tasks.active', { n: counts.active })}</span>
             )}
           </div>
         )}
-        {hasCriteria && (
-          <div className="applied">
-            <span>
-              {[
-                filter.status !== 'all' && stateLabels[filter.status],
-                filter.source !== 'all' && sourceLabels[filter.source],
-                filter.query,
-              ]
-                .filter(Boolean)
-                .join(' · ')}
-            </span>
-            <button className="clear-all" onClick={clear}>
-              清除筛选
-              <X size={14} />
-            </button>
-          </div>
-        )}
-        {feedback && !create && !job && !mobilePanel && (
-          <div className="task-error" role="alert">
-            {feedback}
-            <IconButton label="收起错误" icon={X} onClick={clearError} />
-          </div>
-        )}
-        {heldHint && (
-          <div className="paused-alert">
-            <Pause size={15} />
-            <span>下载队列已暂停，恢复队列后才会下载。</span>
-            <button onClick={toggle} disabled={!toggle}>
-              恢复下载
-            </button>
-          </div>
-        )}
-        <div className="all-batches">
-          {compact && downloadView && (
-            <div className={'mobile-tools inset-tools' + (!list.length ? ' no-rows' : '')}>
-              <Pocket engine={engine} toggle={toggle} open={openSummary} />
+        <div className="queue-messages">
+          {showCriteria && (
+            <div className="applied">
+              <span>
+                {[
+                  filter.status !== 'all' && stateLabels[filter.status],
+                  filter.source !== 'all' && sourceLabels[filter.source],
+                  filter.query,
+                ]
+                  .filter(Boolean)
+                  .join(' · ')}
+              </span>
+              <button className="clear-all" onClick={clear}>
+                {t('tasks.clear')}
+                <X size={14} />
+              </button>
             </div>
           )}
+          {feedback && !create && !job && !mobilePanel && (
+            <div className="task-error" role="alert">
+              {feedback}
+              <IconButton label={t('tasks.dismiss')} icon={X} onClick={clearError} />
+            </div>
+          )}
+          {heldHint && (
+            <div className="paused-alert">
+              <Pause size={15} />
+              <span>{t('tasks.held')}</span>
+              <button onClick={toggle} disabled={!toggle}>
+                {t('activity.resume')}
+              </button>
+            </div>
+          )}
+        </div>
+        <div className="all-batches" ref={listRef} role="region" aria-label={caption} tabIndex={0}>
           {statusKeys.slice(1).map((k) => (
             <Group
               key={k}
@@ -595,23 +613,26 @@ export default function Tasks({
           ))}
           {!list.length && !ready && (
             <p className="queue-sync" role="status">
-              正在同步任务…
+              {t('tasks.sync')}
             </p>
           )}
           {!list.length && ready && (
             <div className="empty-state">
               <Inbox size={34} />
-              <h2>{hasCriteria ? '没有符合条件的任务' : '还没有任务'}</h2>
-              <p>{hasCriteria ? '换个关键词或清除筛选条件。' : '可以从消息链接或频道创建任务。'}</p>
+              <h2>{hasCriteria ? t('tasks.noMatches') : t('tasks.empty')}</h2>
+              <p>{hasCriteria ? t('tasks.noMatchesHint') : t('tasks.emptyHint')}</p>
               <button className="btn plain" onClick={hasCriteria ? clear : openNew}>
-                {hasCriteria ? '清除筛选条件' : '新建任务'}
+                {hasCriteria ? t('tasks.clearAll') : t('tasks.new')}
               </button>
             </div>
           )}
         </div>
         <footer className="queue-foot">
-          <span>已显示 {list.length} 项</span>
-          <span>{ready ? '已同步' : '正在同步…'}</span>
+          <div className="queue-summary">
+            <span>{t('tasks.showing', { n: list.length })}</span>
+            <span>{ready ? t('tasks.synced') : t('tasks.syncing')}</span>
+          </div>
+          {compact && downloadView && <Pocket engine={engine} toggle={toggle} open={openSummary} />}
         </footer>
       </div>
       {mobile ? (
@@ -619,7 +640,7 @@ export default function Tasks({
           <Sheet
             message={sheetBanner}
             group="job-sheet"
-            label="任务详情"
+            label={t('details.title')}
             open={!!job}
             exit={close}
             returnTo={returnRow}
@@ -629,15 +650,15 @@ export default function Tasks({
           <Sheet
             group="info-sheet"
             message={sheetBanner}
-            label="任务概览"
+            label={t('tasks.overview')}
             open={mobilePanel}
             exit={closeSummary}
             returnTo={job ? false : meterButton}
           >
             <div className="mobile-summary">
               <header>
-                <h2>任务概览</h2>
-                <IconButton label="关闭概览" icon={X} onClick={closeSummary} />
+                <h2>{t('tasks.overview')}</h2>
+                <IconButton label={t('tasks.closeOverview')} icon={X} onClick={closeSummary} />
               </header>
               <div className="mobile-card-content" data-base-ui-swipe-ignore="">
                 {overview}
@@ -647,8 +668,12 @@ export default function Tasks({
           </Sheet>
         </>
       ) : (
-        <aside className="inspect-rail" aria-label={job ? '任务详情' : '任务概览'}>
-          {job ? <div className="inspector">{details}</div> : <div className="rail-inner">{sidebar}</div>}
+        <aside className="inspect-rail" aria-label={job ? t('details.title') : t('tasks.overview')}>
+          {job ? (
+            <div className="inspector">{details}</div>
+          ) : (
+            <div className="rail-inner">{sidebar}</div>
+          )}
         </aside>
       )}
       {create && (

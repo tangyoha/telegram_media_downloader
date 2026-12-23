@@ -54,7 +54,7 @@ async function withLoginLock(fn) {
   }
 }
 
-export function useQrLogin({ state, enabled, editing, busy, feedback, perform, updateState }) {
+export function useQrLogin({ state, enabled, editing, busy, hasError, perform, updateState }) {
   const [mode, setMode] = useState('qr');
   const [paused, setPaused] = useState(() => !!read(PAUSE));
   const [armed, arm] = useState(true);
@@ -208,7 +208,7 @@ export function useQrLogin({ state, enabled, editing, busy, feedback, perform, u
   const waitingForEditor = editUntil > Date.now() && editUntil <= Date.now() + EDIT_TTL;
   const canStart = enabled && !editing && !waitingForEditor && !busy &&
     phase === 'required' && !state.attempt && !state.retryAfter;
-  const automatic = canStart && mode === 'qr' && !paused && armed && !feedback && !state.error;
+  const automatic = canStart && mode === 'qr' && !paused && armed && !hasError && !state.error;
 
   async function start(manual = false) {
     if (!canStart || document.hidden) return;

@@ -97,6 +97,8 @@ async function test() {
     };
     const read = () => fs.readFileSync(config, 'utf8');
     const original = read();
+    const languages = require('./test-languages.cjs')({ page, context, url, read, snap, title, text, field });
+    await languages.defaults();
     const badResponse = async (path, json = {}) =>
       page.route('**/api/' + path, (route) => route.fulfill({ status: 200, json }), { times: 1 });
     const retryHint = () => text('无法处理请求，请检查服务状态。');
@@ -118,6 +120,7 @@ async function test() {
     await retryHint();
     await unlock('incorrect');
     await text('管理密码不正确，请重试。');
+    await languages.unlock();
     await badResponse('settings', { revision: 'invalid', settings: {} });
     await unlock();
     await retryHint();
@@ -135,6 +138,7 @@ async function test() {
     await field('代理密码').fill('private-read-test');
     await get('switch', /使用身份验证/).click();
     await snap('03-proxy');
+    await languages.proxy();
     await btn('保存');
     await page.getByRole('dialog').waitFor({ state: 'hidden' });
     assert.match(read(), /port: 12345/);
@@ -150,6 +154,7 @@ async function test() {
     await title('账号与通用');
     await field('API ID').fill('42');
     await field('API Hash').fill('a'.repeat(32));
+    await languages.draft();
     await btn('保存更改');
     await text('已与 config.yaml 同步');
     assert.match(read(), /api_id: 42/);
@@ -200,6 +205,8 @@ async function test() {
     const sibling = await context.newPage();
     await sibling.goto(url);
     await sibling.locator('.qr-code svg[aria-label]').waitFor();
+    await languages.qr(sibling);
+    await sibling.waitForFunction(() => document.documentElement.lang === 'zh-CN');
     assert.equal(starts, 1);
     await btn('取消扫码');
     await get('button', '重新获取二维码').waitFor();
@@ -333,6 +340,7 @@ async function test() {
     await page.locator('.choices input').fill('United States');
     await get('option', /美国/).first().click();
     await snap('06-mobile-phone');
+    await languages.phone();
     await btn('发送验证码');
     await title('输入验证码');
     // A resend replaces the keyed input. The old button may still be visible
@@ -345,6 +353,7 @@ async function test() {
     await field('验证码').fill('00000');
     await btn('下一步');
     await text('验证码不正确，请重新输入。');
+    await languages.code();
     await field('验证码').fill('12345');
     await btn('下一步');
     await title('两步验证');
@@ -352,6 +361,7 @@ async function test() {
     await btn('登录');
     await text('两步验证密码不正确，请重试。');
     await snap('07-mobile-2fa');
+    await languages.password();
     await field('两步验证密码').fill('test-only');
     await btn('登录');
     await title('任务队列');
@@ -417,11 +427,13 @@ async function test() {
     await snap('08-tasks');
     await btn(/任务详情 · minios-test/);
     await snap('09-details');
+    await languages.details();
     await page.keyboard.press('Escape');
     await btn('下载');
     await title('下载任务');
     await mobile();
     await snap('10-mobile-tasks');
+    await languages.compact();
     await btn('设置');
     await title('账号与通用');
     await snap('11-mobile-settings');
@@ -447,6 +459,7 @@ async function test() {
     }
     await btn('下载与筛选');
     await snap('12-settings');
+    await languages.limits();
     await field('视频格式').fill('mp4, ');
     await btn('保存更改');
     await text('已与 config.yaml 同步');
@@ -474,6 +487,7 @@ async function test() {
     await title('账号与通用');
     await page.goBack();
     await title('任务队列');
+    await languages.legacyLimits();
     await page.route('**/api/tasks', (route) =>
       route.fulfill({ status: 200, contentType: 'text/html', body: '<html></html>' }),
     );
@@ -517,7 +531,7 @@ async function test() {
       await page.evaluate(() => [localStorage.length, sessionStorage.length, document.cookie]),
       [0, 0, ''],
     );
-    await require('./test-tasks.cjs')({page, visible, snap});
+    await require('./test-tasks.cjs')({ page, visible, snap, languages });
     assert.deepEqual(problems, []);
     assert.deepEqual(violations, []);
     console.log('HTTP, React, mobile, QR, phone, 2FA, tasks, lock, YAML and accessibility passed');

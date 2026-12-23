@@ -1,3 +1,4 @@
+import { useI18n } from './I18n';
 import React, { useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
@@ -27,7 +28,13 @@ export function Brand() {
 }
 export function IconButton({ label, icon: Icon, className = '', size = 19, ...props }) {
   return (
-    <button type="button" className={'icon-btn ' + className} aria-label={label} title={label} {...props}>
+    <button
+      type="button"
+      className={'icon-btn ' + className}
+      aria-label={label}
+      title={label}
+      {...props}
+    >
       <Icon size={size} />
     </button>
   );
@@ -53,6 +60,8 @@ export function TextField({ label, hint, error, after, className = '', ...rest }
   );
 }
 export function Secret({ label, hint, value = '', stored = false, ...props }) {
+  const { t } = useI18n();
+
   const [visible, set] = useState(false);
   useLayoutEffect(() => {
     if (!value || props.readOnly) set(false);
@@ -65,11 +74,11 @@ export function Secret({ label, hint, value = '', stored = false, ...props }) {
       type={visible ? 'text' : 'password'}
       autoComplete="new-password"
       value={value}
-      placeholder={stored ? '已设置，留空不变' : props.placeholder}
+      placeholder={stored ? t('common.savedSecret') : props.placeholder}
       after={
         value && !props.readOnly ? (
           <IconButton
-            label={(visible ? '隐藏' : '显示') + label}
+            label={t(visible ? 'common.hide' : 'common.show', { label })}
             icon={visible ? EyeOff : Eye}
             onClick={() => set(!visible)}
           />
@@ -132,10 +141,13 @@ export function Combo({
   onChange,
   searchable = false,
   compact = false,
+  summary,
   placeholder = '',
   disabled = false,
   icon: Icon,
 }) {
+  const { t } = useI18n();
+
   const optionsAll = options.map((v) => (typeof v === 'string' ? { value: v, label: v } : v));
   const [open, show] = useState(false),
     [idx, setIdx] = useState(0),
@@ -202,16 +214,17 @@ export function Combo({
     function fits() {
       const r = anchor.current?.getBoundingClientRect();
       if (!r) return;
-      const w = Math.min(window.innerWidth - 24, Math.max(r.width, compact ? 168 : 218)),
+      const width = document.documentElement.clientWidth;
+      const w = Math.min(width - 24, Math.max(r.width, compact && !summary ? 168 : 218)),
         down = window.innerHeight - r.bottom - 16,
         up = r.top - 16;
       const above =
         down < Math.min(280, optionsAll.length * 44 + 18 + (searchable ? 52 : 0)) && up > down;
       const maxHeight = Math.min(320, Math.max(106, above ? up : down));
       place({
-        left: Math.min(Math.max(12, r.left), window.innerWidth - 12 - w),
+        left: Math.min(Math.max(12, r.left), width - 12 - w),
         transformOrigin:
-          Math.max(0, r.left + r.width / 2 - Math.min(Math.max(12, r.left), window.innerWidth - 12 - w)) +
+          Math.max(0, r.left + r.width / 2 - Math.min(Math.max(12, r.left), width - 12 - w)) +
           'px ' +
           (above ? 'bottom' : 'top'),
         width: w,
@@ -259,6 +272,7 @@ export function Combo({
       <button
         type="button"
         aria-label={label}
+        title={summary ? label : undefined}
         ref={anchor}
         disabled={disabled}
         className="combo-open"
@@ -270,20 +284,27 @@ export function Combo({
         onKeyDown={keys}
         onClick={() => (open ? close() : start())}
       >
-        {Icon && <Icon size={17} />} {chosen ? inner(chosen) : <span>{placeholder}</span>}
-        <ChevronDown size={17} className="combo-arrow" />
+        {Icon && <Icon size={17} />}
+        {summary ? <span>{summary}</span> : chosen ? inner(chosen) : <span>{placeholder}</span>}
+        {!summary && <ChevronDown size={17} className="combo-arrow" />}
       </button>
       {open &&
         createPortal(
-          <div className="choices" role="region" aria-label={label + '选项'} ref={menu} style={geometry}>
+          <div
+            className="choices"
+            role="region"
+            aria-label={t('common.options', { label })}
+            ref={menu}
+            style={geometry}
+          >
             {searchable && (
               <div className="choice-search">
                 <Search size={17} />
                 <input
                   ref={find}
-                  aria-label={'搜索' + label}
+                  aria-label={t('common.search', { label })}
                   type="text"
-                  placeholder="搜索名称或区号"
+                  placeholder={t('common.searchRegion')}
                   role="combobox"
                   aria-expanded="true"
                   aria-autocomplete="list"
@@ -304,6 +325,7 @@ export function Combo({
                   key={o.value}
                   id={id + '-' + i}
                   role="option"
+                  lang={o.lang}
                   aria-selected={o.value === value}
                   data-current={i === idx}
                   className="choice"
@@ -315,7 +337,7 @@ export function Combo({
                 </div>
               ))}
             </div>
-            {!list.length && <p className="no-results">没有匹配项</p>}
+            {!list.length && <p className="no-results">{t('common.noMatches')}</p>}
           </div>,
           anchor.current?.closest('dialog') || document.body,
         )}
@@ -323,6 +345,8 @@ export function Combo({
   );
 }
 export function Modal({ title, children, onClose, actions, kind = '', back = false }) {
+  const { t } = useI18n();
+
   const ref = useRef(),
     label = useId();
   useLayoutEffect(() => {
@@ -356,11 +380,11 @@ export function Modal({ title, children, onClose, actions, kind = '', back = fal
     >
       <div className="modal-wrap">
         <div className="modal-title">
-          {back && <IconButton icon={ArrowLeft} label="返回" onClick={onClose} />}
+          {back && <IconButton icon={ArrowLeft} label={t('common.back')} onClick={onClose} />}
           <h2 tabIndex="-1" id={label}>
             {title}
           </h2>
-          {!back && <IconButton icon={X} label="关闭" onClick={onClose} />}
+          {!back && <IconButton icon={X} label={t('common.close')} onClick={onClose} />}
         </div>
         <div className="modal-content">{children}</div>
         {actions && <div className="modal-foot">{actions}</div>}
@@ -374,11 +398,13 @@ export function Confirm({
   children,
   close,
   confirm,
-  label = '确认',
+  label,
   danger = false,
   extra,
   disabled = false,
 }) {
+  const { t } = useI18n();
+
   return (
     <Modal
       title={title}
@@ -387,7 +413,7 @@ export function Confirm({
       actions={
         <>
           <button type="button" className="btn plain" onClick={close}>
-            取消
+            {t('common.cancel')}
           </button>
           {extra}
           <button
@@ -396,7 +422,7 @@ export function Confirm({
             onClick={confirm}
             disabled={disabled}
           >
-            {label}
+            {label ?? t('common.confirm')}
           </button>
         </>
       }
@@ -409,10 +435,12 @@ export function NetworkIcon({ proxy, ...rest }) {
   return proxy.scheme === 'direct' ? <Globe2 {...rest} /> : <ShieldCheck {...rest} />;
 }
 export function ConfigLink({ onClick, disabled }) {
+  const { t } = useI18n();
+
   return (
-    <button className="bare" disabled={disabled} onClick={onClick}>
+    <button className="bare" disabled={disabled} onClick={onClick} aria-label={t('nav.settings')}>
       <Cog size={19} />
-      设置
+      <span>{t('nav.settings')}</span>
     </button>
   );
 }
