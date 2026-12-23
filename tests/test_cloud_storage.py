@@ -192,6 +192,42 @@ class CloudStorageTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(await self.upload())
                 self.assertEqual(self.path.read_bytes(), b"safe")
 
+    async def test_ambiguous_or_overridden_cloud_type_never_authorizes_deletion(self):
+        self.cfg.after_upload_file_delete = True
+        digest = hashlib.sha256(b"safe").hexdigest()
+        for listing, env in (
+            (b"test: drive\ntest: drive\n", {}),
+            (b"test: drive\ntest: sftp\n", {}),
+            (b"test: drive\n", {"RCLONE_CONFIG_TEST_TYPE": "sftp"}),
+        ):
+            self.path.write_bytes(b"safe")
+            with (
+                self.subTest(listing=listing, env=env),
+                patch.dict(os.environ, env),
+                patch(
+                    "asyncio.create_subprocess_exec",
+                    side_effect=[
+                        self.finished(0, transfers=0, bytes=0),
+                        self.reply({"Size": 4, "Hashes": {"sha256": digest}}),
+                        self.reply({"Name": "test", "Features": {"IsLocal": False}}),
+                        self.output(listing),
+                    ],
+                ),
+            ):
+                self.assertFalse(await self.upload())
+                self.assertEqual(self.path.read_bytes(), b"safe")
+
+    async def test_no_check_dest_cannot_override_ignore_existing(self):
+        with (
+            patch.dict(os.environ, {"RCLONE_NO_CHECK_DEST": "true"}),
+            patch(
+                "asyncio.create_subprocess_exec", return_value=self.finished(0)
+            ) as run,
+        ):
+            self.assertTrue(await self.upload())
+            self.assertIn("--ignore-existing", run.call_args.args)
+            self.assertIn("--no-check-dest=false", run.call_args.args)
+
     async def test_fresh_cloud_copy_without_sha_support(self) -> None:
         self.cfg.after_upload_file_delete = True
         backend = self.reply({"Name": "test", "Features": {"IsLocal": False}})

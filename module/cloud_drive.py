@@ -10,6 +10,7 @@ import inspect
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import tempfile
 from typing import Callable
@@ -139,13 +140,22 @@ async def _backend_type(config: CloudDriveConfig, name: str) -> str:
     """Use resolved remote names, including aliases, without dumping credentials."""
     if name.startswith(":"):
         return name[1:]
-    if name:
-        remotes = await _rclone_output(config, "listremotes", "--long")
-        for line in remotes.decode().splitlines():
-            remote, _, kind = line.partition(":")
-            if remote == name:
-                return kind.strip()
-    return ""
+    if not name:
+        return ""
+    remotes = await _rclone_output(config, "listremotes", "--long")
+    kinds = [
+        kind.strip()
+        for remote, _, kind in (
+            line.partition(":") for line in remotes.decode().splitlines()
+        )
+        if remote == name
+    ]
+    # An environment override may make listremotes report the file's type
+    # twice even when the live backend is a shared filesystem.
+    key = "RCLONE_CONFIG_" + re.sub("[^A-Z0-9]", "_", name.upper()) + "_TYPE"
+    if len(kinds) != 1 or os.environ.get(key, kinds[0]).strip() != kinds[0]:
+        return ""
+    return kinds[0]
 
 
 def _separate_file(candidate: Path, source: Path, path: Path) -> bool:
@@ -314,6 +324,7 @@ async def _copyto(
         config.rclone_path,
         "copyto",
         "--ignore-existing",
+        "--no-check-dest=false",
         "--use-json-log",
         "--stats=1s",
         "--stats-log-level",

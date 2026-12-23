@@ -193,6 +193,30 @@ async def smoke():
                 cfg.remote_dir="self:/fresh"
                 assert await upload() and not original.exists()
                 assert (source.parent/"fresh"/original.name).read_bytes()==b"original"
+                # Ambient options must not bypass the no-overwrite guarantee.
+                os.environ["RCLONE_NO_CHECK_DEST"]="true"
+                original.write_bytes(b"unrelated")
+                for dest,target in ((str(remote),remote),("backup:",remote),("self:/existing",existing.parent)):
+                    cfg.remote_dir=dest
+                    occupied=target/original.name
+                    occupied.write_bytes(b"occupied!")
+                    assert not await upload(),dest
+                    assert occupied.read_bytes()==b"occupied!" and original.read_bytes()==b"unrelated"
+                cfg.before_upload_file_zip=True
+                original=source/"doc.zip"
+                original.write_bytes(b"local zip")
+                for dest in ("aliaslocal:","self:/downloads"):
+                    cfg.remote_dir=dest
+                    assert not await upload() and original.read_bytes()==b"local zip"
+                del os.environ["RCLONE_NO_CHECK_DEST"]
+                # listremotes can still say drive while actual access is SFTP.
+                cfg.before_upload_file_zip=False
+                config.write_text("[self]\\ntype = drive\\n")
+                os.environ.update(RCLONE_CONFIG_SELF_TYPE="sftp",RCLONE_CONFIG_SELF_HOST="127.0.0.1",
+                    RCLONE_CONFIG_SELF_PORT="23804",RCLONE_CONFIG_SELF_USER="test",
+                    RCLONE_CONFIG_SELF_PASS=encoded.strip())
+                assert subprocess.check_output(["rclone","cat","self:/downloads/doc.zip"])==b"local zip"
+                assert not await upload() and original.read_bytes()==b"local zip"
             finally:
                 server.terminate()
 asyncio.run(smoke())
