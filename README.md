@@ -148,6 +148,10 @@ With web management enabled, `sessions/user-v2.db` stores download history per a
 
 Configured tasks show a separate pending retry count when an earlier message cannot be read or an album or file is confirmed missing before delivery. The scan continues without counting these messages as processed. Download history preserves the count for each run. The next run of that configuration reads the messages and applies the filters again. For pending album uploads, `retry_albums` in `data.yaml` tracks the known members so the app can wait for the whole group. Manual Web and Bot tasks leave the configuration’s retries unchanged.
 
+Pending Telegram uploads now store both numeric peer IDs in `retry_route` in `data.yaml`. Switching either peer or changing to downloads only pauses the rule until the original route is restored. Legacy plain `ids_to_retry` lists follow the current configuration. For old `retry_albums` without a route, stop the app and back up `data.yaml`. Confirm both original IDs before adding `retry_route: [numeric_source_id, numeric_destination_id]` to the matching chat entry. Leave it paused if unsure.
+
+`caption` filters read the original caption, including URLs and line breaks. File names still replace unsafe path characters. Update any expressions that relied on underscores replacing punctuation.
+
 An rclone dry run does not count as a successful upload. With deletion enabled, the app keeps the original and reports an upload failure if the destination points to the source or it cannot verify a separate copy.
 
 ### Forum topic selection and archiving

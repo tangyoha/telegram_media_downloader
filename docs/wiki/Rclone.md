@@ -51,6 +51,7 @@ The release image includes rclone. Follow the Docker guide for the first launch.
   ```
 
 - The default keeps local copies. A remote file with the same name will not be overwritten. If the application cannot confirm a match, it retains the local file. Check both copies before retrying.
+- When rclone skips an existing SFTP, FTP, SMB, WebDAV or S3-compatible destination, a matching hash alone cannot prove the files are independent. If automatic deletion is enabled, the app keeps the source and reports the upload as unsuccessful. Check the destination and keep automatic deletion off for shared storage.
 - With cloud uploads enabled, individual web downloads do not replay automatically after restart. The separate `after_upload_telegram_delete` setting applies to uploads to Telegram.
 
 ## Native installation

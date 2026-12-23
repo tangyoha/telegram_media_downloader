@@ -55,7 +55,7 @@ class BotDownloadFilters(IpcFixture):
         self.assertEqual(rule.download_filter, "file_size <= 100MB")
 
     async def test_link_and_batch_filter_the_same_album_caption(self):
-        self.rule(download_filter="caption != 'blocked_album'")
+        self.rule(download_filter="caption != 'blocked/album'")
         self.engine.content = [
             row(8, group_id="a", text="blocked/album"),
             row(9, group_id="a", text=""),
@@ -63,6 +63,22 @@ class BotDownloadFilters(IpcFixture):
         self.assertEqual(await self.batch(), [])
         await bot.download_from_link(self.bot, self.command("https://t.me/source/9"))
         self.assertEqual(self.queued_ids(), [])
+
+        # Only the file name gets the underscore, even for a sibling without a caption.
+        self.rule(download_filter="caption != 'blocked_album'")
+        self.app.file_name_prefix = ["message_id", "caption"]
+        await bot.download_from_bot(self.bot, self.command("/download https://t.me/source 8 10"))
+        await asyncio.gather(*self.download_bot.producers)
+        self.assertEqual(md.queue.qsize(), 2)
+        for mid in (8, 9):
+            message, node = md.queue.get_nowait()
+            md.queue.task_done()
+            self.assertEqual(message.id, mid)
+            self.assertEqual(message.download_caption, "blocked/album")
+            target, _, _ = await md._get_media_meta(
+                node.chat_id, message, message.media_info, message.media_info.kind
+            )
+            self.assertIn("blocked_album", target)
 
     async def test_forward_filters_the_original_post_and_queues_the_bot_copy(self):
         self.app.assign_config(
