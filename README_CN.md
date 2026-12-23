@@ -65,7 +65,7 @@ Web 界面默认跟随浏览器语言，支持简体中文、英语、俄语和�
 
 选择 [Windows 免安装包](#windows)、[Docker](#docker) 或 [源码运行](#源码运行)。**已有配置的用户先备份，保留原来的 `config.yaml` 和 `data.yaml`。**
 
-首次使用时，把[配置模板](./examples/config.example.yaml)和[进度模板](./examples/data.example.yaml)复制到工作目录，分别命名为 `config.yaml` 和 `data.yaml`。Windows 包内已提供这两个模板。
+首次使用时，把[配置模板](./examples/config.example.yaml)和[进度模板](./examples/data.example.yaml)复制到工作目录，分别命名为 `config.yaml` 和 `data.yaml`。各平台的免安装包内均有这两个模板。
 
 要用浏览器登录，先把下面的示例密码换成至少 12 个字符的独立随机密码，再保存到 `config.yaml`。管理密码只用于打开网页，请勿填写 Telegram 两步验证密码。`chat: []` 表示启动时不自动下载频道历史。
 
@@ -86,8 +86,8 @@ Web 默认关闭。启用后默认监听所有 IPv4 网卡（`0.0.0.0:5000`）�
 ```powershell
 $zip = 'telegram-media-downloader-3.0.0-windows-x64.zip'
 $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash
-$expected = (Get-Content -LiteralPath .\SHA256SUMS -Raw).Trim()
-if ($expected -eq "$hash  $zip") { 'SHA-256 OK' } else { throw 'SHA-256 mismatch' }
+$entry = @(Get-Content -LiteralPath .\SHA256SUMS | Where-Object { $_.EndsWith("  $zip") })
+if ($entry.Count -eq 1 -and $entry[0] -eq "$hash  $zip") { 'SHA-256 OK' } else { throw 'SHA-256 mismatch' }
 ```
 
 解压后保留整个 `tdl` 目录。首次安装时，在 `tdl` 内把 `config.example.yaml` 和 `data.example.yaml` 分别复制为 `config.yaml` 和 `data.yaml`，按上文完成配置。在 `tdl` 目录打开 PowerShell 运行以下命令。
@@ -98,6 +98,38 @@ if ($expected -eq "$hash  $zip") { 'SHA-256 OK' } else { throw 'SHA-256 mismatch
 ```
 
 检查通过并启动后，前往[本机管理页](http://127.0.0.1:5000/)。
+
+### Linux 和 macOS 免安装包
+
+[v3.0.0](https://github.com/tangyoha/telegram_media_downloader/releases/tag/v3.0.0) 只提供 Windows ZIP。后续在[发布页](https://github.com/tangyoha/telegram_media_downloader/releases)看到对应的压缩包时，下载同一版本的 `SHA256SUMS` 和下表中匹配的文件。四种包都是命令行程序，已包含 Python 和 Rust 引擎。
+
+| 系统 | 文件名后缀 |
+| --- | --- |
+| Linux x86_64 | `-linux-x64.tar.gz` |
+| Linux aarch64 | `-linux-arm64.tar.gz` |
+| macOS 苹果芯片 | `-macos-arm64.tar.gz` |
+| macOS 英特尔芯片 | `-macos-x64.tar.gz` |
+
+Linux 构建以 glibc 2.28 为兼容目标。macOS 包暂未使用 Apple Developer ID 签名或公证。在新目录中把 `archive` 改为下载的完整文件名，计算校验值。
+
+```sh
+archive='telegram-media-downloader-VERSION-linux-x64.tar.gz'
+if command -v sha256sum >/dev/null; then
+  sha256sum "$archive"
+else
+  shasum -a 256 "$archive"
+fi
+```
+
+对照 `SHA256SUMS` 中相同文件名的那一行，确认校验值一致后再解压。保留整个目录和里面的符号链接。
+
+```sh
+tar -xzf "$archive"
+cd tdl
+./tdl --check-runtime
+```
+
+检查通过后，按[快速开始](#快速开始)在 `tdl` 目录中配置两个模板，再运行 `./tdl`。升级时请保留原配置。
 
 ### Docker
 

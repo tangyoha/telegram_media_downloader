@@ -65,7 +65,7 @@ Please install and start https://github.com/tangyoha/telegram_media_downloader, 
 
 Choose [Windows](#windows), [Docker](#docker) or [a source checkout](#from-source). **When upgrading, back up and keep your existing `config.yaml` and `data.yaml`.**
 
-For a new installation, copy the [configuration template](./examples/config.example.yaml) to `config.yaml` and the [retry state template](./examples/data.example.yaml) to `data.yaml` in your working directory. The Windows bundle includes both templates.
+For a new installation, copy the [configuration template](./examples/config.example.yaml) to `config.yaml` and the [retry state template](./examples/data.example.yaml) to `data.yaml` in your working directory. The native bundles include both templates.
 
 To sign in from a browser, put the following in `config.yaml`. Replace the placeholder with a unique random password of at least 12 characters. This password unlocks the web app. Keep it separate from your Telegram two-step verification password. An empty `chat` list prevents automatic history downloads at startup.
 
@@ -86,8 +86,8 @@ Download the [Windows x64 ZIP](https://github.com/tangyoha/telegram_media_downlo
 ```powershell
 $zip = 'telegram-media-downloader-3.0.0-windows-x64.zip'
 $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash
-$expected = (Get-Content -LiteralPath .\SHA256SUMS -Raw).Trim()
-if ($expected -eq "$hash  $zip") { 'SHA-256 OK' } else { throw 'SHA-256 mismatch' }
+$entry = @(Get-Content -LiteralPath .\SHA256SUMS | Where-Object { $_.EndsWith("  $zip") })
+if ($entry.Count -eq 1 -and $entry[0] -eq "$hash  $zip") { 'SHA-256 OK' } else { throw 'SHA-256 mismatch' }
 ```
 
 Keep the entire `tdl` folder together. On a new install, copy `config.example.yaml` and `data.example.yaml` to `config.yaml` and `data.yaml` inside `tdl` and configure them as above. Open PowerShell in `tdl`.
@@ -98,6 +98,38 @@ Keep the entire `tdl` folder together. On a new install, copy `config.example.ya
 ```
 
 After the check succeeds and the app starts, open the [local web app](http://127.0.0.1:5000/).
+
+### Linux and macOS archives
+
+The [v3.0.0 release](https://github.com/tangyoha/telegram_media_downloader/releases/tag/v3.0.0) has a Windows ZIP only. For [releases](https://github.com/tangyoha/telegram_media_downloader/releases) with native archives, download `SHA256SUMS` and the file matching your system. These are terminal programs. They include Python and the Rust worker.
+
+| System | Filename ending |
+| --- | --- |
+| Linux x86_64 | `-linux-x64.tar.gz` |
+| Linux aarch64 | `-linux-arm64.tar.gz` |
+| macOS on Apple Silicon | `-macos-arm64.tar.gz` |
+| macOS on Intel | `-macos-x64.tar.gz` |
+
+Linux builds target glibc 2.28 or newer. macOS archives have no Apple Developer ID signature or notarization. In a new directory, set `archive` to the actual filename and compute its checksum.
+
+```sh
+archive='telegram-media-downloader-VERSION-linux-x64.tar.gz'
+if command -v sha256sum >/dev/null; then
+  sha256sum "$archive"
+else
+  shasum -a 256 "$archive"
+fi
+```
+
+Compare the result with the line for that filename in `SHA256SUMS`. Only extract after it matches. Keep the whole directory together, including symbolic links.
+
+```sh
+tar -xzf "$archive"
+cd tdl
+./tdl --check-runtime
+```
+
+If the check succeeds, follow [Quick start](#quick-start) to configure the two templates in `tdl`, then run `./tdl`. Keep your existing configuration when upgrading.
 
 ### Docker
 

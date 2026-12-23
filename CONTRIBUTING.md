@@ -33,7 +33,7 @@ From the project root, run the following checks in the activated environment. Th
 ```sh
 python -m ruff check module utils tests tools ci media_downloader.py setup.py
 python -m pytest -q tests
-python -m unittest discover -s ci -p test_engine_wheel.py -v
+python -m unittest discover -s ci -v
 ```
 
 `make check` runs the same Ruff command. The optional [pre-commit hook](./.pre-commit-config.yaml) runs the local Ruff installation on staged Python files. Follow [PEP 8](https://peps.python.org/pep-0008/), use type hints for new code, and document behavior that callers need to know.
@@ -65,7 +65,11 @@ Omit `--versions 3.12` to cover all five Python versions locally, or run `make t
 
 [Application CI](./.github/workflows/ci.yml) selects the engine source once for the entire run. Only a pull request with an unpublished engine can build the pinned candidate. If a release is partially available, CI waits for all five wheels. Public builds require matching SHA-256 digests from the release API and the installer index.
 
-CI covers Windows x64, Intel and Apple Silicon Macs, Linux AMD64 and Linux ARM64. It opens the unpacked Windows program, tests the desktop and mobile Web flows on Linux AMD64, and builds and tests the two native Docker images.
+CI builds a native ZIP for Windows x64 and separate tarballs for Linux x64, Linux ARM64, macOS Intel and macOS Apple Silicon. Each runner unpacks its archive, checks the executable headers, worker digest and web assets, then runs the runtime and web smoke tests. Linux builds run inside pinned manylinux_2_28 images and the resulting archives run again on Ubuntu. CI also tests desktop and mobile web flows on Linux AMD64 and builds both native Docker images.
+
+With Python 3.12 and uv on your PATH, run `python ci/verify.py bundle` on the target host. To reproduce the Linux baseline, run `bash ci/linux_bundle.sh linux-x64` or `bash ci/linux_bundle.sh linux-arm64` with Docker on the matching native machine. For a candidate engine append `--wheelhouse wheelhouse` to the command. Use a clean checkout. The archives and checksum file go to `dist/`.
+
+The `packages` job verifies all five artifacts and assembles `release-files`. A normal pull request exercises this step without publishing anything. The [tag workflow](./.github/workflows/publish.yml) verifies the manifest digest from that run and uploads the five tested archives and `SHA256SUMS`.
 
 ## Open a pull request
 

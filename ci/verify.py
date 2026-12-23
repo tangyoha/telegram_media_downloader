@@ -8,8 +8,11 @@ from pathlib import Path
 import runpy
 import shutil
 import subprocess
+import sys
 import tempfile
 import zipfile
+
+import bundles
 
 ROOT = Path(__file__).resolve().parents[1]
 APP = runpy.run_path(str(ROOT / "utils" / "__init__.py"))["__version__"]
@@ -45,7 +48,10 @@ def prepare(folder, minor, wheels, bundle):
     run("uv", "venv", "--python", minor, env)
     python = env / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
     install = ("uv", "pip", "install", "--python", python)
-    run(*install, "-r", "runtime-requirements.txt", "-r", "dev-requirements.txt")
+    requirements = ["-r", "runtime-requirements.txt"]
+    if not bundle:
+        requirements.extend(["-r", "dev-requirements.txt"])
+    run(*install, *requirements)
     flags = ["--only-binary", ":all:"]
     if wheels is not None:
         # uv can reuse an older wheel by name/version from --find-links.
@@ -121,27 +127,6 @@ def stage(folder):
     return tree
 
 
-def private_name(p):
-    name = p.name.lower()
-    return (
-        name in {"config.yaml", "data.yaml", "bot.yaml", ".env", "parsetab.py"}
-        or name.startswith(".env.")
-        or any(
-            token in name
-            for token in (
-                ".session",
-                ".dpapi",
-                ".vault",
-                ".sqlite",
-                ".db-",
-                ".key.",
-                ".log.",
-            )
-        )
-        or name.endswith((".key", ".db", ".log", ".pem", ".pfx", ".p12", ".env"))
-    )
-
-
 def source_install(folder, python, tree):
     # Install the app wheel in the same environment as its tested dependencies,
     # then run its console script from outside the source tree.
@@ -149,7 +134,7 @@ def source_install(folder, python, tree):
     run("uv", "build", "--wheel", "--out-dir", wheels, cwd=tree)
     (artifact,) = wheels.glob("*.whl")
     with zipfile.ZipFile(artifact) as z:
-        if any(private_name(Path(name)) for name in z.namelist()):
+        if any(bundles.private_name(Path(name)) for name in z.namelist()):
             raise RuntimeError("Unexpected private file in the application wheel")
     run("uv", "pip", "install", "--python", python, "--no-deps", artifact)
     run("uv", "pip", "check", "--python", python)
@@ -197,9 +182,7 @@ def test(folder, minor, python, lint):
     print(f"Application {APP} with {ENGINE} verified on CPython {minor}", flush=True)
 
 
-def windows(folder, python, out, worker_sha):
-    if os.name != "nt":
-        raise SystemExit("The Windows bundle requires a Windows runner")
+def build_bundle(folder, python, out, target, worker_sha):
     tree = stage(folder)
     run(
         python,
@@ -211,40 +194,32 @@ def windows(folder, python, out, worker_sha):
         cwd=tree,
     )
     bundle = tree / "dist/tdl"
-    for name in ("config", "config.full", "data"):
-        shutil.copyfile(
-            tree / "examples" / (name + ".example.yaml"),
-            bundle / (name + ".example.yaml"),
-        )
-    for p in bundle.rglob("*"):
-        if p.is_symlink() or private_name(p):
-            raise RuntimeError("Unexpected private file in the bundle")
-    out.mkdir(exist_ok=True, parents=True)
-    target = out / f"telegram-media-downloader-{APP}-windows-x64.zip"
-    shutil.make_archive(
-        str(target.with_suffix("")), "zip", root_dir=bundle.parent, base_dir="tdl"
-    )
-    with zipfile.ZipFile(target) as z:
-        z.extractall(folder / "unpacked")
-    worker = folder / "unpacked/tdl/_internal/tmd_grammers/_bin/tdl-rust.exe"
-    if hashlib.sha256(worker.read_bytes()).hexdigest() != worker_sha:
-        raise RuntimeError("Bundled worker differs from the verified installation")
-    exe = folder / "unpacked/tdl/tdl.exe"
+    for name in bundles.EXAMPLES:
+        shutil.copyfile(tree / "examples" / name, bundle / name)
+    archive = bundles.pack(bundle, out, APP, target)
+    test_bundle(folder, python, archive, target, worker_sha)
+
+
+def test_bundle(folder, python, archive, target, worker_sha=None):
+    bundles.verify_checksum(archive)
+    root = bundles.unpack(archive, folder / "unpacked")
+    exe = bundles.check_tree(root, target, worker_sha)
     run(exe, "--check-runtime", cwd=folder)
     run(python, ROOT / "ci/web_smoke.py", "--exe", exe, cwd=folder)
-    (out / "SHA256SUMS").write_text(
-        hashlib.sha256(target.read_bytes()).hexdigest() + "  " + target.name + "\n",
-        encoding="ascii",
-        newline="\n",
-    )
+    print(f"Verified {archive.name} ({bundles.sha256(archive)})", flush=True)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("phase", choices=["test", "windows", "check-tag"])
+    parser.add_argument(
+        "phase",
+        choices=["test", "windows", "bundle", "test-bundle", "collect", "check-tag"],
+    )
     parser.add_argument("--versions", nargs="+", choices=VERSIONS, default=VERSIONS)
     parser.add_argument("--wheelhouse", type=Path)
     parser.add_argument("--out", type=Path, default=ROOT / "dist")
+    parser.add_argument("--target", choices=bundles.TARGETS)
+    parser.add_argument("--artifacts", type=Path)
     parser.add_argument("--tag")
     args = parser.parse_args()
     if (ROOT / "requirements-rust.txt").read_text(
@@ -255,9 +230,21 @@ def main():
         if args.tag != "v" + APP:
             raise SystemExit("Mismatched release tag")
         return
+    if args.phase == "collect":
+        if not args.artifacts:
+            parser.error("collect requires --artifacts")
+        bundles.collect(args.artifacts, args.out, APP)
+        return
+    if args.phase == "windows":
+        args.phase = "bundle"
+        args.target = "windows-x64"
+    if args.phase != "test":
+        target = bundles.native_target()
+        if args.target and args.target != target:
+            parser.error(f"Expected {args.target}, got {target}")
     os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
     os.environ["PYTHONUTF8"] = "1"
-    for minor in ["3.12"] if args.phase == "windows" else args.versions:
+    for minor in args.versions if args.phase == "test" else ["3.12"]:
         with tempfile.TemporaryDirectory(prefix="tmd-") as scratch:
             folder = Path(scratch)
             for k in (
@@ -270,13 +257,17 @@ def main():
                 os.environ.pop(k, None)
             os.environ["TMD_PROFILE_DIR"] = str(folder / "absent")
             os.environ["TMD_KEY_FILE"] = str(folder / "absent" / "key")
+            if args.phase == "test-bundle":
+                archive = args.out.resolve() / bundles.archive_name(APP, target)
+                test_bundle(folder, sys.executable, archive, target)
+                return
             python, worker_sha = prepare(
-                folder, minor, args.wheelhouse, args.phase == "windows"
+                folder, minor, args.wheelhouse, args.phase == "bundle"
             )
             if args.phase == "test":
                 test(folder, minor, python, minor == args.versions[0])
             else:
-                windows(folder, python, args.out.resolve(), worker_sha)
+                build_bundle(folder, python, args.out.resolve(), target, worker_sha)
 
 
 if __name__ == "__main__":
