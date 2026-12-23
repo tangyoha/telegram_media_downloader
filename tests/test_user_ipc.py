@@ -459,6 +459,53 @@ class UserTests(IpcFixture):
             self.assertIs(status, DownloadStatus.FailedDownload)
             self.assertEqual(e.download.await_count, 7)
 
+    async def test_restart_filters_old_retries_by_caption_and_date(self):
+        """A persisted retry must still match the configured media filter (#155)."""
+        engine = await self.connected()
+        rule = self.rule(
+            last_read_message_id=272,
+            end_message_id=273,
+            download_filter=(
+                "caption == r'.*#sample.*' and "
+                "(message_date >= 2024-08-31 00:00:00 and "
+                "message_date <= 2024-09-25 00:00:00)"
+            ),
+        )
+        rule.ids_to_retry = [268, 269, 270, 271, 272]
+        self.app.update_config()
+        self.app.load_config()
+        rule = self.app.chat_download_config["source"]
+        self.assertEqual(rule.ids_to_retry, [268, 269, 270, 271, 272])
+        # Mid-month timestamps avoid any dependency on the host time zone.
+        september = 1726358400
+        engine.content = [
+            row(268, text="#sample", date=september - 31 * 86400),
+            row(269, text="unrelated", date=september),
+            row(270, text="match #sample", date=september),
+            row(271, text="#sample", date=september + 31 * 86400),
+            row(272, text="unrelated", date=september),
+            row(273, text="new #sample", date=september),
+        ]
+        await md.download_all_chat(self.client)
+        self.assertFalse(self.app.download_failed)
+        self.assertEqual(engine.messages.await_args.args, (SRC, [268, 269, 270, 271]))
+        self.assertEqual(md.queue.qsize(), 2)
+        for expected in (270, 273):
+            message, node = md.queue.get_nowait()
+            try:
+                self.assertEqual(message.id, expected)
+                await md.consume_download(self.client, message, node)
+            finally:
+                md.queue.task_done()
+        self.assertEqual(
+            [c.args[1] for c in engine.download.await_args_list], [270, 273]
+        )
+        self.app.update_config()
+        self.app.load_config()
+        rule = self.app.chat_download_config["source"]
+        self.assertEqual(rule.ids_to_retry, [])
+        self.assertEqual(rule.last_read_message_id, 274)
+
     async def test_inclusive_range_and_out_of_order_retry_never_skips_history(self):
         e = await self.connected()
         rule = self.rule()
