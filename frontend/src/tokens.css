@@ -1,0 +1,49 @@
+/* Shared defaults. Keep page geometry and responsive overrides with each view. */
+:root {
+  --paper: #fff;
+  --ink: #191c21;
+  --text: #272b32;
+  --muted: #636b77;
+  --faint: #737b86;
+  --line: #e5e7eb;
+  --hair: #eceef1;
+  --wash: #edf5ff;
+  --soft: #f5f6f8;
+  --field: #d9dde3;
+  --blue: #116ad5;
+  --primary: #1574ee;
+  --bright: #2183ff;
+  --hover: #1066da;
+  --danger: #bf402e;
+  --warn-bg: #fff3f3;
+  --green: #08775e;
+
+  --page: min(1232px, 92vw);
+  --mast: 70px;
+  --control-radius: 10px;
+  --button-height: 39px;
+  --lift: 0 0 0 1px #16233716, 0 2px 4px #16233705, 0 5px 14px #16233706;
+  --lip: 0 0 0 1px #1b29371f, 0 1px 2px #1b29370d;
+  --panel: 0 0 0 1px #202d4214, 0 3px 7px #2129360c, 0 12px 36px -6px #21293622;
+
+  --out: cubic-bezier(0.23, 1, 0.32, 1);
+  --drawer: cubic-bezier(0.32, 0.72, 0, 1);
+  --press-duration: 90ms;
+  --feedback-duration: 125ms;
+  --tab-duration: 270ms;
+  --sheet-duration: 460ms;
+
+  font-family:
+    'Segoe UI Variable Text', 'Segoe UI', 'PingFang SC', 'Microsoft YaHei UI', 'Microsoft YaHei',
+    system-ui, sans-serif;
+  color: var(--ink);
+  background: var(--paper);
+  font-size: 16px;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+  -webkit-font-smoothing: antialiased;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+  text-rendering: optimizeLegibility;
+  color-scheme: light;
+}

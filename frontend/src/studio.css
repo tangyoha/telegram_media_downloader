@@ -1,39 +1,4 @@
 /* Light surfaces for the queue, editor and account. */
-:root {
-  --canvas: #fff;
-  --ink: #191c21;
-  --text: #272b32;
-  --muted: #636b77;
-  --weak: #717884;
-  --faint: #737b86;
-  --line: #e5e7eb;
-  --hair: #eceef1;
-  --wash: #edf5ff;
-  --soft: #f5f6f8;
-  --field: #d9dde3;
-  --blue: #116ad5;
-  --primary: #1574ee;
-  --bright: #2183ff;
-  --hover: #1066da;
-  --danger: #bf402e;
-  --green: #08775e;
-  --warn: #96590b;
-  --phonePad: 16px;
-  --page: min(1232px, 92vw);
-  --mast: 70px;
-  --lift: 0 0 0 1px #16233716, 0 2px 4px #16233705, 0 5px 14px #16233706;
-  --lip: 0 0 0 1px #1b29371f, 0 1px 2px #1b29370d;
-  --panel: 0 0 0 1px #202d4214, 0 3px 7px #2129360c, 0 12px 36px -6px #21293622;
-  --out: cubic-bezier(0.23, 1, 0.32, 1);
-  --travel: cubic-bezier(0.77, 0, 0.175, 1);
-  --drawer: cubic-bezier(0.32, 0.72, 0, 1);
-  font-family:
-    'Segoe UI Variable Text', 'Segoe UI', 'PingFang SC', 'Microsoft YaHei UI', 'Microsoft YaHei',
-    system-ui, sans-serif;
-  font-variant-numeric: tabular-nums;
-  -webkit-text-size-adjust: 100%;
-  text-size-adjust: 100%;
-}
 html {
   overscroll-behavior: none;
   scroll-padding-top: 16px;
@@ -274,23 +239,6 @@ h3 {
   padding: 5px 9px;
   border-radius: 7px;
 }
-.btn {
-  font-weight: 550;
-  border-radius: 10px;
-}
-.btn.primary {
-  background: linear-gradient(0deg, #085edc18, #ffffff10), var(--primary);
-  box-shadow:
-    inset 0 1px 0 #ffffff2e,
-    inset 0 0 0 1px #0a50bf40,
-    0 1px 2px #0a50bf25;
-  color: #fff;
-}
-.btn.plain {
-  border: 0;
-  box-shadow: var(--lip);
-  background: white;
-}
 .choices {
   box-shadow: var(--panel);
   border: 0;
@@ -484,10 +432,6 @@ h3 {
     background: #ffffff18;
     color: white;
   }
-  .btn.primary:hover:enabled {
-    background-color: var(--hover);
-  }
-  .btn.plain:hover:enabled,
   .settings-title .yaml-btn:hover {
     background: #f8f9fb;
   }
