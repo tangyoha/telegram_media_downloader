@@ -58,7 +58,7 @@ async def smoke():
     with tempfile.TemporaryDirectory() as folder:
         base=Path(folder)
         config=base/"rclone.conf"
-        config.touch()
+        config.write_text(f"[aliaslocal]\\ntype = alias\\nremote = {base/'local'}\\n")
         os.environ["RCLONE_CONFIG"]=str(config)
         source=base/"local"
         remote=base/"remote"
@@ -69,6 +69,15 @@ async def smoke():
         async def upload():
             return await CloudDrive.upload_file(cfg, str(source), str(original))
         original.write_bytes(b"first")
+        alias=base/"alias"
+        alias.symlink_to(source,target_is_directory=True)
+        cfg.after_upload_file_delete=True
+        for dest in (str(source),str(alias),"aliaslocal:"):
+            cfg.remote_dir=dest
+            assert not await upload(), dest
+            assert original.read_bytes()==b"first"
+        cfg.after_upload_file_delete=False
+        cfg.remote_dir=str(remote)
         assert await upload()
         assert copy.read_bytes()==original.read_bytes()==b"first"
         assert await upload()

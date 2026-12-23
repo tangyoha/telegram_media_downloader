@@ -87,10 +87,34 @@ def _matches(source, metadata):
     return False
 
 
-async def _rclone(config, path, folder, callback, args):
+async def _rclone_json(config: CloudDriveConfig, *args: str) -> dict:
+    query = await asyncio.create_subprocess_exec(
+        config.rclone_path,
+        *args,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL,
+    )
+    try:
+        result, _ = await query.communicate()
+    finally:
+        if query.returncode is None:
+            try:
+                query.kill()
+            except ProcessLookupError:
+                pass
+            await query.communicate()
+    return json.loads(result) if query.returncode == 0 else {}
+
+
+async def _rclone(config, path, folder, callback, args, *, source: Path):
     # This is a single source file. rclone creates the remote directory.
     # File names and destination arguments must never go through a shell.
     target = folder.rstrip("/") + "/" + path.name
+    # A Windows drive letter is not an rclone remote. samefile also catches
+    # hard links and different mount paths referring to the same local file.
+    local = bool(Path(target).drive) or ":" not in target.partition("/")[0]
+    if local and Path(target).exists() and Path(target).samefile(source):
+        return False
     process = await asyncio.create_subprocess_exec(
         config.rclone_path,
         "copyto",
@@ -144,8 +168,8 @@ async def _rclone(config, path, folder, callback, args):
         return False
     # --ignore-existing can report zero checks even for an existing file.
     # A skipped destination may be a different file with the same size.
-    query = await asyncio.create_subprocess_exec(
-        config.rclone_path,
+    metadata = await _rclone_json(
+        config,
         "lsjson",
         "--stat",
         "--hash",
@@ -155,21 +179,22 @@ async def _rclone(config, path, folder, callback, args):
         "sha1",
         "--",
         target,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.DEVNULL,
     )
-    try:
-        result, _ = await query.communicate()
-    finally:
-        if query.returncode is None:
-            try:
-                query.kill()
-            except ProcessLookupError:
-                pass
-            await query.communicate()
-    return query.returncode == 0 and await asyncio.to_thread(
-        _matches, path, json.loads(result)
-    )
+    if not await asyncio.to_thread(_matches, path, metadata):
+        return False
+    if local:
+        return not Path(target).samefile(source)
+    # A named remote may be an alias for the download directory. Ask rclone
+    # for its resolved folder only on a skip, never trust a hash of the source
+    # itself as evidence that there is a second copy.
+    backend = await _rclone_json(config, "backend", "features", "--", folder)
+    is_local = backend.get("Features", {}).get("IsLocal")
+    if is_local is False:
+        return True
+    root = backend.get("Root")
+    if is_local is not True or not root or not Path(root).is_absolute():
+        return False
+    return not (Path(root) / path.name).samefile(source)
 
 
 def _aligo(config, path, folder):
@@ -222,7 +247,12 @@ class CloudDrive:
                     path = await asyncio.to_thread(_compress, source, temp)
                 if drive_config.upload_adapter == "rclone":
                     ok = await _rclone(
-                        drive_config, path, folder, progress_callback, progress_args
+                        drive_config,
+                        path,
+                        folder,
+                        progress_callback,
+                        progress_args,
+                        source=source,
                     )
                 elif drive_config.upload_adapter == "aligo":
                     ok = await asyncio.to_thread(_aligo, drive_config, path, folder)
