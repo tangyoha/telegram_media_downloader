@@ -5,6 +5,10 @@ on:
     branches: [master]
   workflow_dispatch:
   workflow_call:
+    outputs:
+      checksums_sha256:
+        description: SHA-256 of the verified release manifest
+        value: ${{ jobs.packages.outputs.checksums_sha256 }}
     inputs:
       save_images:
         type: boolean
@@ -28,8 +32,8 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
-      - name: Test partial releases and source selection
-        run: python -m unittest discover -s ci -p test_engine_wheel.py -v
+      - name: Test engine selection, archive safety and release assembly
+        run: python -m unittest discover -s ci -v
       - name: Select one engine source for all five targets
         id: select
         run: python -I ci/engine_wheel.py --select
@@ -39,11 +43,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {runner: ubuntu-24.04, docker: amd64}
-          - {runner: ubuntu-24.04-arm, docker: arm64}
-          - {runner: windows-2025, docker: ''}
-          - {runner: macos-15-intel, docker: ''}
-          - {runner: macos-15, docker: ''}
+          - {runner: ubuntu-24.04, target: linux-x64, docker: amd64}
+          - {runner: ubuntu-24.04-arm, target: linux-arm64, docker: arm64}
+          - {runner: windows-2025, target: windows-x64, docker: ''}
+          - {runner: macos-15-intel, target: macos-x64, docker: ''}
+          - {runner: macos-15, target: macos-arm64, docker: ''}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 35
     defaults:
@@ -51,6 +55,7 @@ jobs:
         shell: bash
     env:
       PYTHONUTF8: '1'
+      TARGET: ${{ matrix.target }}
       ARCH: ${{ matrix.docker }}
       ENGINE_SOURCE: ${{ needs.engine.outputs.source }}
     steps:
@@ -93,20 +98,23 @@ jobs:
             args+=(--wheelhouse wheelhouse)
           fi
           python ci/verify.py test "${args[@]}"
-      - name: Verify the unzipped Windows bundle
-        if: runner.os == 'Windows'
+      - name: Build, extract and smoke-test the native application archive
         run: |
           args=()
           if [[ "$ENGINE_SOURCE" == candidate ]]; then
             python -I ci/engine_wheel.py --check
             args+=(--wheelhouse wheelhouse)
           fi
-          python ci/verify.py windows "${args[@]}"
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            bash ci/linux_bundle.sh "$TARGET" "${args[@]}"
+          else
+            python ci/verify.py bundle --target "$TARGET" "${args[@]}"
+          fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: runner.os == 'Windows'
         with:
-          name: windows-app
+          name: ${{ matrix.target == 'windows-x64' && 'windows' || matrix.target }}-app
           path: dist/
+          compression-level: 0
           if-no-files-found: error
           retention-days: ${{ github.ref_type == 'tag' && 7 || 1 }}
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -136,4 +144,40 @@ jobs:
           path: tmd-${{ matrix.docker }}.tar.gz
           if-no-files-found: error
           compression-level: 0
+          retention-days: ${{ github.ref_type == 'tag' && 7 || 1 }}
+
+  packages:
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      checksums_sha256: ${{ steps.assemble.outputs.checksums_sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: '*-app'
+          path: incoming
+          merge-multiple: false
+          digest-mismatch: error
+      - name: Assemble the five tested bundles and a single checksum manifest
+        id: assemble
+        shell: bash
+        run: |
+          set -euo pipefail
+          python ci/verify.py collect --artifacts incoming --out dist
+          cd dist
+          sha256sum --strict --check SHA256SUMS
+          echo "checksums_sha256=$(sha256sum SHA256SUMS | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-files
+          path: dist/
+          compression-level: 0
+          if-no-files-found: error
           retention-days: ${{ github.ref_type == 'tag' && 7 || 1 }}

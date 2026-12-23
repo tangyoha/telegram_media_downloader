@@ -21,7 +21,7 @@
 
 把 Telegram 消息链接粘贴到网页，就能将照片、视频和文件保存到本机。也可以批量下载频道历史、用自己的 Bot 接收任务，或将文件上传到网盘。
 
-**[Windows](#windows) · [Docker](#docker) · [macOS / Linux](#源码运行) · [第一次下载](#第一次下载) · [升级到 3.0](https://github.com/tangyoha/telegram_media_downloader/wiki/Upgrade-3.0) · [中文教程](https://github.com/tangyoha/telegram_media_downloader/wiki/Home)**
+**[Windows](#windows) · [Docker](#docker) · [Linux 和 macOS](#linux-和-macos) · [源码](#源码运行) · [第一次下载](#第一次下载) · [升级到 3.0](https://github.com/tangyoha/telegram_media_downloader/wiki/Upgrade-3.0) · [中文教程](https://github.com/tangyoha/telegram_media_downloader/wiki/Home)**
 
 > [正式版 3.0.0](https://github.com/tangyoha/telegram_media_downloader/releases/tag/v3.0.0) 的安装包和镜像需要先准备配置。[按正式版安装](https://github.com/tangyoha/telegram_media_downloader/wiki/Home)　以下免配置启动和多语言界面为下一版预览。
 
@@ -52,6 +52,48 @@
 将 Windows x64 ZIP 完整解压到可写目录，双击 **`tdl.exe`**。保留终端窗口，浏览器会自动打开。管理密码在同目录的 `config.yaml` 中，找到 `web_login_secret` 即可。
 
 [Windows 下载与校验](https://github.com/tangyoha/telegram_media_downloader/wiki/Windows) · [下一步，登录并下载](#第一次下载)
+
+<details>
+<summary>用 PowerShell 和 SHA256SUMS 校验 ZIP</summary>
+
+将同一次构建的两个文件放在一起，把 `VERSION` 换成实际版本号，再运行以下命令。校验通过后再解压。
+
+```powershell
+$zip = 'telegram-media-downloader-VERSION-windows-x64.zip'
+$hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash
+$entry = @(Get-Content -LiteralPath .\SHA256SUMS | Where-Object { $_.EndsWith("  $zip") })
+if ($entry.Count -eq 1 -and $entry[0] -eq "$hash  $zip") { 'SHA-256 OK' } else { throw 'SHA-256 mismatch' }
+```
+
+</details>
+
+### Linux 和 macOS
+
+新包已内置 Python 和 Rust 引擎。[3.0.0 正式版](https://github.com/tangyoha/telegram_media_downloader/releases/tag/v3.0.0) 只提供 Windows 独立包。在提供以下文件的[发布页](https://github.com/tangyoha/telegram_media_downloader/releases)下载与系统匹配的压缩包和 `SHA256SUMS`。
+
+| 系统 | x64（Intel 或 AMD） | ARM64 |
+| --- | --- | --- |
+| Linux，glibc 2.28 及以上 | `-linux-x64.tar.gz` | `-linux-arm64.tar.gz` |
+| macOS | `-macos-x64.tar.gz` | `-macos-arm64.tar.gz`（Apple Silicon） |
+
+macOS 包未经 Apple Developer ID 签名或公证。将两个文件放在新建的可写目录，把 `archive` 改成实际文件名。
+
+```sh
+archive='telegram-media-downloader-VERSION-linux-x64.tar.gz'
+if command -v sha256sum >/dev/null; then
+  sha256sum "$archive"
+else
+  shasum -a 256 "$archive"
+fi
+```
+
+将结果和 `SHA256SUMS` 中对应文件名的哈希值比对。一致后再执行下面的命令，保留完整的 `tdl` 目录和符号链接。
+
+```sh
+tar -xzf "$archive" && cd tdl && ./tdl --check-runtime && ./tdl
+```
+
+打开终端显示的网址，在 `tdl/config.yaml` 查看 `web_login_secret`。[登录并下载](#第一次下载)
 
 ### Docker
 
