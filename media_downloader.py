@@ -360,7 +360,12 @@ async def download_task(
         client, message, app.media_types, app.file_formats, node
     )
 
-    if app.enable_download_txt and message.text and not message.media:
+    if (
+        download_status is DownloadStatus.SkipDownload
+        and app.enable_download_txt
+        and message.text
+        and not message.media
+    ):
         download_status, file_name = await save_msg_to_file(
             app, node.chat_id, message, web_job=node.web_job
         )

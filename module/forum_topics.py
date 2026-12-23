@@ -5,6 +5,8 @@ import re
 import sqlite3
 import unicodedata
 from collections import OrderedDict
+from itertools import count
+from secrets import randbelow
 from time import monotonic
 
 from utils.format import validate_title
@@ -69,6 +71,9 @@ class ForumTopics:
         self.journal = getattr(client, "journal", None)
         self.names = OrderedDict()
         self.pages = OrderedDict()
+        # Keep the Web API numeric and increasing, but never reuse the same
+        # page number after a refresh. Start each client in a fresh range.
+        self.offsets = count(randbelow(1 << 30) + 1)
         self.folders = OrderedDict()
         self.previews = OrderedDict()
         self.lock = asyncio.Lock()
@@ -87,21 +92,23 @@ class ForumTopics:
             cache.popitem(last=False)
 
     def folder(self, chat, topic, title, mode, *, reserve):
+        if mode == "id":
+            return f"Topic_{topic}"
+        if not self.current() or self.journal is None:
+            if reserve:
+                raise ValueError("topic_folder_unavailable")
+            return f"Topic_{topic}"
         key = (chat, topic, mode)
         if key in self.folders:
             return self.folders[key]
         if not reserve and (key, title) in self.previews:
             return self.previews[key, title]
         preferred = folder_name(topic, title, mode)
-        if mode == "id":
-            return preferred
-        if not self.current() or self.journal is None:
-            return f"Topic_{topic}"
         try:
             db = self.journal.db
             with self.journal.transaction():
                 if self.journal.account != self.owner:
-                    return f"Topic_{topic}"
+                    raise sqlite3.DatabaseError("wrong_account")
                 if not self.ready:
                     db.execute("""CREATE TABLE IF NOT EXISTS forum_folders (
                         owner INTEGER, chat INTEGER, topic INTEGER, mode TEXT,
@@ -120,7 +127,7 @@ class ForumTopics:
                         or preferred.rstrip(". ") != preferred
                         or validate_title(preferred) != preferred
                     ):
-                        return f"Topic_{topic}"
+                        raise sqlite3.DatabaseError("invalid_topic_folder")
                 else:
                     suffix = 0
                     base = preferred
@@ -144,35 +151,51 @@ class ForumTopics:
             self._put(self.folders, key, preferred)
             return preferred
         except sqlite3.Error:
-            # A journal failure must not cause two named topics to share a folder.
+            # A title such as "Topic_42" can already belong to another topic.
+            # Preview a fallback, but never write into an unverified directory.
             self.ready = False
+            if reserve:
+                raise ValueError("topic_folder_unavailable") from None
             return f"Topic_{topic}"
 
-    def _discard_pages(self, chat, query, topic):
-        """Drop one cursor chain without disturbing other searches or title lookups."""
-        for key in tuple(self.pages):
-            if key[0] == chat and key[1] == query and key[3] == topic:
-                del self.pages[key]
+    def _chain(self, scope):
+        """Most recent window first, within one chat, query and topic."""
+        for key in reversed(self.pages):
+            if key[:3] == scope:
+                yield key
+
+    def _discard_pages(self, scope):
+        for key in tuple(self._chain(scope)):
+            del self.pages[key]
 
     async def page(self, chat, query="", offset=0, *, topic=None):
         """Expose numeric offsets only for cursors returned by this account."""
         async with self.lock:
             if not self.current():
                 raise ValueError("user_session_closed")
-            key = (chat, query, offset, topic)
+            scope = (chat, query, topic)
+            key = (*scope, offset)
             cached = self.pages.get(key)
             if cached and cached[0] > monotonic():
                 return cached[1]
             cursor = None
             if offset:
-                prev = self.pages.get((chat, query, offset - 1, topic))
+                # Accept only the token returned by a still-live predecessor.
+                prev = next(
+                    (
+                        self.pages[k]
+                        for k in self._chain(scope)
+                        if self.pages[k][1]["offset"] == offset
+                    ),
+                    None,
+                )
                 if not prev or prev[0] <= monotonic() or not prev[2]:
                     raise ValueError("invalid_offset")
                 cursor = prev[2]
             else:
                 # Later pages can outlive page zero after a refresh or eviction.
                 # Their numeric offsets belong to the previous Telegram order.
-                self._discard_pages(chat, query, topic)
+                self._discard_pages(scope)
             rows = []
             next_cursor = None
             limited = False
@@ -199,7 +222,7 @@ class ForumTopics:
                 if offset:
                     # The picker retries from page zero. Never reuse a failed
                     # cursor or substitute cached names for a continuation.
-                    self._discard_pages(chat, query, topic)
+                    self._discard_pages(scope)
                     raise
                 # A forum may still have downloadable messages after a topic
                 # was deleted, or when Telegram denies the list request.
@@ -219,7 +242,7 @@ class ForumTopics:
             result = dict(
                 topics=[dict(id=tid, name=name) for tid, name in rows],
                 more=bool(next_cursor),
-                offset=offset + 1,
+                offset=next(self.offsets) if next_cursor else 0,
                 limited=limited,
             )
             self._put(self.pages, key, (expiry, result, next_cursor), 64)
@@ -227,16 +250,32 @@ class ForumTopics:
 
     async def resolve(self, chat, topic):
         key = (chat, topic)
-        if self.names.get(key, (0,))[0] <= monotonic():
-            initial = await self.page(chat)
-            if (
-                self.names.get(key, (0,))[0] <= monotonic()
-                and initial["more"]
-                and not initial["limited"]
-            ):
-                await self.page(chat, topic=topic)
-            if self.names.get(key, (0,))[0] <= monotonic():
-                self._put(self.names, key, (monotonic() + 60, f"Topic_{topic}"))
+
+        def missing():
+            return self.names.get(key, (0,))[0] <= monotonic()
+
+        if not self.current():
+            raise ValueError("user_session_closed")
+        if not missing():
+            return self.names[key][1]
+        initial = await self.page(chat)
+        if missing() and initial["more"]:
+            # Load at most one additional window per miss. Other messages
+            # and the picker reuse it. Sparse lookups still have an ID
+            # fallback instead of walking a large forum to its end.
+            latest = next(self._chain((chat, "", None)), None)
+            offset = self.pages[latest][1]["offset"] if latest else 0
+            if offset:
+                try:
+                    await self.page(chat, offset=offset)
+                except Exception:
+                    # An expired SDK window should not abort a download.
+                    if not self.current():
+                        raise
+        if missing() and not initial["limited"]:
+            await self.page(chat, topic=topic)
+        if missing():
+            self._put(self.names, key, (monotonic() + 60, f"Topic_{topic}"))
         return self.names[key][1]
 
 

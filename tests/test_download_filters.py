@@ -334,6 +334,72 @@ class WebFilterTests(IpcFixture):
             self.assertEqual(await self.tasks.dispatch("topics", search), other)
             self.assertEqual(self.engine.forum_topics.await_count, 5)
 
+    async def test_background_refresh_cannot_advance_a_stale_picker(self):
+        self.forum()
+        self.engine.forum_topics.side_effect = [
+            dict(topics=[dict(id=1, title="First")], next="old"),
+            dict(topics=[dict(id=2, title="Second")], next="new"),
+            dict(topics=[dict(id=1, title="First")], next=None),
+        ]
+        body = dict(peer="source")
+        with patch("module.forum_topics.monotonic", return_value=0) as now:
+            first = await self.tasks.dispatch("topics", body)
+            now.return_value = 301
+            self.assertEqual(await catalog(self.client).resolve(SRC, 2), "Second")
+            with self.assertRaises(WebError):
+                await self.tasks.dispatch("topics", dict(body, offset=first["offset"]))
+            fresh = await self.tasks.dispatch("topics", body)
+            self.assertNotEqual(first["offset"], fresh["offset"])
+            second = await self.tasks.dispatch(
+                "topics", dict(body, offset=fresh["offset"])
+            )
+            self.assertEqual(
+                [t["id"] for t in fresh["topics"] + second["topics"]], [2, 1]
+            )
+            self.assertEqual(self.engine.forum_topics.await_count, 3)
+
+    async def test_folder_failure_stops_text_and_media_until_retry(self):
+        self.forum()
+        store = catalog(self.client)
+        self.assertEqual(
+            store.folder(SRC, 5, "Topic_42", "name", reserve=True), "Topic_42"
+        )
+        self.engine.content = [
+            forum_row(101, 42, kind=None, text="text"),
+            forum_row(102, 42),
+        ]
+        self.app.enable_download_txt = True
+        archive = dict(mode="name", order=["topic"])
+        db = self.client.journal.db
+        db.execute("""CREATE TRIGGER block_folder BEFORE INSERT ON forum_folders
+                      BEGIN SELECT RAISE(ABORT, 'write failed'); END""")
+        failed = {}
+        for mid in (101, 102):
+            job = await self.produce(msg=mid, archive=archive)
+            await self.drain()
+            self.assertEqual(job.snapshot()["results"]["failed"], 1)
+            failed[mid] = job.history
+        self.assertFalse(any(p.is_file() for p in Path(self.app.save_path).rglob("*")))
+        self.engine.download.assert_not_awaited()
+        db.execute("DROP TRIGGER block_folder")
+        for mid, history in failed.items():
+            response = await self.tasks.dispatch(
+                "history",
+                dict(
+                    action="retry",
+                    history=history,
+                    confirm=True,
+                    ids=[mid],
+                    key=uuid4().hex,
+                ),
+            )
+            job = self.tasks.jobs[response["ids"][0]]
+            await job.runner
+            await self.drain()
+            self.assertEqual(job.snapshot()["results"]["saved"], 1)
+            file = self.tasks.ledger.lookup(job.history, mid)["path"]
+            self.assertEqual(Path(file).parent, Path("风光摄影"))
+
     async def test_expired_web_topic_offset_can_restart_from_first_page(self):
         self.forum()
         self.engine.forum_topics.side_effect = [
@@ -385,18 +451,89 @@ class WebFilterTests(IpcFixture):
                     self.engine.forum_topics.await_args.kwargs["cursor"], "new"
                 )
 
-    async def test_expired_topic_outside_first_page_is_refreshed_by_id(self):
+    async def test_expired_topic_outside_prefetched_pages_is_refreshed_by_id(self):
         self.forum()
         cache = catalog(self.client)
         cache.names[SRC, 19] = (0, "Old name")
         self.engine.forum_topics.side_effect = [
             dict(topics=[dict(id=1, title="General")], next="next-page"),
+            dict(topics=[dict(id=2, title="Other")], next="third-page"),
             dict(topics=[dict(id=19, title="New name")], next=None),
         ]
         self.assertEqual(await cache.resolve(SRC, 19), "New name")
         self.assertEqual(self.engine.forum_topics.await_args.kwargs["ids"], [19])
         self.assertEqual(await cache.resolve(SRC, 19), "New name")
-        self.assertEqual(self.engine.forum_topics.await_count, 2)
+        self.assertEqual(self.engine.forum_topics.await_count, 3)
+
+    async def test_single_page_missing_a_topic_can_still_resolve_its_id(self):
+        self.forum()
+        self.engine.forum_topics.side_effect = [
+            dict(topics=[dict(id=1, title="General")], next=None),
+            dict(topics=[dict(id=19, title="Just created")], next=None),
+        ]
+        cache = catalog(self.client)
+        await cache.page(SRC)
+        self.assertEqual(await cache.resolve(SRC, 19), "Just created")
+        self.assertEqual(self.engine.forum_topics.await_args.kwargs["ids"], [19])
+
+    async def test_resolve_many_topics_shares_paged_windows_with_picker(self):
+        self.forum()
+
+        async def window(chat, *, ids, query, cursor, limit):
+            start = int(cursor or 0)
+            stop = min(207, start + 64)
+            return dict(
+                topics=[
+                    dict(id=i, title=f"Topic {i}")
+                    for i in ids or range(start + 1, stop + 1)
+                ],
+                next=str(stop) if not ids and stop < 207 else None,
+            )
+
+        self.engine.forum_topics.side_effect = window
+        cache = catalog(self.client)
+        with patch("module.forum_topics.monotonic", return_value=1) as now:
+            # Recheck after expiry and in a non-sequential order.
+            for step in (1, 1, 83):
+                self.engine.forum_topics.reset_mock()
+                first = await cache.page(SRC)
+                for n in range(207):
+                    i = (n * step) % 207 + 1
+                    self.assertEqual(await cache.resolve(SRC, i), f"Topic {i}")
+                second = await cache.page(SRC, offset=first["offset"])
+                self.assertEqual(second["topics"][0]["id"], 65)
+                self.assertGreater(second["offset"], first["offset"])
+                if step == 1:
+                    self.assertEqual(self.engine.forum_topics.await_count, 4)
+                else:
+                    self.assertLessEqual(self.engine.forum_topics.await_count, 6)
+                now.return_value += 301
+
+    async def test_resolution_falls_back_to_topic_id_after_expired_sdk_cursor(self):
+        self.forum()
+        self.engine.forum_topics.side_effect = [
+            dict(topics=[dict(id=1, title="General")], next="old"),
+            ValueError("invalid_topic_cursor"),
+            dict(topics=[dict(id=81, title="Found")], next=None),
+        ]
+        self.assertEqual(await catalog(self.client).resolve(SRC, 81), "Found")
+        self.assertEqual(self.engine.forum_topics.await_args.kwargs["ids"], [81])
+
+    async def test_read_only_journal_never_reserves_a_conflicting_topic_fallback(self):
+        self.forum()
+        cache = catalog(self.client)
+        cache.folder(SRC, 5, "Topic_42", "name", reserve=True)
+        db = self.client.journal.db
+        db.execute("PRAGMA query_only = ON")
+        try:
+            self.assertEqual(
+                cache.folder(SRC, 42, "Books", "name", reserve=False), "Topic_42"
+            )
+            with self.assertRaisesRegex(ValueError, "topic_folder_unavailable"):
+                cache.folder(SRC, 42, "Books", "name", reserve=True)
+        finally:
+            db.execute("PRAGMA query_only = OFF")
+        self.assertEqual(cache.folder(SRC, 42, "Books", "name", reserve=True), "Books")
 
     async def test_names_survive_restart_and_fallback(self):
         self.forum()
