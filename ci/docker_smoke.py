@@ -49,7 +49,7 @@ assert Path("/app/downloads/tmd-runtime-check/Unicode 测试").is_dir()
 
 
 RCLONE = """
-import asyncio, os, tempfile
+import asyncio, os, secrets, socket, subprocess, tempfile
 from pathlib import Path
 from zipfile import ZipFile
 from module.cloud_drive import CloudDrive, CloudDriveConfig
@@ -58,14 +58,15 @@ async def smoke():
     with tempfile.TemporaryDirectory() as folder:
         base=Path(folder)
         config=base/"rclone.conf"
-        source=base/"local"
+        source=base/"shares"/"downloads"
         remote=base/"remote"
-        source.mkdir()
+        source.mkdir(parents=True)
         remote.mkdir()
         config.write_text(
             f"[aliaslocal]\\ntype = alias\\nremote = {source}\\n"
             f"[merged]\\ntype = union\\nupstreams = {source} {remote}\\n"
             f"[chunks]\\ntype = chunker\\nremote = {source}\\n"
+            f"[chunkbackup]\\ntype = chunker\\nremote = {remote}\\n"
             f"[hashed]\\ntype = hasher\\nremote = {remote}\\n"
             f"[backup]\\ntype = alias\\nremote = {remote}\\n"
             "[nested]\\ntype = hasher\\nremote = backup:\\n"
@@ -131,6 +132,46 @@ async def smoke():
                     assert archive.read(original.name)==b"independent"
             else:
                 assert (remote/original.name).read_bytes()==b"independent"
+        cfg.before_upload_file_zip=False
+        cfg.remote_dir="chunkbackup:"
+        original=source/"small.bin"
+        original.write_bytes(b"12345678")
+        assert await upload() and not original.exists()
+        assert (remote/original.name).read_bytes()==b"12345678"
+
+        # The same directory can also be exposed over a network filesystem.
+        password=secrets.token_hex(24)
+        encoded=subprocess.check_output(["rclone","obscure","-"],input=password,text=True)
+        with config.open("a") as stream:
+            stream.write(f"[self]\\ntype = sftp\\nhost = 127.0.0.1\\nport = 23804\\nuser = test\\npass = {encoded.strip()}\\n")
+        with subprocess.Popen([
+            "rclone","serve","sftp",str(source.parent),"--user","test","--pass",password,
+            "--dir-cache-time","0s","--addr","127.0.0.1:23804",
+        ]) as server:
+            try:
+                async with asyncio.timeout(30):
+                    while server.poll() is None:
+                        try:
+                            socket.create_connection(("127.0.0.1",23804),timeout=1).close()
+                            break
+                        except OSError:
+                            await asyncio.sleep(0.1)
+                    else:
+                        raise RuntimeError("Local SFTP server stopped")
+                original=source/"report.bin"
+                existing=source.parent/"existing"/original.name
+                existing.parent.mkdir()
+                existing.write_bytes(b"original")
+                original.write_bytes(b"original")
+                for dest in ("self:/downloads","self:/existing"):
+                    cfg.remote_dir=dest
+                    assert not await upload(), dest
+                    assert original.read_bytes()==existing.read_bytes()==b"original"
+                cfg.remote_dir="self:/fresh"
+                assert await upload() and not original.exists()
+                assert (source.parent/"fresh"/original.name).read_bytes()==b"original"
+            finally:
+                server.terminate()
 asyncio.run(smoke())
 """
 

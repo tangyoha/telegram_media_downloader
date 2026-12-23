@@ -2,13 +2,18 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 const fs = require('node:fs');
 const readline = require('node:readline');
-const { spawn } = require('node:child_process');
+const { execFileSync, spawn } = require('node:child_process');
 const { once } = require('node:events');
 const { chromium } = require('playwright-core');
 const { AxeBuilder } = require('@axe-core/playwright');
 
 const cwd = path.resolve(__dirname, '..');
 async function test() {
+  // Both npm test and the Python CI runner enter here.
+  const units = fs.readdirSync(path.join(__dirname, 'src'))
+    .filter((file) => file.endsWith('.test.mjs')).sort().map((file) => path.join('src', file));
+  assert.ok(units.length, 'No Web unit tests found');
+  execFileSync(process.execPath, ['--test', ...units], { cwd: __dirname, stdio: 'inherit' });
   const notices = fs.readFileSync(path.join(cwd, 'module/static/app/notices.txt'), 'utf8').split('\n');
   for (const name of ['@base-ui/react','@base-ui/utils','@floating-ui/react-dom','@floating-ui/core','@floating-ui/dom','@floating-ui/utils'])
     assert.ok(notices.includes(name), 'Missing notice for ' + name);
@@ -554,9 +559,12 @@ async function test() {
     assert.equal(read(), beforeFilter);
     await page.reload();
     await title('任务队列');
-    // Real forum detection, filter producer and SQLite archive over HTTP.
     await btn('新建任务');
+    // Private peer IDs use Telegram's numeric offset regardless of the length of the link.
+    await field('消息链接或频道').fill('https://t.me/c/123456/9/13');
     await btn('整个频道');
+    assert.equal(await page.locator('dialog input').first().inputValue(), '-1000000123456');
+    // Real forum detection, filter producer and SQLite archive over HTTP.
     await page.locator('dialog input').first().fill('nature_archive');
     await page.getByText('下载话题', { exact: true }).click();
     await page.locator('.tp-row').filter({ hasText: '风光摄影' }).locator('input').check();

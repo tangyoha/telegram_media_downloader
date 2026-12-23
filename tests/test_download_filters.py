@@ -1,5 +1,7 @@
 """Exercise real Web producers, queue accounting, filters and SQLite together offline."""
 
+import json
+from types import SimpleNamespace
 from uuid import uuid4
 from unittest.mock import AsyncMock, patch
 from pathlib import Path
@@ -9,6 +11,7 @@ from module.forum_topics import catalog, folder_name
 from tests.test_topics import forum_row
 
 import media_downloader as md
+from module.web_history import _link
 from module.web_login import WebError
 from module.web_settings import apply_patch, _view
 from module.web_tasks import TaskRegistry
@@ -38,6 +41,53 @@ class WebFilterTests(IpcFixture):
             message, node = md.queue.get_nowait()
             await md.consume_download(self.client, message, node)
             md.queue.task_done()
+
+    def test_link_and_folder_contract_with_browser(self):
+        cases = json.loads(
+            Path(__file__).with_name("fixtures").joinpath("download_model.json").read_text("utf8")
+        )
+        def parse(url):
+            return self.tasks._spec(dict(kind="download", link=url, key=uuid4().hex))
+
+        for url, peer, msg, topic in cases["links"]:
+            with self.subTest(url=url):
+                spec = parse(url)
+                self.assertEqual((str(spec["peer"]), spec["msg"], spec.get("topic")), (peer, msg, topic))
+                if peer.startswith("-"):
+                    original = _link(SimpleNamespace(id=int(peer)), msg)
+                    self.assertEqual(parse(original)["peer"], int(peer))
+        for url in cases["invalidLinks"]:
+            with self.subTest(url=url), self.assertRaises(WebError):
+                parse(url)
+        for tid, title, mode, name in cases["folders"]:
+            with self.subTest(title=title, mode=mode):
+                self.assertEqual(folder_name(tid, title, mode), name)
+        self.assertEqual(_link(SimpleNamespace(id=-1001122), 8), "")
+
+    async def test_caption_filters_read_the_original_without_path_substitutions(self):
+        text = "source: https://t.me/abc/100\nmore?"
+        self.engine.content = [
+            row(8, text=text, group_id="45"), row(9, text="", group_id="45"),
+        ]
+        include = "caption == r'(?s).*https://.*'"
+        exclude = "caption != r'(?s).*https://.*'"
+        single = await self.produce(msg=9, filter=include)
+        await self.drain()
+        channel = await self.produce(range="channel", confirm=True, filter=exclude)
+        await self.drain()
+        self.assertEqual(single.snapshot()["results"]["saved"], 1)
+        self.assertEqual(channel.snapshot()["results"]["filtered"], 2)
+        self.assertEqual(self.engine.download.await_count, 1)
+
+    async def test_global_type_rejection_without_ledger_is_terminal(self):
+        self.app.media_types = ["photo"]
+        with patch.object(self.tasks.ledger, "start", side_effect=OSError):
+            job = await self.produce(msg=8)
+            await self.drain()
+        self.assertIsNone(job.history)
+        self.assertEqual(job.state, "done")
+        self.assertIsNone(job.snapshot()["error"])
+        self.assertNotIn("retry", job.snapshot()["actions"])
 
     async def test_channel_counts_explanations_and_retry(self):
         rule = self.rule()
@@ -429,6 +479,9 @@ class WebFilterTests(IpcFixture):
             job = await self.produce(msg=mid, archive=archive)
             await self.drain()
             self.assertEqual(job.snapshot()["results"]["filtered"], 1)
+            self.assertEqual(job.state, "done")
+            self.assertIsNone(job.snapshot()["error"])
+            self.assertNotIn("retry", job.snapshot()["actions"])
         self.engine.download.assert_not_awaited()
         db.execute("DROP TRIGGER block_folder")
         job = await self.produce(msg=101, archive=archive)

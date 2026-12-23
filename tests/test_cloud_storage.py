@@ -180,6 +180,82 @@ class CloudStorageTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(await self.upload())
         self.assertFalse(self.path.exists())
 
+    async def test_shared_filesystem_needs_a_new_copy_before_cleanup(self) -> None:
+        digest = hashlib.sha256(b"safe").hexdigest()
+        for kind in ("sftp", "ftp", "smb", "webdav"):
+            for fresh, cleanup in ((False, True), (False, False), (True, True)):
+                self.path.write_bytes(b"safe")
+                self.cfg.after_upload_file_delete = cleanup
+                before = self.cfg.total_upload_success_file_count
+                stats = (
+                    self.finished(0)
+                    if fresh
+                    else self.finished(0, transfers=0, checks=0, bytes=0, totalBytes=0)
+                )
+                with (
+                    self.subTest(kind=kind, fresh=fresh, cleanup=cleanup),
+                    patch(
+                        "asyncio.create_subprocess_exec",
+                        side_effect=[
+                            stats,
+                            self.reply({"Size": 4, "Hashes": {"sha256": digest}}),
+                            self.reply(
+                                {"Name": "test", "Features": {"IsLocal": False}}
+                            ),
+                            self.output(f"test: {kind}\n".encode()),
+                        ],
+                    ),
+                    patch("module.cloud_drive.logger.warning") as warning,
+                ):
+                    ok = await self.upload()
+                    self.assertEqual(self.path.exists(), not (fresh and cleanup))
+                    self.assertEqual(ok, fresh or not cleanup)
+                    self.assertEqual(
+                        self.cfg.total_upload_success_file_count, before + ok
+                    )
+                    if not ok:
+                        warning.assert_called_once()
+                        self.assertEqual(self.path.read_bytes(), b"safe")
+
+    async def test_chunker_overhead_requires_verified_contents(self) -> None:
+        backup = self.root / "backup"
+        backup.mkdir()
+        copy = backup / self.path.name
+        copy.write_bytes(b"safe")
+        for cleanup in (False, True):
+            for contents in (None, b"else", b"safe"):
+                self.path.write_bytes(b"safe")
+                self.cfg.after_upload_file_delete = cleanup
+                hashes = (
+                    {"sha256": hashlib.sha256(contents).hexdigest()} if contents else {}
+                )
+                with (
+                    self.subTest(cleanup=cleanup, contents=contents),
+                    patch(
+                        "asyncio.create_subprocess_exec",
+                        side_effect=[
+                            self.finished(0, bytes=8, totalBytes=8),
+                            self.reply({"Size": 4, "Hashes": hashes}),
+                            self.reply(
+                                {
+                                    "Name": "test",
+                                    "Root": "/",
+                                    "Features": {"IsLocal": False, "UnWrap": True},
+                                }
+                            ),
+                            self.output(b"test: chunker\n"),
+                            self.output(
+                                f"[test]\ntype = chunker\nremote = {backup}\n".encode()
+                            ),
+                        ],
+                    ),
+                ):
+                    self.assertEqual(await self.upload(), contents == b"safe")
+                    self.assertEqual(
+                        self.path.exists(), not (cleanup and contents == b"safe")
+                    )
+                    self.assertEqual(copy.read_bytes(), b"safe")
+
     async def test_unknown_or_virtual_backend_cannot_authorize_cleanup(self) -> None:
         self.cfg.after_upload_file_delete = True
         digest = hashlib.sha256(b"safe").hexdigest()

@@ -17,7 +17,7 @@ from tests.web_fixture import Client, enqueue
 
 
 URL = "/api/tasks/history"
-CHAT = -1001122
+CHAT = -1000000001122
 
 
 class HistoryAPITests(unittest.IsolatedAsyncioTestCase):

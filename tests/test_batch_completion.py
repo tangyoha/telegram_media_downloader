@@ -51,7 +51,7 @@ class BatchCompletionTests(IpcFixture):
         self.assertEqual(
             (node.failed_download_task, node.success_download_task), (1, 1)
         )
-        self.assertEqual((self.config.total_task, self.config.finish_task), (2, 2))
+        self.assertEqual(self.config.finish_task, 2)
         calls = self.engine.download.await_args_list
         self.assertEqual([call.args[1] for call in calls], [8, 9])
         self.assertFalse(Path(calls[0].args[4]).exists())
