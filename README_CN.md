@@ -71,7 +71,7 @@ enable_web: true
 web_login_secret: "REPLACE_WITH_A_RANDOM_PRIVATE_PASSWORD"
 ```
 
-Web 默认关闭。启用后默认监听所有 IPv4 网卡（`0.0.0.0:5000`）。本机打开 [http://127.0.0.1:5000/](http://127.0.0.1:5000/)，同一可信局域网的其他设备使用下载器所在主机的内网 IP，例如 `http://192.168.1.7:5000/`。**只允许本机访问时，在配置中增加 `web_host: 127.0.0.1`。**
+Web 默认关闭。源码版 Docker Bridge 请按 [Docker](#docker) 小节设置。直接运行或使用 Host 网络时，启用后默认监听所有 IPv4 网卡（`0.0.0.0:5000`）。本机打开 [http://127.0.0.1:5000/](http://127.0.0.1:5000/)，同一可信局域网的其他设备使用下载器所在主机的内网 IP，例如 `http://192.168.1.7:5000/`。**只允许本机访问时，在配置中增加 `web_host: 127.0.0.1`。**
 
 只在终端运行时可保留 `enable_web: false`，按[批量下载](#批量下载)配置频道，启动后根据提示登录。
 
@@ -97,6 +97,8 @@ if ($expected -eq "$hash  $zip") { 'SHA-256 OK' } else { throw 'SHA-256 mismatch
 
 ### Docker
 
+#### 已发布的 3.0.0 镜像，使用 Host 网络
+
 在 Linux x86_64 或 arm64 上使用 Docker Compose v2。下载 [v3.0.0 的 Compose 文件](https://github.com/tangyoha/telegram_media_downloader/blob/v3.0.0/docker-compose.yaml)，保存为 `docker-compose.yaml`。**启动前**，请在同一目录准备 `config.yaml` 和 `data.yaml`。首次安装可使用上面的两个模板。此文件从 Docker Hub 拉取 `tangyoha/telegram_media_downloader:3.0.0`。
 
 在该目录依次执行以下命令。镜像拉取和运行时检查均成功后再启动。
@@ -107,9 +109,30 @@ docker compose run --rm --no-deps telegram_media_downloader python media_downloa
 docker compose up -d --no-build --pull never
 ```
 
+#### 本分支源码构建，默认 Bridge
+
+这个模式适合 Docker Desktop 和 Linux 上的本机管理，**需要用此分支构建，3.0.0 镜像不含此修复**。从完整源码目录运行，先准备前面的两个 YAML 文件和管理密码。保留容器内的 `web_host: 0.0.0.0`、`web_port: 5000` 默认值，不设置 HTTPS 代理字段。只在宿主机回环地址发布端口，无需转发容器或 Desktop 的 Host 网络开关。
+
+如要用 15000 端口，在源码目录的 `.env` 中添加或修改一行 `TMD_WEB_PORT=15000`，保留其他设置。未指定时宿主机使用 5000，即使关闭 Web，Compose 仍会预留此端口。
+
+```sh
+docker compose config --quiet
+docker compose build
+docker compose run --rm --no-deps telegram_media_downloader python media_downloader.py --check-runtime
+docker compose up -d --no-build
+```
+
+以上例子用浏览器打开 [http://127.0.0.1:15000/](http://127.0.0.1:15000/)，或访问 `/api/health` 确认管理页可达。外部端口必须与浏览器地址及 SSH 隧道两端一致。已有自定义容器端口时，将 `.env` 的 `TMD_WEB_INTERNAL_PORT` 设为现有 `web_port`，例如 8050。
+
+- **Telegram 出站代理**仅在需要时设置。Bridge 下的 `127.0.0.1` 指容器自己。[Docker Desktop](https://docs.docker.com/desktop/features/networking/networking-how-tos/#i-want-to-connect-from-a-container-to-a-service-on-the-host) 连接宿主机代理时，`proxy.hostname` 填 `host.docker.internal`，`proxy.port` 填实际端口。原生 Linux 可取消 Compose 里 `extra_hosts` 的注释，并确保代理监听容器可达的接口，限制来源。同网络的代理容器可用服务名与内部端口。拉镜像使用的代理由 Docker 单独配置。
+- **遇到 403** 时检查镜像版本、访问地址、端口和来源。仅接受来自容器回环或唯一私有 IPv4 默认网关的本机地址请求。保留 `127.0.0.1` 发布限制，不能只靠网关判定访问者。建议使用更新的 Docker Engine，参见[旧版本端口发布限制](https://docs.docker.com/engine/network/port-publishing/#publishing-ports)。
+- **需要 Host 网络、局域网直连或 HTTPS 反向代理**时，以上每条命令改用 `docker compose -f docker-compose.host.yaml` 开头。这个文件单独使用。若原配置依赖 Host 网络，升级时可先沿用该模式。
+
+#### 升级与持久化
+
 **从旧版升级时，请保留原目录、Compose 项目名和自定义挂载**，以便继续使用原来的数据卷。不要执行 `docker compose down -v`，它会删除项目的数据卷。
 
-Compose 使用主机网络，Docker Desktop 需启用此功能。登录后请保留 `/state`、`/keys` 和 `/app/sessions` 对应的卷，以及宿主机上的配置、进度和 `downloads/`。在可信局域网内可通过宿主机的私有 IPv4 地址访问。跨网络访问请使用 [SSH 隧道或 HTTPS 反向代理](#远程访问)。
+发布版和源码版 Host 文件在 [Docker Desktop 4.34 及以上](https://docs.docker.com/engine/network/drivers/host/#docker-desktop) 需先启用 Host 网络。登录后请保留 `/state`、`/keys` 和 `/app/sessions` 对应的卷，以及宿主机上的配置、进度和 `downloads/`。在 Host 模式下，可通过宿主机的私有 IPv4 地址从可信局域网访问。跨网络访问请使用 [SSH 隧道或 HTTPS 反向代理](#远程访问)。
 
 需要原子替换时，建议把两个 YAML 文件放到同一个宿主机目录，用 `./settings:/app/settings` 替换 Compose 中的两条单文件挂载，并给服务设置环境变量 `TMD_CONFIG_DIR=/app/settings`。下方终端登录命令的配置路径也改为 `/app/settings/config.yaml`。原单文件挂载仍可用，写入中断会在 `/state` 保留私有恢复记录。请持久化并保护该卷，遇到人工修改冲突时先备份文件和恢复记录，再处理差异。不要让两个实例共用一份可写配置。
 
@@ -166,7 +189,7 @@ python -m pip install --only-binary=:all: --no-index --find-links=wheelhouse -r 
 
 直接使用 HTTP 时，默认允许本机和私有 IPv4 网段（`10.0.0.0/8`、`172.16.0.0/12`、`192.168.0.0/16`）访问。局域网访问请直接使用主机的私有 IPv4 地址。HTTP 传输未加密，管理密码、验证码和登录会话可能被截获。仅在可信网络使用，并用防火墙限制访问来源。
 
-在服务器上部署时，建议设为 `web_host: 127.0.0.1`，在自己的电脑上建立 SSH 隧道，再打开本机地址。
+服务器直接运行或使用 Host 网络时，建议设为 `web_host: 127.0.0.1`。Bridge 保留容器内默认监听地址。在自己的电脑上建立 SSH 隧道，再打开本机地址。
 
 ```sh
 ssh -N -L 5000:127.0.0.1:5000 user@server
@@ -190,7 +213,7 @@ file_formats:
 
 - `chat_id` 支持公开用户名、带符号的数字 ID 和收藏夹 `me`。用 `limit` 限制每次读取的消息数，用 `download_filter` 设置[过滤表达式](https://github.com/tangyoha/telegram_media_downloader/wiki/How-to-use-Filter)。
 - 下载器会更新读取位置和 `data.yaml`。保留已有进度和重试列表。若要下载后重新上传到另一个会话，在相应的 `chat` 条目中指定 `upload_telegram_chat_id`。
-- 省略 `proxy` 或设为 `null` 时直连。下面是可选的本机代理示例，地址和端口要换成当前实例能访问的代理。
+- 省略 `proxy` 或设为 `null` 时直连。下面是可选的本机代理示例，Docker Bridge 请按 [Docker](#docker) 小节修改主机名，地址和端口要换成当前实例能访问的代理。
 
 ```yaml
 proxy:

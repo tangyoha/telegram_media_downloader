@@ -313,7 +313,9 @@ def _channels(doc, rows):
         )
         result.append(row)
     if doc.get("chat_id") is not None:
-        if len(result) == 1 and peer_key(doc["chat_id"]) == peer_key(result[0]["chat_id"]):
+        if len(result) == 1 and peer_key(doc["chat_id"]) == peer_key(
+            result[0]["chat_id"]
+        ):
             for k in COLUMNS.values():
                 if k in result[0]:
                     doc[k] = result[0][k]
@@ -323,10 +325,14 @@ def _channels(doc, rows):
         for k in COLUMNS.values():
             doc.pop(k, None)
     if doc.get("ids_to_retry"):
-        require(list(old) == [peer_key(c["chat_id"]) for c in result], "pending_retries")
+        require(
+            list(old) == [peer_key(c["chat_id"]) for c in result], "pending_retries"
+        )
     for key, info in old.items():
         if info.get("ids_to_retry"):
-            require(any(peer_key(c["chat_id"]) == key for c in result), "pending_retries")
+            require(
+                any(peer_key(c["chat_id"]) == key for c in result), "pending_retries"
+            )
     if isinstance(doc.get("chat"), CommentedSeq):
         current = doc["chat"]
         comments = {
@@ -526,12 +532,13 @@ def apply_patch(doc, changes, *, effective=None):
 
 
 def validate(doc):
-    from module.web_security import policy
+    from module.web_security import policy, published_port
 
     validator = Application("", "", runtime=False)
     validator.assign_config(doc)
     if validator.enable_web:
         policy(validator)
+        published_port(validator)
     return validator
 
 

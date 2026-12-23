@@ -71,7 +71,7 @@ enable_web: true
 web_login_secret: "REPLACE_WITH_A_RANDOM_PRIVATE_PASSWORD"
 ```
 
-The web app is off by default. When enabled it listens on all IPv4 interfaces (`0.0.0.0:5000`) unless configured otherwise. Visit [http://127.0.0.1:5000/](http://127.0.0.1:5000/) locally. On a trusted LAN, use the host’s private IPv4 address, for example `http://192.168.1.7:5000/`. **For local access only, add `web_host: 127.0.0.1`.**
+The web app is off by default. For bridge networking see [Docker](#docker). On native and host-networked installations it listens when enabled on all IPv4 interfaces (`0.0.0.0:5000`) unless configured otherwise. Visit [http://127.0.0.1:5000/](http://127.0.0.1:5000/) locally. On a trusted LAN, use the host’s private IPv4 address, for example `http://192.168.1.7:5000/`. **For local access only, add `web_host: 127.0.0.1`.**
 
 For terminal use, leave `enable_web: false`, set up [batch downloads](#batch-downloads) and follow the sign-in prompts on startup.
 
@@ -97,6 +97,8 @@ After the check succeeds and the app starts, open the [local web app](http://127
 
 ### Docker
 
+#### Released 3.0.0 image with host networking
+
 On Linux x86_64 or arm64, use Docker Compose v2 and the [v3.0.0 Compose file](https://github.com/tangyoha/telegram_media_downloader/blob/v3.0.0/docker-compose.yaml). Save it as `docker-compose.yaml`. Put `config.yaml` and `data.yaml` beside it **before** starting. For a new install, use the two templates above. The service uses `tangyoha/telegram_media_downloader:3.0.0` from Docker Hub.
 
 Run these commands in that directory. Continue only if the pull succeeds and the runtime check passes.
@@ -107,9 +109,30 @@ docker compose run --rm --no-deps telegram_media_downloader python media_downloa
 docker compose up -d --no-build --pull never
 ```
 
+#### Build this checkout with local bridge networking
+
+This configuration is for local management on Docker Desktop and Linux. **Build it from this checkout. The 3.0.0 image predates the fix.** Prepare both YAML files and the admin password in the source directory. Keep the container defaults `web_host: 0.0.0.0` and `web_port: 5000`, and leave HTTPS proxy settings unset. Compose publishes to host loopback only. No relay container or Desktop host networking is needed.
+
+For port 15000, add or update `TMD_WEB_PORT=15000` in the project’s `.env` file. Keep any other settings. The default host port is 5000. Compose reserves the port even when the web app is off.
+
+```sh
+docker compose config --quiet
+docker compose build
+docker compose run --rm --no-deps telegram_media_downloader python media_downloader.py --check-runtime
+docker compose up -d --no-build
+```
+
+For this example, open [http://127.0.0.1:15000/](http://127.0.0.1:15000/) or check `/api/health`. Use the published port in the browser and on both ends of an SSH tunnel. For an existing custom container port, set `TMD_WEB_INTERNAL_PORT` in `.env` to match `web_port`, for example 8050.
+
+- **Telegram proxy**. Omit it for direct connections. On a bridge, `127.0.0.1` points inside the container. For a proxy on the [Docker Desktop host](https://docs.docker.com/desktop/features/networking/networking-how-tos/#i-want-to-connect-from-a-container-to-a-service-on-the-host), set `proxy.hostname` to `host.docker.internal` and `proxy.port` to its actual port. On native Linux, uncomment `extra_hosts` in Compose and restrict the proxy to trusted clients on an interface reachable from the container. For a proxy on the same Compose network, use its service name and container port. Docker manages its image pull proxy separately.
+- **HTTP 403**. Check the image, browser address, port and request source. Only local hostnames from container loopback or the single private IPv4 default gateway are accepted. Keep the host binding on `127.0.0.1`. The gateway alone cannot identify the original client. See [port publishing on older Docker engines](https://docs.docker.com/engine/network/port-publishing/#publishing-ports).
+- **Host networking, direct LAN or HTTPS reverse proxy**. Start each command above with `docker compose -f docker-compose.host.yaml`. Use this file by itself. Existing host deployments can keep their network settings this way.
+
+#### Upgrades and persistence
+
 **Upgrading?** Keep the existing directory and Compose project name so the same volumes are mounted. Preserve your custom mounts and avoid `docker compose down -v`, which deletes project volumes.
 
-Compose uses host networking. Enable it in Docker Desktop if applicable. Keep the volumes mounted at `/state`, `/keys` and `/app/sessions`, along with both YAML files and `downloads/` on the host. On a trusted LAN, use the host’s private IPv4 address. For remote access, use an [SSH tunnel or HTTPS reverse proxy](#remote-access).
+For both host configurations, enable host networking on [Docker Desktop 4.34 or later](https://docs.docker.com/engine/network/drivers/host/#docker-desktop). Keep the volumes mounted at `/state`, `/keys` and `/app/sessions`, along with both YAML files and `downloads/` on the host. In host mode, use the host’s private IPv4 address on a trusted LAN. For remote access, use an [SSH tunnel or HTTPS reverse proxy](#remote-access).
 
 For atomic replacement, keep both YAML files in one host directory. Replace the two single-file mounts with `./settings:/app/settings`, set `TMD_CONFIG_DIR=/app/settings` on the service, and use `/app/settings/config.yaml` in the terminal login command below. The existing single-file mounts also work. An interrupted write can leave a private recovery record in `/state`. Persist and protect this volume. If manual edits conflict with recovery, back up the files and recovery record before resolving the conflict. Use one writer per configuration.
 
@@ -166,7 +189,7 @@ Locking the web app ends the current browser session. The saved Telegram authori
 
 Direct HTTP access defaults to loopback and private IPv4 networks (`10.0.0.0/8`, `172.16.0.0/12` and `192.168.0.0/16`). Use the host’s numeric private IPv4 address on a LAN. HTTP leaves passwords, verification codes and session cookies unencrypted. Use it only on trusted networks and restrict inbound traffic with a firewall.
 
-For a remote server, set `web_host: 127.0.0.1`, open an SSH tunnel on your computer and visit the local address.
+Set `web_host: 127.0.0.1` on native or host-networked servers. Keep the default container bind for bridge networking. Open an SSH tunnel on your computer and visit the local address.
 
 ```sh
 ssh -N -L 5000:127.0.0.1:5000 user@server
@@ -190,7 +213,7 @@ file_formats:
 
 - `chat_id` accepts a public username, a signed numeric ID or `me` for Saved Messages. Use `limit` to bound each history scan and `download_filter` for [filter expressions](https://github.com/tangyoha/telegram_media_downloader/wiki/How-to-use-Filter).
 - The app updates the read position and `data.yaml`. Keep the saved progress and retry list. To download and re-upload to another chat, set `upload_telegram_chat_id` on that `chat` entry.
-- Omit `proxy` or set it to `null` for a direct connection. If you use a proxy, replace the host and port below with an address the app can reach.
+- Omit `proxy` or set it to `null` for a direct connection. If you use a proxy, replace the host and port below with an address the app can reach. See [Docker](#docker) for bridge networking.
 
 ```yaml
 proxy:

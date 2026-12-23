@@ -78,11 +78,11 @@ class Browser:
                 return obj
             return content
 
-    def wait(self, proc, phase=None, seconds=120 if SLOW_START else 45):
+    def wait(self, proc=None, phase=None, seconds=120 if SLOW_START else 45):
         deadline = time.monotonic() + seconds
         state = {}
         while time.monotonic() < deadline:
-            if proc.poll() is not None:
+            if proc is not None and proc.poll() is not None:
                 raise RuntimeError(f"app exited {proc.returncode}")
             try:
                 state = self.call("/api/state" if phase else "/api/health")

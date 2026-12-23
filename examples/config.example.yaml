@@ -6,14 +6,17 @@ chat: []
 #     end_message_id: 354
 
 # To sign in through a browser, uncomment BOTH settings and use a private password.
-# Default bind when enabled: 0.0.0.0:5000. Visit http://127.0.0.1:5000/
+# Bridge Compose: leave web_host and web_port at defaults. Use TMD_WEB_PORT
+# in .env to change the local browser port. No LAN access in this mode.
+# Native/Host default bind when enabled: 0.0.0.0:5000. Visit http://127.0.0.1:5000/
 # locally or use the host's private IPv4 on a trusted LAN (plain HTTP).
-# Uncomment web_host below to restrict access to this machine.
+# Native/Host only: uncomment web_host below for local access.
 # enable_web: true
 # web_login_secret: "REPLACE_WITH_A_RANDOM_PRIVATE_PASSWORD"
 # web_host: 127.0.0.1
 
 # Optional. Configure this here or from the login page.
+# In Docker Desktop bridge mode use host.docker.internal for a host proxy.
 # proxy:
 #   scheme: socks5
 #   hostname: 127.0.0.1
