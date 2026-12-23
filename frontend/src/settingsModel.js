@@ -148,7 +148,8 @@ export function settingsText(t) {
       return ['web', t('validate.webPort')];
     if (s.apiHash && !/^[0-9a-f]{32}$/i.test(s.apiHash)) return ['account', t('validate.hash')];
     if (s.bot && !s.hasBotToken && !s.botToken) return ['bot', t('error.missing_bot_token')];
-    if (s.webSecret && s.webSecret.length < 12) return ['web', t('validate.secret')];
+    // Count Unicode code points, matching Python's len() for non-BMP characters.
+    if (s.webSecret && Array.from(s.webSecret).length < 8) return ['web', t('validate.secret')];
     return null;
   }
   return { addressSchemes, labelProxy, mediaNames, prefixNames, proxyIssue, channelError, validate };

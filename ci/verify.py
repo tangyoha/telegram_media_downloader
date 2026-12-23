@@ -186,6 +186,13 @@ def test(folder, minor, python, lint):
             tree / "media_downloader.py",
             cwd=tree,
         )
+        run(
+            python,
+            ROOT / "ci/first_run_smoke.py",
+            "--script",
+            tree / "media_downloader.py",
+            cwd=tree,
+        )
         if os.environ.get("TMD_TEST_UI") == "1":
             subprocess.run(
                 ["node", "test.cjs"],
@@ -224,14 +231,16 @@ def windows(folder, python, out, worker_sha):
     shutil.make_archive(
         str(target.with_suffix("")), "zip", root_dir=bundle.parent, base_dir="tdl"
     )
+    unpacked = folder / "TMD 测试 (local) & 100%!"
     with zipfile.ZipFile(target) as z:
-        z.extractall(folder / "unpacked")
-    worker = folder / "unpacked/tdl/_internal/tmd_grammers/_bin/tdl-rust.exe"
+        z.extractall(unpacked)
+    worker = unpacked / "tdl/_internal/tmd_grammers/_bin/tdl-rust.exe"
     if hashlib.sha256(worker.read_bytes()).hexdigest() != worker_sha:
         raise RuntimeError("Bundled worker differs from the verified installation")
-    exe = folder / "unpacked/tdl/tdl.exe"
+    exe = unpacked / "tdl/tdl.exe"
     run(exe, "--check-runtime", cwd=folder)
     run(python, ROOT / "ci/web_smoke.py", "--exe", exe, cwd=folder)
+    run(python, ROOT / "ci/first_run_smoke.py", "--exe", exe, cwd=folder)
     (out / "SHA256SUMS").write_text(
         hashlib.sha256(target.read_bytes()).hexdigest() + "  " + target.name + "\n",
         encoding="ascii",

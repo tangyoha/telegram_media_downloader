@@ -12,7 +12,7 @@ resources = [
     (str(root / "LICENSE"), "."),
 ]
 a = Analysis(
-    [str(root / "media_downloader.py")],
+    [str(root / "tools/windows_entry.py")],
     pathex=[str(root)],
     binaries=[(str(worker), "tmd_grammers/_bin")],
     datas=resources + copy_metadata("tmd-grammers"),

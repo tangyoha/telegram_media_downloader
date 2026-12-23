@@ -1,13 +1,18 @@
+# Build from this checkout. The v3.0.0 image predates local bridge support.
 services:
   telegram_media_downloader:
-    image: tangyoha/telegram_media_downloader:3.0.0
     build:
       context: .
       args:
         TMD_WHEEL_SOURCE: ${TMD_WHEEL_SOURCE:-pypi}
-    # With host networking, enabling Web listens on all host IPv4 interfaces
-    # by default. Set web_host: 127.0.0.1 in config.yaml for local access only.
-    network_mode: host
+    # Keep the host binding local. Change TMD_WEB_PORT in .env, not web_port.
+    ports:
+      - "127.0.0.1:${TMD_WEB_PORT:-5000}:${TMD_WEB_INTERNAL_PORT:-5000}"
+    environment:
+      TMD_WEB_PUBLISHED_PORT: "${TMD_WEB_PORT:-5000}"
+      TMD_WEB_INTERNAL_PORT: "${TMD_WEB_INTERNAL_PORT:-5000}"
+    # Optional for a host-side Telegram proxy on native Linux only.
+    # extra_hosts: ["host.docker.internal:host-gateway"]
     init: true
     stop_grace_period: 60s
     volumes:

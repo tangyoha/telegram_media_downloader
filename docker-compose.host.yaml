@@ -1,0 +1,35 @@
+# Standalone alternative. Use -f docker-compose.host.yaml on every command.
+services:
+  telegram_media_downloader:
+    build:
+      context: .
+      args:
+        TMD_WHEEL_SOURCE: ${TMD_WHEEL_SOURCE:-pypi}
+    # With host networking, enabling Web listens on all host IPv4 interfaces
+    # by default. Set web_host: 127.0.0.1 in config.yaml for local access only.
+    network_mode: host
+    init: true
+    stop_grace_period: 60s
+    volumes:
+      - state:/state
+      - keys:/keys
+      - sessions:/app/sessions
+      - ./downloads:/app/downloads
+      - ./log:/app/log
+      - ./temp:/app/temp
+      - type: bind
+        source: ./config.yaml
+        target: /app/config.yaml
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./data.yaml
+        target: /app/data.yaml
+        bind:
+          create_host_path: false
+      # Optional, only for rclone users. Allow OAuth token refresh.
+      # - ${HOME}/.config/rclone:/root/.config/rclone
+volumes:
+  state:
+  keys:
+  sessions:

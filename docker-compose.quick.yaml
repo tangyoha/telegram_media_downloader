@@ -1,0 +1,32 @@
+# New installs only. Keep your current Compose file and mounts when upgrading.
+services:
+  telegram_media_downloader:
+    build:
+      context: .
+      args:
+        TMD_WHEEL_SOURCE: ${TMD_WHEEL_SOURCE:-pypi}
+    # Keep the host binding local. Change TMD_WEB_PORT in .env, not web_port.
+    ports:
+      - "127.0.0.1:${TMD_WEB_PORT:-5000}:${TMD_WEB_INTERNAL_PORT:-5000}"
+    environment:
+      TMD_CONFIG_DIR: /app/settings
+      TMD_WEB_PUBLISHED_PORT: "${TMD_WEB_PORT:-5000}"
+      TMD_WEB_INTERNAL_PORT: "${TMD_WEB_INTERNAL_PORT:-5000}"
+    # Optional for a host-side Telegram proxy on native Linux only.
+    # extra_hosts: ["host.docker.internal:host-gateway"]
+    init: true
+    stop_grace_period: 60s
+    volumes:
+      - state:/state
+      - keys:/keys
+      - sessions:/app/sessions
+      - ./downloads:/app/downloads
+      - ./log:/app/log
+      - ./temp:/app/temp
+      - ./settings:/app/settings
+      # Optional, only for rclone users. Allow OAuth token refresh.
+      # - ${HOME}/.config/rclone:/root/.config/rclone
+volumes:
+  state:
+  keys:
+  sessions:
