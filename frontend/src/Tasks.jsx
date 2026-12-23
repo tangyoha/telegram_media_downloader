@@ -56,7 +56,13 @@ function Info({ job: j, restored }) {
             <CircleAlert size={14} />
             {describe(j.error)}
           </span>
-          <span>{f ? pair(j) : t('tasks.forwarded', { n: j.done })}</span>
+          <span>
+            {j.pendingRetry > 0
+              ? t('records.pendingRetry', { n: j.pendingRetry })
+              : f
+                ? pair(j)
+                : t('tasks.forwarded', { n: j.done })}
+          </span>
         </span>
         <span className="pace">
           <b>{j.actions.includes('retry') ? t('tasks.retryable') : status(j)}</b>

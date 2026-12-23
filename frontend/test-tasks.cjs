@@ -264,6 +264,11 @@ module.exports = async function taskEdges({ page, visible, snap, languages }) {
   assert.doesNotMatch(await ui('.details').innerText(), /NaN|Infinity|#0|名额已满|校验通过/);
   assert.equal(await ui('.details .primary, .details .destructive').count(), 0);
   const beforeDeferred = { ...file };
+  Object.assign(file, { state: 'failure', error: 'retry_route_mismatch', pendingRetry: 3, from: 'config' });
+  await sync();
+  await ui('.transfer .progress-cell').filter({ hasText: '待重试 3 条' }).waitFor();
+  await ui('.details .detail-error').filter({ hasText: '恢复原来的来源和目标后重启' }).waitFor();
+  assert.equal(await ui('.details .rec-deferred').textContent(), '待重试 3 条');
   Object.assign(file, { state: 'done', error: null, pendingRetry: 2, completed: 0, from: 'config' });
   await sync();
   await ui('.transfer .progress-cell').filter({ hasText: '待重试 2 条' }).waitFor();

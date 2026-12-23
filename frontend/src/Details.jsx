@@ -4,7 +4,7 @@ import { IconButton, Confirm, ErrorLine } from './Controls';
 import { actionFor, onlySkipped, pendingVerification } from './jobs';
 import { useI18n } from './I18n';
 import { FileArt, FileName, Track, Status, actionIcon } from './Parts';
-import { DownloadResults } from './DownloadHistory';
+import { DownloadResults, PendingRetry } from './DownloadHistory';
 function Row({ k, children }) {
   return (
     <div>
@@ -131,9 +131,7 @@ export default function Details({
             )}
           </div>
         </div>
-        {!history && j.pendingRetry > 0 && (
-          <p className="rec-deferred">{t('records.pendingRetryNote', { n: j.pendingRetry })}</p>
-        )}
+        {!history && <PendingRetry job={j} />}
         {(j.error || (feedback && !confirm && !mobile)) && (
           <div className="detail-error">
             <ErrorLine>{(!confirm && !mobile && feedback) || describe(j.error)}</ErrorLine>

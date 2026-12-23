@@ -537,6 +537,7 @@
   "error.listener_exists": "This listener already exists.",
   "error.listener_cycle": "This rule would create a forwarding loop.",
   "error.listener_blocked": "Listening stopped. Check the source and destination.",
+  "error.retry_route_mismatch": "Pending retries are paused. Check retry_route in data.yaml and restore the original source and destination before restarting.",
   "error.operation_payload_mismatch": "This message conflicts with an existing delivery record and was not sent again. Check the destination and original method. Keep the delivery records.",
   "error.invalid_delivery_peer": "This source or destination is unavailable.",
   "error.content_protected": "This content is protected and cannot be forwarded.",
