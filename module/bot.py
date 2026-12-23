@@ -32,7 +32,7 @@ from module.filter import Filter
 from module.language import Language, _t
 from module.state_files import atomic_yaml
 from module.user_client import RustUserClient, delivery_feedback, operator_can_access, user_problem
-from module.user_delivery import batches, forward_batch
+from module.user_delivery import album_context, batches, forward_batch
 from module.user_listeners import ListenerStore
 from module.topic_scope import batch_link, resolve_topic, scope_label
 from module.pyrogram_extension import (
@@ -41,7 +41,7 @@ from module.pyrogram_extension import (
     retry,
     set_meta_data,
 )
-from utils.format import replace_date_time
+from utils.format import replace_date_time, validate_title
 from utils.meta_data import MetaData
 
 # pylint: disable = C0301, R0902
@@ -747,6 +747,27 @@ async def add_filter(client: pyrogram.Client, message: pyrogram.types.Message):
     )
 
 
+async def _direct_metadata(download_bot, message, rule, *, from_link):
+    """Match history filters without changing the message used for transfer."""
+    caption = getattr(message, "caption", None)
+    if (
+        from_link and not caption and message.media_group_id
+        and "caption" in rule.download_filter
+    ):
+        sibling = await album_context(
+            download_bot.client, TaskNode(message.chat.id), [message], local_download=True
+        )
+        if sibling:
+            caption = sibling.caption
+    metadata = MetaData()
+    set_meta_data(metadata, message, validate_title(caption) if caption else None)
+    if not from_link and getattr(message, "forward_from_chat", None):
+        # Telegram assigns a new ID and date to the copy in the Bot's inbox.
+        metadata.message_id = getattr(message, "forward_from_message_id", None)
+        metadata.message_date = getattr(message, "forward_date", None)
+    return metadata
+
+
 async def direct_download(
     download_bot: DownloadBot,
     chat_id: Union[str, int],
@@ -761,8 +782,9 @@ async def direct_download(
 
     rule = download_bot.download_rule(source, link_peer)
     if rule.download_filter:
-        metadata = MetaData()
-        set_meta_data(metadata, download_message)
+        metadata = await _direct_metadata(
+            download_bot, download_message, rule, from_link=link_peer is not None
+        )
         if not download_bot.app.exec_filter(rule, metadata):
             await download_bot.bot.send_message(
                 message.from_user.id,

@@ -1,6 +1,7 @@
 """Bot downloads obey the configured size limit before entering the queue."""
 
 import asyncio
+from datetime import datetime
 from types import SimpleNamespace
 
 import media_downloader as md
@@ -52,6 +53,44 @@ class BotDownloadFilters(IpcFixture):
         self.assertEqual(await self.batch("id == 8 || id == 10"), [10])
         self.assertEqual(rule.last_read_message_id, 8)
         self.assertEqual(rule.download_filter, "file_size <= 100MB")
+
+    async def test_link_and_batch_filter_the_same_album_caption(self):
+        self.rule(download_filter="caption != 'blocked_album'")
+        self.engine.content = [
+            row(8, group_id="a", text="blocked/album"),
+            row(9, group_id="a", text=""),
+        ]
+        self.assertEqual(await self.batch(), [])
+        await bot.download_from_link(self.bot, self.command("https://t.me/source/9"))
+        self.assertEqual(self.queued_ids(), [])
+
+    async def test_forward_filters_the_original_post_and_queues_the_bot_copy(self):
+        self.app.assign_config(
+            settings(
+                chat=[
+                    dict(
+                        chat_id=SRC,
+                        download_filter=(
+                            "id >= 100 && message_date >= 2024-01-01 00:00:00"
+                        ),
+                    )
+                ]
+            )
+        )
+        msg = self.command("")
+        msg.id = 101
+        msg.date = datetime(2025, 1, 1)
+        msg.from_user.username = "operator"
+        msg.media = SimpleNamespace(value="document")
+        msg.document = SimpleNamespace(file_name="sample.txt", file_size=42)
+        msg.empty = False
+        msg.forward_from_chat = SimpleNamespace(id=SRC, username=None)
+        for mid, year in [(8, 2024), (100, 2023), (100, 2024)]:
+            msg.forward_from_message_id = mid
+            msg.forward_date = datetime(year, 1, 1)
+            await bot.download_forward_media(self.bot, msg)
+        self.assertEqual(self.queued_ids(), [101])
+        self.engine.messages.assert_not_awaited()
 
     async def test_bot_only_limit_combines_with_chat_and_leaves_yaml_scan_alone(self):
         self.app.assign_config(
