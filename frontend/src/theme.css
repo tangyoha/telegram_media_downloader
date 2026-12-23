@@ -1,0 +1,433 @@
+body {
+  background: var(--canvas);
+  caret-color: var(--primary);
+}
+button,
+summary {
+  touch-action: manipulation;
+}
+button svg {
+  flex-shrink: 0;
+}
+button:enabled:active {
+  transition-duration: 0s;
+}
+button:focus-visible,
+summary:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid #1675c9;
+  outline-offset: 2px;
+}
+input::placeholder {
+  color: #637488;
+  opacity: 1;
+}
+button[hidden],
+[hidden] {
+  display: none !important;
+}
+h1,
+h2,
+h3 {
+  line-height: 1.35;
+  letter-spacing: -0.015em;
+  font-weight: 660;
+}
+.btn {
+  height: 39px;
+  border-radius: 10px;
+  font-size: 0.882rem;
+  padding-inline: 15px;
+  font-weight: 580;
+}
+.btn.primary {
+  background: #1072c9;
+}
+@media (hover: hover) and (pointer: fine) {
+  .btn.primary:hover:enabled {
+    background: #0b63ae;
+  }
+}
+.btn.plain {
+  border: 1px solid var(--line);
+}
+.btn.danger {
+  background: var(--danger);
+}
+.label-muted {
+  color: var(--muted);
+}
+.modal {
+  border-radius: 16px;
+  box-shadow: 0 20px 62px #15283f2e;
+}
+.modal::backdrop,
+.bottom-dialog::backdrop {
+  background: rgba(17, 36, 60, 0.31);
+}
+.modal[open] {
+  animation: none;
+}
+.modal-title {
+  padding: 18px 19px 15px 24px;
+}
+.modal h2 {
+  font-size: 1.14rem;
+}
+.modal-content {
+  padding: 5px 24px 22px;
+}
+.modal-foot {
+  padding: 14px 22px;
+}
+.composer .field-in input {
+  font-size: 0.93rem;
+}
+.choices {
+  border: none;
+  box-shadow: 0 7px 32px rgba(27, 52, 85, 0.18);
+  border-radius: 13px;
+}
+.choices [role='option'] {
+  min-height: 40px;
+}
+.checkbox-row,
+.tick,
+.switch-row {
+  min-height: 40px;
+}
+.field-in,
+.field .combo-open {
+  border-radius: 10px;
+  min-height: 44px;
+}
+.field-in input,
+.field .combo-open {
+  font-size: 0.93rem;
+}
+.field-in:has(input:read-only) {
+  background: var(--soft);
+}
+.choices,
+.combo-open {
+  font-size: 0.9rem;
+}
+.settings-space {
+  min-width: 0;
+  padding: 0 36px;
+}
+.settings-main {
+  width: min(815px, 100%);
+  min-height: 0;
+  padding-bottom: 10px;
+}
+.settings-title {
+  padding: 29px 0 22px;
+  border: none;
+}
+.settings-title h1 {
+  font-size: 1.52rem;
+}
+.settings-title .yaml-btn {
+  background: #fff;
+  border: 1px solid #d8e2ec;
+  font-weight: 570;
+  gap: 6px;
+}
+.section-stack {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+}
+.section-stack > .settings-section,
+.section-stack > .account-row,
+.locked-info-wrap {
+  min-width: 0;
+  background: white;
+  border-radius: 15px;
+  padding: 22px 24px;
+  border: 1px solid #e2eaf2;
+  gap: 19px;
+}
+.section-stack > .account-row {
+  padding-block: 16px;
+}
+.settings-section h2 {
+  font-size: 1.04rem;
+}
+.settings-section .section-info {
+  font-size: 0.85rem;
+  margin-top: -10px;
+}
+.settings-section > .switch-row,
+.settings-section > .setting-line {
+  border-top: 1px solid var(--hair);
+  border-radius: 0;
+  padding-top: 15px;
+}
+.settings-section > .section-title + .switch-row,
+.settings-section .setting-line + .switch-row {
+  border-top: 1px solid var(--hair);
+  padding-top: 14px;
+}
+.settings-section > .row-copy {
+  font-size: 0.93rem;
+}
+.settings-section .field {
+  gap: 6px;
+}
+.settings-section .field label,
+.settings-section .field-label {
+  font-size: 0.875rem;
+}
+.settings-section .row-copy small,
+.settings-section .field small {
+  font-size: 0.82rem;
+}
+.settings-section > .section-title + .switch-row {
+  border: 0;
+  padding-top: 0;
+}
+.settings-section .auto-mode {
+  background: var(--wash);
+  padding: 6px 10px;
+  border-radius: 8px;
+  font-size: 0.82rem;
+  flex: none;
+}
+.locked-info {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 18px 38px;
+  border-top: 1px solid var(--hair);
+  padding-top: 13px;
+}
+.locked-info > div {
+  flex: 1;
+  min-width: 112px;
+}
+.locked-info dt {
+  font-size: 0.81rem;
+  color: var(--muted);
+}
+.locked-info dd {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.92rem;
+  font-weight: 565;
+  margin-top: 4px;
+  color: var(--ink);
+}
+.locked-info dd svg {
+  color: var(--muted);
+}
+.section-stack .path-example {
+  margin: 0;
+  border: 1px solid #dbeafa;
+}
+.section-stack .channel-art {
+  width: 37px;
+  height: 37px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  flex: none;
+  background: var(--wash);
+  color: var(--blue);
+}
+.settings-space .settings-foot.changed,
+.settings-space .settings-foot {
+  padding: 14px 18px;
+  margin-top: 15px;
+  border-radius: 14px;
+  background: white;
+  border: 1px solid var(--line);
+  bottom: 10px;
+  gap: 12px;
+}
+.settings-privacy {
+  color: var(--muted);
+  font-size: 0.8rem;
+  text-align: center;
+  padding: 8px 0 26px;
+}
+.account-row .avatar {
+  background: var(--wash);
+  color: var(--blue);
+}
+.settings-main .section-stack > .note {
+  padding-left: 4px;
+}
+.channel-title strong,
+.channel-title small {
+  overflow-wrap: anywhere;
+}
+.order-item {
+  gap: 8px;
+}
+.order-item > span:nth-child(2) {
+  min-width: 48px;
+}
+.settings-space .switch-row > span:last-child {
+  flex-shrink: 0;
+}
+@media (min-width: 736px) and (max-width: 1000px) {
+  .section-stack > .settings-section {
+    padding: 19px;
+  }
+  .settings-main .types-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 735px) {
+  .settings-space {
+    padding: 0;
+  }
+  .settings-main {
+    width: calc(100% - 28px);
+    min-height: 0;
+  }
+  .settings-title {
+    padding: 17px 2px;
+    gap: 8px;
+  }
+  .settings-title .yaml-btn {
+    height: 35px;
+    padding: 0 9px;
+    font-size: 0.8rem;
+  }
+  .settings-title .settings-lead .combo-open {
+    font-size: 1.13rem;
+    gap: 4px;
+  }
+  .section-stack {
+    gap: 12px;
+  }
+  .section-stack > .settings-section,
+  .section-stack > .account-row {
+    border-radius: 14px;
+    padding: 17px 16px;
+    gap: 16px;
+  }
+  .section-stack > .account-row {
+    gap: 9px;
+  }
+  .settings-section .section-info {
+    margin-top: -7px;
+  }
+  .locked-info {
+    gap: 10px 15px;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+  }
+  .locked-info > div {
+    min-width: 0;
+  }
+  .locked-info dd {
+    overflow-wrap: anywhere;
+  }
+  .settings-section .auto-mode {
+    padding: 5px 7px;
+    gap: 5px;
+  }
+  .settings-space .settings-foot {
+    padding: 11px 12px;
+    gap: 9px;
+  }
+  .settings-space .settings-foot .btn {
+    height: 37px;
+    padding: 0 11px;
+  }
+  .settings-space .settings-foot .actions {
+    width: auto;
+    justify-content: flex-end;
+  }
+  .settings-space .settings-foot .note {
+    font-size: 0.78rem;
+  }
+  .modal-title {
+    padding: 14px 14px 10px 18px;
+  }
+  .modal-content {
+    padding: 5px 18px 19px;
+  }
+  .modal-foot {
+    padding: 12px 15px;
+  }
+  .modal-foot .btn {
+    font-size: 0.86rem;
+    padding: 0 12px;
+  }
+  .modal-foot .to-full {
+    font-size: 0.82rem;
+    padding: 0 4px;
+  }
+  .field-in input {
+    font-size: 1rem;
+  }
+  .notice {
+    max-width: calc(100% - 20px);
+  }
+  .settings-privacy {
+    padding-top: 6px;
+  }
+  .settings-space .format-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .settings-main .channel-item {
+    gap: 6px;
+  }
+  .settings-main .channel-art {
+    width: 32px;
+    height: 32px;
+  }
+  .settings-main .channel-title strong {
+    font-size: 0.85rem;
+  }
+  .settings-main .channel-item .icon-btn {
+    width: 31px;
+  }
+  .settings-main .types-grid {
+    gap: 7px 12px;
+  }
+  .settings-space .account-row .btn {
+    padding-inline: 8px;
+    font-size: 0.8rem;
+  }
+}
+@media (max-width: 390px) {
+  .settings-space .settings-foot {
+    flex-wrap: wrap;
+  }
+  .settings-space .settings-foot .actions {
+    width: 100%;
+  }
+  .settings-title .settings-lead .combo-open {
+    font-size: 1.035rem;
+  }
+  .settings-section .row-copy strong {
+    font-size: 0.9rem;
+  }
+  .settings-section .auto-mode svg {
+    display: none;
+  }
+  .order-item {
+    gap: 4px;
+  }
+  .order-item .icon-btn {
+    width: 32px;
+  }
+  .section-stack > .settings-section {
+    padding-inline: 14px;
+  }
+  .account-row .avatar {
+    display: none;
+  }
+  .section-stack > .account-row {
+    padding-inline: 10px;
+  }
+  .quick-proxy .modal-foot .btn {
+    padding-inline: 7px;
+  }
+}

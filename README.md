@@ -1,14 +1,11 @@
-
 <h1 align="center">Telegram Media Downloader</h1>
 
 <p align="center">
 <a href="https://deepwiki.com/tangyoha/telegram_media_downloader"><img alt="DeepWiki" src="https://img.shields.io/badge/DeepWiki-Documentation-blue"></a>
-<a href="https://github.com/tangyoha/telegram_media_downloader/actions"><img alt="Unittest" src="https://github.com/tangyoha/telegram_media_downloader/workflows/Unittest/badge.svg"></a>
-<a href="https://codecov.io/gh/tangyoha/telegram_media_downloader"><img alt="Coverage Status" src="https://codecov.io/gh/tangyoha/telegram_media_downloader/branch/master/graph/badge.svg"></a>
+<a href="https://github.com/tangyoha/telegram_media_downloader/actions"><img alt="Application CI" src="https://github.com/tangyoha/telegram_media_downloader/actions/workflows/ci.yml/badge.svg"></a>
 <a href="https://github.com/tangyoha/telegram_media_downloader/blob/master/LICENSE"><img alt="License: MIT" src="https://black.readthedocs.io/en/stable/_static/license.svg"></a>
-<a href="https://github.com/python/black"><img alt="Code style: black" src="https://img.shields.io/badge/code%20style-black-000000.svg"></a>
 <a href="https://github.com/tangyoha/telegram_media_downloader/releases">
-<img alt="Code style: black" src="https://img.shields.io/github/v/release/tangyoha/telegram_media_downloader?display_name=tag"></a>
+<img alt="Release" src="https://img.shields.io/github/v/release/tangyoha/telegram_media_downloader?display_name=tag"></a>
 </p>
 
 <h3 align="center">
@@ -17,12 +14,16 @@
   <span> · </span>
   <a href="https://github.com/tangyoha/telegram_media_downloader/issues">Report a bug</a>
   <span> · </span>
-  Support: <a href="https://github.com/tangyoha/telegram_media_downloader/discussions">Discussions</a>
+  <a href="https://github.com/tangyoha/telegram_media_downloader/discussions">Discussions</a>
   <span> & </span>
   <a href="https://t.me/TeegramMediaDownload">Telegram Community</a>
 </h3>
 
-<br />
+Save Telegram media to disk or cloud storage. Paste a message link into the web app, download a range of channel history from a configuration file, or send a link to your own bot.
+
+**[🤖 Install with AI](#install-with-ai) · [Quick start](#quick-start) · [Sign in](#sign-in) · [Batch downloads](#batch-downloads) · [Bot](#bot) · [How the queue works](#how-the-queue-works) · [Upgrades and recovery](#upgrades-and-recovery)**
+
+> [Telegram Media Downloader 3.0.0](https://github.com/tangyoha/telegram_media_downloader/releases/tag/v3.0.0) uses [tmd-grammers 0.7.0](https://pypi.org/project/tmd-grammers/0.7.0/). The Windows bundle and Docker image include the engine.
 
 <table>
   <tr>
@@ -38,270 +39,252 @@
   </tr>
 </table>
 
-## Overview
-> Support two default running
+![Web queue and download details with sample data, shown in Chinese](./screenshot/task-queue.png)
 
-* The robot is running, and the command `download` or `forward` is issued from the robot
+| What you want to do | Where to start |
+| --- | --- |
+| Download a message, check progress, pause or resume | Open the web app and paste a message link into a new task |
+| Select channels, message ranges or file types | Edit the `chat` list in `config.yaml` |
+| Send links from your phone, forward messages or watch for new posts | Message your bot. You can also manage forwarding and listeners in the web app |
 
-* Download as a one-time download tool
+All three entry points share one Telegram user session. Rust handles user sign-in, message retrieval and media transfers. Python handles the queue, filters, file names, progress and cloud storage. The bot uses a separate Pyrogram session.
 
-### UI
+## Install with AI
 
-#### Web page
+Copy this prompt into an AI assistant with terminal access, such as Codex, Claude Code or Cursor.
 
-> After running, open a browser and visit `localhost:5000`
-> If it is a remote machine, you need to configure web_host: 0.0.0.0
-
-
-<img alt="Code style: black" style="width:100%; high:60%;" src="./screenshot/web_ui.gif"/>
-
-### Robot
-
-> Need to configure bot_token, please refer to [Documentation](https://github.com/tangyoha/telegram_media_downloader/wiki/How-to-Download-Using-Robots)
-
-<img alt="Code style: black" style="width:60%; high:30%; " src="./screenshot/bot.gif"/>
-
-### Support
-
-| Category             | Support                                          |
-| -------------------- | ------------------------------------------------ |
-| Language             | `Python 3.7` and above                           |
-| Download media types | audio, document, photo, video, video_note, voice |
-
-### Version release plan
-
-* [v2.2.0](https://github.com/tangyoha/telegram_media_downloader/issues/2)
-
-## Installation
-
-For *nix os distributions with `make` availability
-
-```sh
-git clone https://github.com/tangyoha/telegram_media_downloader.git
-cd telegram_media_downloader
-make install
+```text
+Please install and start https://github.com/tangyoha/telegram_media_downloader, detect my operating system and CPU architecture, follow the project README to choose the right installation method and install dependencies, preserve my existing configuration and data, enable the web interface (for a new install use the default 0.0.0.0:5000 binding and generate a random admin password), run the runtime check, then tell me how to open the web interface and retrieve the admin password locally so I can sign in to Telegram myself.
 ```
 
-For Windows which doesn't have `make` inbuilt
+## Quick start
 
-```sh
-git clone https://github.com/tangyoha/telegram_media_downloader.git
-cd telegram_media_downloader
-pip3 install -r requirements.txt
-```
+Choose [Windows](#windows), [Docker](#docker) or [a source checkout](#from-source). **When upgrading, back up and keep your existing `config.yaml` and `data.yaml`.**
 
-## Docker
-> For more detailed installation tutorial, please check the wiki
+For a new installation, copy the [configuration template](./examples/config.example.yaml) to `config.yaml` and the [retry state template](./examples/data.example.yaml) to `data.yaml` in your working directory. The Windows bundle includes both templates.
 
-Make sure you have **docker** and **docker-compose** installed
-```sh
-docker pull tangyoha/telegram_media_downloader:latest
-mkdir -p ~/app && mkdir -p ~/app/log/ && cd ~/app
-wget https://raw.githubusercontent.com/tangyoha/telegram_media_downloader/master/docker-compose.yaml -O docker-compose.yaml
-wget https://raw.githubusercontent.com/tangyoha/telegram_media_downloader/master/config.yaml -O config.yaml
-wget https://raw.githubusercontent.com/tangyoha/telegram_media_downloader/master/data.yaml -O data.yaml
-# vi config.yaml and docker-compose.yaml
-vi config.yaml
-
-# The first time you need to start the foreground
-# enter your phone number and code, then exit(ctrl + c)
-docker-compose run --rm telegram_media_downloader
-
-# After performing the above operations, all subsequent startups will start in the background
-docker-compose up -d
-
-# Upgrade
-docker pull tangyoha/telegram_media_downloader:latest
-cd ~/app
-docker-compose down
-docker-compose up -d
-```
-
-## Upgrade installation
-
-```sh
-cd telegram_media_downloader
-pip3 install -r requirements.txt
-```
-
-## Configuration
-
-All the configurations are  passed to the Telegram Media Downloader via `config.yaml` file.
-
-**Getting your API Keys:**
-The very first step requires you to obtain a valid Telegram API key (API id/hash pair):
-
-1. Visit  [https://my.telegram.org/apps](https://my.telegram.org/apps)  and log in with your Telegram Account.
-2. Fill out the form to register a new Telegram application.
-3. Done! The API key consists of two parts:  **api_id**  and  **api_hash**.
-
-**Getting chat id:**
-
-**1. Using web telegram:**
-
-1. Open <https://web.telegram.org/?legacy=1#/im>
-
-2. Now go to the chat/channel and you will see the URL as something like
-   - `https://web.telegram.org/?legacy=1#/im?p=u853521067_2449618633394` here `853521067` is the chat id.
-   - `https://web.telegram.org/?legacy=1#/im?p=@somename` here `somename` is the chat id.
-   - `https://web.telegram.org/?legacy=1#/im?p=s1301254321_6925449697188775560` here take `1301254321` and add `-100` to the start of the id => `-1001301254321`.
-   - `https://web.telegram.org/?legacy=1#/im?p=c1301254321_6925449697188775560` here take `1301254321` and add `-100` to the start of the id => `-1001301254321`.
-
-**2. Using bot:**
-
-1. Use [@username_to_id_bot](https://t.me/username_to_id_bot) to get the chat_id of
-    - almost any telegram user: send username to the bot or just forward their message to the bot
-    - any chat: send chat username or copy and send its joinchat link to the bot
-    - public or private channel: same as chats, just copy and send to the bot
-    - id of any telegram bot
-
-### config.yaml
+To sign in from a browser, put the following in `config.yaml`. Replace the placeholder with a unique random password of at least 12 characters. This password unlocks the web app. Keep it separate from your Telegram two-step verification password. An empty `chat` list prevents automatic history downloads at startup.
 
 ```yaml
-api_hash: your_api_hash
-api_id: your_api_id
-chat:
-- chat_id: telegram_chat_id
-  last_read_message_id: 0
-  download_filter: message_date >= 2022-12-01 00:00:00 and message_date <= 2023-01-17 00:00:00
-- chat_id: telegram_chat_id_2
-  last_read_message_id: 0
-# note we remove ids_to_retry to data.yaml
-ids_to_retry: []
-media_types:
-- audio
-- document
-- photo
-- video
-- voice
-- animation #gif
-file_formats:
-  audio:
-  - all
-  document:
-  - pdf
-  - epub
-  video:
-  - mp4
-save_path: D:\telegram_media_downloader
-file_path_prefix:
-- chat_title
-- media_datetime
-upload_drive:
-  # required
-  enable_upload_file: true
-  # required
-  remote_dir: drive:/telegram
-  # required
-  upload_adapter: rclone
-  # option,when config upload_adapter rclone then this config are required
-  rclone_path: D:\rclone\rclone.exe
-  # option
-  before_upload_file_zip: True
-  # option
-  after_upload_file_delete: True
-hide_file_name: true
-file_name_prefix:
-- message_id
-- file_name
-file_name_prefix_split: ' - '
-max_download_task: 5
-web_host: 127.0.0.1
-web_port: 5000
-language: EN
-web_login_secret: 123
-allowed_user_ids:
-- 'me'
-date_format: '%Y_%m'
-enable_download_txt: false
+chat: []
+enable_web: true
+web_login_secret: "REPLACE_WITH_A_RANDOM_PRIVATE_PASSWORD"
 ```
 
-- **api_hash**  - The api_hash you got from telegram apps
-- **api_id** - The api_id you got from telegram apps
-- **bot_token** - Your bot token
-- **chat** - Chat list
-  - `chat_id` -  The id of the chat/channel you want to download media. Which you get from the above-mentioned steps.
-  - `download_filter` - Download filter, see [How to use Filter](https://github.com/tangyoha/telegram_media_downloader/wiki/How-to-use-Filter)
-  - `last_read_message_id` - If it is the first time you are going to read the channel let it be `0` or if you have already used this script to download media it will have some numbers which are auto-updated after the scripts successful execution. Don't change it.
-  - `ids_to_retry` - `Leave it as it is.` This is used by the downloader script to keep track of all skipped downloads so that it can be downloaded during the next execution of the script.
-- **media_types** - Type of media to download, you can update which type of media you want to download it can be one or any of the available types.
-- **file_formats** - File types to download for supported media types which are `audio`, `document` and `video`. Default format is `all`, downloads all files.
-- **save_path** - The root directory where you want to store downloaded files.
-- **file_path_prefix** - Store file subfolders, the order of the list is not fixed, can be randomly combined.
-  - `chat_title`      - Channel or group title, it will be chat id if not exist title.
-  - `media_datetime`  - Media date.
-  - `media_type`      - Media type, also see `media_types`.
-- **upload_drive** - You can upload file to cloud drive.
-  - `enable_upload_file` - Enable upload file, default `false`.
-  - `remote_dir` - Where you upload, like `drive_id/drive_name`.
-  - `upload_adapter` - Upload file adapter, which can be `rclone`, `aligo`. If it is `rclone`, it supports all `rclone` servers that support uploading. If it is `aligo`, it supports uploading `Ali cloud disk`.
-  - `rclone_path` - RClone exe path, see [How to use rclone](https://github.com/tangyoha/telegram_media_downloader/wiki/Rclone)
-  - `before_upload_file_zip` - Zip file before upload, default `false`.
-  - `after_upload_file_delete` - Delete file after upload success, default `false`.
-- **file_name_prefix** - Custom file name, use the same as **file_path_prefix**
-  - `message_id` - Message id
-  - `file_name` - File name (may be empty)
-  - `caption` - The title of the message (may be empty)
-- **file_name_prefix_split** - Custom file name prefix symbol, the default is `-`
-- **max_download_task** - The maximum number of task download tasks, the default is 5.
-- **hide_file_name** - Whether to hide the web interface file name, default `false`
-- **web_host** - Web host
-- **web_port** - Web port
-- **language** - Application language, the default is English (`EN`), optional `ZH`(Chinese),`RU`,`UA`
-- **web_login_secret** - Web page login password, if not configured, no login is required to access the web page
-- **log_level** - see `logging._nameToLevel`.
-- **forward_limit** - Limit the number of forwards per minute, the default is 33, please do not modify this parameter by default.
-- **allowed_user_ids** - Who is allowed to use the robot? The default login account can be used. Please add single quotes to the name with @.
-- **date_format** Support custom configuration of media_datetime format in file_path_prefix.see [python-datetime](https://docs.python.org/3/library/datetime.html)
-- **enable_download_txt** Enable download txt file, default `false`
+The web app is off by default. When enabled it listens on all IPv4 interfaces (`0.0.0.0:5000`) unless configured otherwise. Visit [http://127.0.0.1:5000/](http://127.0.0.1:5000/) locally. On a trusted LAN, use the host’s private IPv4 address, for example `http://192.168.1.7:5000/`. **For local access only, add `web_host: 127.0.0.1`.**
 
-## Execution
+For terminal use, leave `enable_web: false`, set up [batch downloads](#batch-downloads) and follow the sign-in prompts on startup.
+
+### Windows
+
+Download the [Windows x64 ZIP](https://github.com/tangyoha/telegram_media_downloader/releases/download/v3.0.0/telegram-media-downloader-3.0.0-windows-x64.zip) and [SHA256SUMS](https://github.com/tangyoha/telegram_media_downloader/releases/download/v3.0.0/SHA256SUMS) into the same folder. Run this check in PowerShell from that folder. Extract the ZIP only if the check succeeds.
+
+```powershell
+$zip = 'telegram-media-downloader-3.0.0-windows-x64.zip'
+$hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash
+$expected = (Get-Content -LiteralPath .\SHA256SUMS -Raw).Trim()
+if ($expected -eq "$hash  $zip") { 'SHA-256 OK' } else { throw 'SHA-256 mismatch' }
+```
+
+Keep the entire `tdl` folder together. On a new install, copy `config.example.yaml` and `data.example.yaml` to `config.yaml` and `data.yaml` inside `tdl` and configure them as above. Open PowerShell in `tdl`.
+
+```powershell
+.\tdl.exe --check-runtime
+.\tdl.exe
+```
+
+After the check succeeds and the app starts, open the [local web app](http://127.0.0.1:5000/).
+
+### Docker
+
+On Linux x86_64 or arm64, use Docker Compose v2 and the [v3.0.0 Compose file](https://github.com/tangyoha/telegram_media_downloader/blob/v3.0.0/docker-compose.yaml). Save it as `docker-compose.yaml`. Put `config.yaml` and `data.yaml` beside it **before** starting. For a new install, use the two templates above. The service uses `tangyoha/telegram_media_downloader:3.0.0` from Docker Hub.
+
+Run these commands in that directory. Continue only if the pull succeeds and the runtime check passes.
 
 ```sh
-python3 media_downloader.py
+docker compose pull telegram_media_downloader
+docker compose run --rm --no-deps telegram_media_downloader python media_downloader.py --check-runtime
+docker compose up -d --no-build --pull never
 ```
 
-All downloaded media will be stored at the root of `save_path`.
-The specific location reference is as follows:
+**Upgrading?** Keep the existing directory and Compose project name so the same volumes are mounted. Preserve your custom mounts and avoid `docker compose down -v`, which deletes project volumes.
 
-The complete directory of video download is: `save_path`/`chat_title`/`media_datetime`/`media_type`.
-The order of the list is not fixed and can be randomly combined.
-If the configuration is empty, all files are saved under `save_path`.
+Compose uses host networking. Enable it in Docker Desktop if applicable. Keep the volumes mounted at `/state`, `/keys` and `/app/sessions`, along with both YAML files and `downloads/` on the host. On a trusted LAN, use the host’s private IPv4 address. For remote access, use an [SSH tunnel or HTTPS reverse proxy](#remote-access).
 
-## Proxy
+For atomic replacement, keep both YAML files in one host directory. Replace the two single-file mounts with `./settings:/app/settings`, set `TMD_CONFIG_DIR=/app/settings` on the service, and use `/app/settings/config.yaml` in the terminal login command below. The existing single-file mounts also work. An interrupted write can leave a private recovery record in `/state`. Persist and protect this volume. If manual edits conflict with recovery, back up the files and recovery record before resolving the conflict. Use one writer per configuration.
 
-`socks4, socks5, http` proxies are supported in this project currently. To use it, add the following to the bottom of your `config.yaml` file
+<details>
+<summary>First sign-in from a container terminal</summary>
+
+With the web app disabled, run the following command before `docker compose up` and follow the prompts.
+
+```sh
+docker compose run --rm --no-deps telegram_media_downloader python -m tmd_grammers.login --config config.yaml
+```
+
+</details>
+
+### From source
+
+Use CPython 3.11–3.15 and the [v3.0.0 source](https://github.com/tangyoha/telegram_media_downloader/tree/v3.0.0). Prepare both YAML files in the project root. Create a fresh environment with `python -m venv .venv` and activate it with `.\.venv\Scripts\Activate.ps1` in PowerShell or `. .venv/bin/activate` on Linux or macOS.
+
+```sh
+python -m pip install -r requirements.txt
+python media_downloader.py --check-runtime
+python media_downloader.py
+```
+
+`--check-runtime` checks the templates, web assets, Rust process, IPC handshake and encrypted storage in a temporary directory. It works offline without contacting Telegram.
+
+#### Engine wheels
+
+The source install fetches [tmd-grammers 0.7.0 from PyPI](https://pypi.org/project/tmd-grammers/0.7.0/#files) using the pin in [`requirements-rust.txt`](./requirements-rust.txt). Supported targets are Windows x64, Linux x86_64 and arm64 (glibc 2.28+), and Intel and Apple Silicon Macs (macOS 11+ and your Python version’s requirements). To install the `telegram-media-downloader` command, run `python -m pip install .` in the project root.
+
+<details>
+<summary>Developers testing an unpublished engine</summary>
+
+Use a fresh environment. From the same reviewed [engine CI run](https://github.com/tangyoha/tmd-grammers/actions/workflows/ci.yml), download the `tmd-wheels` and `tmd-native` artifacts. Choose the wheel for your platform and the pinned version, then compare its SHA-256 with the entry in `tmd-native/SHA256SUMS`. Place only that wheel in `wheelhouse/`.
+
+```sh
+python -m pip install -r runtime-requirements.txt
+python -m pip install --only-binary=:all: --no-index --find-links=wheelhouse -r requirements-rust.txt
+```
+
+For a local Docker build, use the Linux wheel for the container architecture and run `docker compose build --build-arg TMD_WHEEL_SOURCE=candidate` from the source checkout.
+
+</details>
+
+## Sign in
+
+1. Open [http://127.0.0.1:5000/](http://127.0.0.1:5000/) and enter your web password. On first use, enter your [API ID and API Hash](https://my.telegram.org/apps) in Settings. If needed, configure a proxy on the sign-in page.
+2. The **QR code** loads automatically and refreshes before expiry while the QR page is active. On your phone, go to Telegram → Settings → Devices → Link Desktop Device. For **phone sign-in**, enter your number with the country code and get the code through the channel Telegram specifies. Both methods support two-step verification.
+3. Create a download task and paste a message link you can access. Select the task to see its details, pause or resume.
+
+Locking the web app ends the current browser session. The saved Telegram authorization survives restarts. Run one instance per profile. Use the original Windows account on Windows. On Unix, back up the private profile and its matching key together.
+
+### Remote access
+
+Direct HTTP access defaults to loopback and private IPv4 networks (`10.0.0.0/8`, `172.16.0.0/12` and `192.168.0.0/16`). Use the host’s numeric private IPv4 address on a LAN. HTTP leaves passwords, verification codes and session cookies unencrypted. Use it only on trusted networks and restrict inbound traffic with a firewall.
+
+For a remote server, set `web_host: 127.0.0.1`, open an SSH tunnel on your computer and visit the local address.
+
+```sh
+ssh -N -L 5000:127.0.0.1:5000 user@server
+```
+
+With an HTTPS reverse proxy configured, the app only accepts requests from trusted proxies. Set `web_public_origin` to a fixed external address such as `https://downloads.example.org`. Limit `web_trusted_proxies` to the actual proxy addresses, for example `["127.0.0.1/32"]`. Have the proxy overwrite `Host` with the external host and any non-default port, and set `X-Forwarded-Proto` to `https`. Keep the HTTP port off the public internet.
+
+## Batch downloads
+
+To download only the document in [MiniOS News message 354](https://t.me/minios_news/354), replace `chat: []` with the list below and keep your sign-in settings. Both endpoints are inclusive. Set `end_message_id: 0` to read through the latest message.
+
+```yaml
+chat:
+  - chat_id: minios_news
+    last_read_message_id: 354
+    end_message_id: 354
+media_types: [document]
+file_formats:
+  document: [all]
+```
+
+- `chat_id` accepts a public username, a signed numeric ID or `me` for Saved Messages. Use `limit` to bound each history scan and `download_filter` for [filter expressions](https://github.com/tangyoha/telegram_media_downloader/wiki/How-to-use-Filter).
+- The app updates the read position and `data.yaml`. Keep the saved progress and retry list. To download and re-upload to another chat, set `upload_telegram_chat_id` on that `chat` entry.
+- Omit `proxy` or set it to `null` for a direct connection. If you use a proxy, replace the host and port below with an address the app can reach.
 
 ```yaml
 proxy:
   scheme: socks5
   hostname: 127.0.0.1
-  port: 1234
-  username: your_username(delete the line if none)
-  password: your_password(delete the line if none)
+  port: 7897
 ```
 
-If your proxy doesn’t require authorization you can omit username and password. Then the proxy will automatically be enabled.
+Sign-in, downloads, reconnects and the bot share the same proxy. Supported schemes are `socks5`, `socks4` and `http` (CONNECT). Add `username` and `password` as needed. SOCKS4 supports only a user ID. The legacy `py_proxy` field is still accepted. Resolve conflicts between the two fields before starting.
+
+## Bot
+
+Set `bot_token`, `api_id` and `api_hash`. Leave `chat: []` for bot-only use. By default, only the signed-in user can issue commands. Use `allowed_user_ids` to grant access to other users. On Python 3.15 the bot uses a pure Python crypto implementation.
+
+| Send to the bot | Result |
+| --- | --- |
+| A message link | Download the media in that message |
+| `/download https://t.me/minios_news 354 354` | Download an inclusive range |
+| `/forward` · `/listen_forward` | See how to forward history or watch for new messages |
+| `/stop` · `/help` | Stop a task or list available commands |
+
+<details>
+<summary>See a bot example</summary>
+
+![Bot example](./screenshot/bot.gif)
+
+</details>
+
+## How the queue works
+
+**One file downloads at a time. Ready tasks take turns after each file.** Suppose A saves files locally and B downloads files for re-upload. When both have work ready, the order can be `A1 → B1 → A2 → B2`. If B1 is still uploading and B2 is not ready, A can download another file.
+
+- A file keeps its turn through retries. A new task waits for that turn to finish. Once a manual pause takes effect, another task can run. Resuming puts the paused task back in line.
+- Copying or forwarding messages directly takes no download turn. For album re-uploads, members take individual download turns and are sent together.
+- Scheduling is automatic. The optional `max_download_task` limits queued files **per task**, excluding the active file. The cap is 4 in `priority` mode and 1 in `single` mode. `max_concurrent_transmissions` caps engine connections at up to 8. Both settings take positive integers.
+- Existing configurations can keep `drop_no_audio_video` for compatibility. Downloads and forwards ignore this setting and still include silent videos.
+
+<details>
+<summary>Paths, file names, media types and cloud storage</summary>
+
+Copy only the settings you need from the [full example](./examples/config.full.example.yaml). The web app writes only explicit changes and leaves defaults out of your file. Blank secret fields preserve existing values. Reload if the file changed during editing, and restart the app when prompted.
+
+| Setting | Purpose |
+| --- | --- |
+| `media_types`, `file_formats` | Select media types and extensions. Use a non-empty list for each explicit format rule. `[all]` accepts all formats |
+| `save_path`, `file_path_prefix` | Set the root and order subdirectories using `chat_title`, `media_datetime` and `media_type` |
+| `file_name_prefix`, `file_name_prefix_split` | Combine `message_id`, `file_name` and `caption` with the default separator `" - "` or your own |
+| `date_format`, `enable_download_txt` | Set the [date format](https://docs.python.org/3/library/datetime.html#strftime-and-strptime-format-codes) and optionally save message text |
+| `telegram_forward_mode`, `forward_limit` | Use `copy` or `forward`. The default limit is 33 per minute |
+| `web_host`, `web_port`, `hide_file_name` | Configure the bind address, port and file name visibility |
+| `language`, `log_level` | Choose `EN`, `ZH`, `RU` or `UA` for app messages and set log verbosity |
+
+Under `upload_drive`, enable `enable_upload_file` and set `remote_dir` and `upload_adapter`. Choose [rclone](https://github.com/tangyoha/telegram_media_downloader/wiki/Rclone) (check `rclone_path`) or install the optional `aligo` dependency. `before_upload_file_zip` creates archives in a private temporary directory. `after_upload_file_delete` defaults to off and only removes files after confirmed uploads. rclone keeps the local copy if it cannot verify a remote file with the same name.
+
+</details>
+
+## Upgrades and recovery
+
+1. **Stop the app and back up** the configuration, progress, profile and key, bot session, delivery journal and downloads, including hidden `.tdl-*` files. When migrating from a Pyrogram user session, move `media_downloader.session` and its SQLite sidecars aside and sign in again. Set `telegram_user_id` to restrict which account can sign in.
+2. Recognized legacy `download_engine` and `telegram_backend` values are preserved. Rust handles user operations. Replace the retired `telegram_schedule: legacy` with `priority` or `single`.
+3. **Telegram re-uploads now keep local copies by default.** Older versions cleaned up files when `after_upload_telegram_delete` was omitted. To keep that behavior, explicitly set the YAML boolean `true`. Cleanup runs after confirmed delivery. Cloud storage has a separate cleanup setting.
+
+### What resumes after a restart
+
+Keep the same Telegram account, session directory and download folder. The downloader restores unfinished single-message local downloads created in the Web UI, fetches the message again and lets Rust verify existing parts. For downloads started before this feature, submit the link once more.
+
+- An individual or global pause leaves unfinished Web downloads paused individually after restart. Resume them from Tasks. Completed and stopped jobs stay closed.
+- A changed source, attachment, output folder or naming rule can block automatic recovery. Review the current settings before retrying, or remove the task to leave its files in place.
+- Cloud-enabled downloads and one-time forwards are excluded. Bot and YAML jobs follow their existing workflows. Listener rules are saved separately.
+
+<details>
+<summary>Delivery conflicts, listeners and older files</summary>
+
+- If you see `operation_payload_mismatch`, the item conflicts with an existing delivery record. The app skipped sending it again. Check the destination and the original delivery method. Do not clear the delivery history. A different method or content for the same source and destination may trigger this check. The conflicting upload keeps its local file.
+- Review existing filters containing dates in filenames. Older versions may have changed a saved expression irreversibly. Restoring operator access pauses rules that form a cycle and retains their cursors. Remove conflicting rules with `/stop` before restarting or registering again.
+- Oversized copies and uploads fail explicitly. Review the original text, entities and suffix. After a title change only a verified, confirmed delivery can be reused. For a legacy record with a conflicting path, verify the receipt and restore the original path. Keep the journal to avoid duplicate sends.
+- Keep hidden `.tdl-*` files with downloads. Older files without an ownership receipt remain on disk after upload. A direct Bot attachment with an existing file of the same size is downloaded into private staging for comparison. Identical bytes are skipped and a content conflict leaves the existing file untouched.
+
+</details>
+
+<details>
+<summary>Docker storage without atomic rename or hard links</summary>
+
+Linux first tries an exclusive rename for downloads and checksums. If unavailable, it can publish via a hard link in the same directory. If neither is supported, stop the service, back up and migrate existing files and checkpoints, then use `docker compose -f docker-compose.yaml -f docker-compose.media.yaml` for every Compose command. The optional named volume does not import the old directory. If an interruption leaves multiple links, stop and verify the file identities and hashes before recovery.
+
+</details>
 
 ## Contributing
 
-### Contributing Guidelines
+Read our [contributing guidelines](./CONTRIBUTING.md) and [code of conduct](./CODE_OF_CONDUCT.md). After editing the [React frontend](./frontend), run `npm ci --ignore-scripts` and `npm run build` there. Set `Q_BROWSER` to Chrome and `PYTHON` to an interpreter with the app dependencies, then run `npm test` for isolated browser tests.
 
-Read through our [contributing guidelines](https://github.com/tangyoha/telegram_media_downloader/blob/master/CONTRIBUTING.md) to learn about our submission process, coding rules and more.
-
-### Want to Help?
-
-Want to file a bug, contribute some code, or improve documentation? Excellent! Read up on our guidelines for [contributing](https://github.com/tangyoha/telegram_media_downloader/blob/master/CONTRIBUTING.md).
-
-### Code of Conduct
-
-Help us keep Telegram Media Downloader open and inclusive. Please read and follow our [Code of Conduct](https://github.com/tangyoha/telegram_media_downloader/blob/master/CODE_OF_CONDUCT.md).
-
-
-### Sponsor
+## Sponsor
 
 [PayPal](https://paypal.me/tangyoha?country.x=C2&locale.x=zh_XC)
-
 
 ## Star History
 

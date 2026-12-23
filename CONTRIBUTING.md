@@ -1,159 +1,75 @@
-## Contributing
+# Contributing to Telegram Media Downloader
 
-First off, thank you for considering contributing to Telegram Media Downloader. It's people like you that make telegram-media-downloader such a great tool.
-Please take a moment to review this document in order to make the contribution process easy and effective for everyone involved.
+Use [Issues](https://github.com/tangyoha/telegram_media_downloader/issues) for bug reports and feature requests. For questions and early ideas, start a [Discussion](https://github.com/tangyoha/telegram_media_downloader/discussions). Please read our [Code of Conduct](./CODE_OF_CONDUCT.md).
 
-### Where do I go from here?
+## Set up a development checkout
 
-If you've noticed a bug or have a feature request, [make one](https://github.com/tangyoha/telegram_media_downloader/issues)! It's generally best if you get confirmation of your bug or approval for your feature request this way before starting to code.
-
-If you have a general question about telegram-media-downloader, you can ask it on [Discussion](https://github.com/tangyoha/telegram_media_downloader/discussions) under `Q&A`  category and any ideas/suggestions goes under `Ideas` category, the issue tracker is only for bugs and feature requests.
-
-### Fork & create a branch
-
-If this is something you think you can fix, then [fork telegram-media-downloader](https://help.github.com/articles/fork-a-repo) and create a branch with a descriptive name.
-
-A good branch name would be (where issue #52 is the ticket you're working on):
+Fork the repository, clone your fork, and run these commands from its root. Choose a descriptive branch name for your change.
 
 ```sh
-	git checkout -b 52-fix-expired-file-reference
+git remote add upstream https://github.com/tangyoha/telegram_media_downloader.git
+git fetch upstream
+git switch -c 52-fix-expired-file-reference upstream/master
+python -m venv .venv
 ```
 
-### For new Contributors
+Use CPython 3.11–3.15. Activate the environment with `. .venv/bin/activate` on Linux or macOS, or `.\.venv\Scripts\Activate.ps1` in PowerShell.
 
-If you never created a pull request before, welcome [Here is a great tutorial](https://egghead.io/series/how-to-contribute-to-an-open-source-project-on-github) on how to send one :)
+Check [the engine version pin](./requirements-rust.txt) on your branch. If the version is still a candidate, follow [Engine wheels](./README.md#engine-wheels) to verify the matching wheel and put it in `wheelhouse/`. Install it separately so pip can still fetch the other dependencies from the public index.
 
-1. [Fork](http://help.github.com/fork-a-repo/) the project, clone your fork, and configure the remotes:
 ```sh
-   # Clone your fork of the repo into the current directory
-   git clone https://github.com/<your-username>/<repo-name>
-   # Navigate to the newly cloned directory
-   cd <repo-name>
-   # Install dependencies
-   make dev_install
-   # Assign the original repo to a remote called "upstream"
-   git remote add upstream https://github.com/Dineshkkarthik/<repo-name>
+python -m pip install -r runtime-requirements.txt -r dev-requirements.txt
+python -m pip install --only-binary=:all: --no-index --find-links=wheelhouse -r requirements-rust.txt
 ```
 
-2. If you cloned a while ago, get the latest changes from upstream:
+When switching between candidates with the same version, keep only the verified wheel for your platform in `wheelhouse/` and add `--no-cache-dir --force-reinstall` to the second command.
+
+Once the pinned engine is available on PyPI for your platform, you can use `python -m pip install -r requirements.txt -r dev-requirements.txt` or `make dev_install` instead.
+
+## Check a change
+
+From the project root, run the following checks in the activated environment. These tests use fixtures. You do not need a Telegram account, a Bot token or your personal configuration.
+
 ```sh
-   git checkout master
-   git pull upstream master
+python -m ruff check module utils tests tools ci media_downloader.py setup.py
+python -m pytest -q tests
+python -m unittest discover -s ci -p test_engine_wheel.py -v
 ```
 
-3. Create a new branch (off the main project master branch) to contain your feature, change, or fix based on the branch name convention described above:
+`make check` runs the same Ruff command. The optional [pre-commit hook](./.pre-commit-config.yaml) runs the local Ruff installation on staged Python files. Follow [PEP 8](https://peps.python.org/pep-0008/), use type hints for new code, and document behavior that callers need to know.
+
+### React changes
+
+Use Node.js and npm. Set `Q_BROWSER` to the path of an installed Chrome or Chromium executable. The browser test starts a temporary local server using the active Python environment. If needed, set `PYTHON` to that environment's Python executable.
+
 ```sh
-   git checkout -b <branch-name>
+cd frontend
+npm ci --ignore-scripts --no-audit --no-fund
+npm run build
+npm test
+cd ..
+git diff -- module/static/app
 ```
 
-4. Make sure to update, or add to the tests when appropriate. Patches and features will not be accepted without tests. Run `make test` to check that all tests pass after you've made changes.
+Review the generated changes and include the rebuilt files with the source. CI rebuilds the bundle and checks that the committed output matches.
 
-5. If you added or changed a feature, make sure to document it accordingly in the `README.md` file.
+### Installation and packaging checks
 
-6. Push your  branch up to your fork:
+Install `uv` on your PATH. CI uses `uv==0.13.17`. To test the candidate on one interpreter, use the same wheel directory as above.
+
 ```sh
-   git push origin <branch-name>
+python ci/verify.py test --versions 3.12 --wheelhouse wheelhouse
 ```
 
-7. [Open a Pull Request](https://help.github.com/articles/using-pull-requests/) with a clear title and description.
+Omit `--versions 3.12` to cover all five Python versions locally, or run `make test WHEELHOUSE=wheelhouse`. For a published engine, omit `--wheelhouse wheelhouse` or run `make test`. These checks create disposable environments. The 3.12 pass also verifies the installed application, Web startup and Rust worker.
 
+[Application CI](./.github/workflows/ci.yml) selects the engine source once for the entire run. Only a pull request with an unpublished engine can build the pinned candidate. If a release is partially available, CI waits for all five wheels. Public builds require matching SHA-256 digests from the release API and the installer index.
 
-### Coding Standards
+CI covers Windows x64, Intel and Apple Silicon Macs, Linux AMD64 and Linux ARM64. It opens the unpacked Windows program, tests the desktop and mobile Web flows on Linux AMD64, and builds and tests the two native Docker images.
 
-#### Python style
+## Open a pull request
 
-Please follow these coding standards when writing code for inclusion in telegram-media-downloader.
-
-Telegram-media-downloader  follows the [PEP8](https://www.python.org/dev/peps/pep-0008/) standard and uses [Black](https://black.readthedocs.io/en/stable/) and [Pylint](https://pylint.pycqa.org/en/latest/) to ensure a consistent code format throughout the project.
-
-[Continuous Integration](https://github.com/tangyoha/telegram_media_downloader/actions)  using GitHub Actions will run those tools and report any stylistic errors in your code. Therefore, it is helpful before submitting code to run the check yourself:
-```sh
-black media_downloader.py utils
-```
-to auto-format your code. Additionally, many editors have plugins that will apply  `black`  as you edit files.
-
-Writing good code is not just about what you write. It is also about  _how_  you write it. During  [Continuous Integration](https://github.com/tangyoha/telegram_media_downloader/actions)  testing, several tools will be run to check your code for stylistic errors. Generating any warnings will cause the test to fail. Thus, good style is a requirement for submitting code to telegram-media-downloader.
-
-This is already added in the repo to help contributors verify their changes before contributing them to the project:
-```sh
-make style_check
-```
-
-#### Type hints
-
-Telegram-media-downloader strongly encourages the use of  [**PEP 484**](https://www.python.org/dev/peps/pep-0484)  style type hints. New development should contain type hints and pull requests to annotate existing code are accepted as well!
-
-Types imports should follow the  `from  typing  import  ...`  convention. So rather than
-```py
-import typing
-
-primes: typing.List[int] = []
-```
-You should write
-```py
-from typing import List, Optional, Union
-
-primes: List[int] = []
-```
-
-`Optional`  should be used where applicable, so instead of
-```py
-maybe_primes: List[Union[int, None]] = []
-```
-You should write
-```py
-maybe_primes: List[Optional[int]] = []
-```
-
-#### Validating type hints
-
-telegram-media-downloader uses  [mypy](http://mypy-lang.org/)  to statically analyze the code base and type hints. After making any change you can ensure your type hints are correct by running
-```sh
-make static_type_check
-```
-
-#### Docstrings and standards
-
-A Python docstring is a string used to document a Python module, class, function or method, so programmers can understand what it does without having to read the details of the implementation.
-
-The next example gives an idea of what a docstring looks like:
-```py
-def add(num1: int, num2: int) -> int:
-   """
-   Add up two integer numbers.
-
-   This function simply wraps the ``+`` operator, and does not
-   do anything interesting, except for illustrating what
-   the docstring of a very simple function looks like.
-
-   Parameters
-   ----------
-   num1: int
-      First number to add.
-   num2: int
-      Second number to add.
-
-   Returns
-   -------
-   int
-      The sum of ``num1`` and ``num2``.
-
-   See Also
-   --------
-   subtract : Subtract one integer from another.
-
-   Examples
-   --------
-   >>> add(2, 2)
-   4
-   >>> add(25, 0)
-   25
-   >>> add(10, -10)
-   0
-   """
-   return num1 + num2
-```
-Some standards regarding docstrings exist, which make them easier to read, and allow them be easily exported to other formats such as html or pdf.
+Add a regression test for a bug or cover the new feature. Update the user documentation if behavior changes. Keep private configuration, login data, wheels and downloaded files out of Git. Push your branch and [open a pull request](https://github.com/tangyoha/telegram_media_downloader/compare) with the problem, the change and the checks you ran.
 
 ### Commit Message
 
@@ -165,7 +81,7 @@ telegram-media-downloader uses a convention for commit message prefixes and layo
 <body>
 ```
 
-#### Prefix:
+#### Prefix
 
 Must be one of the following:
 -  **add**: Adding a new file
@@ -180,7 +96,7 @@ Must be one of the following:
 -  **test**: Additions/updates to tests
 -  **type**: Type annotations
 
-#### Subject:
+#### Subject
 
 Please reference the relevant GitHub issues in your commit message using  #1234.
 -  a subject line with  `<  80`  chars.
@@ -193,7 +109,3 @@ Please reference the relevant GitHub issues in your commit message using  #1234.
 Just as in the summary, use the imperative, present tense.
 
 Explain the motivation for the change in the commit message body. This commit message should explain  _why_  you are making the change. You can include a comparison of the previous behavior with the new behavior in order to illustrate the impact of the change.
-
-### Code of Conduct
-
-As a contributor, you can help us keep the  community open and inclusive. Please read and follow our  [Code of Conduct](https://github.com/tangyoha/telegram_media_downloader/blob/master/CODE_OF_CONDUCT.md).

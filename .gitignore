@@ -48,6 +48,11 @@ pip-selfcheck.json
 lib64
 
 #Telegram Sessions
+sessions/
+*.db-wal
+*.db-shm
+*.db-journal
+bot.yaml
 *.session
 *.session-journal
 
@@ -70,3 +75,11 @@ config.yaml
 data.yaml
 *.scss
 *.css.map
+.ruff_cache/
+wheelhouse/
+*.key
+*.dpapi
+*.vault
+*.session-*
+frontend/node_modules/
+frontend/test-results/

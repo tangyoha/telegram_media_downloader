@@ -1,222 +1,179 @@
-"""web ui for media download"""
+"""Local React entry point. Flask threads never own a Telegram connection."""
 
+import asyncio
 import logging
 import os
 import threading
+from concurrent.futures import CancelledError
+from socketserver import TCPServer
 
-from flask import Flask, jsonify, render_template, request
-from flask_login import LoginManager, UserMixin, login_required, login_user
+from flask import Flask, jsonify, request, g
+from werkzeug.exceptions import HTTPException
+from werkzeug.serving import ThreadedWSGIServer
 
 import utils
-from module.app import Application
-from module.download_stat import (
-    DownloadState,
-    get_download_result,
-    get_download_state,
-    get_total_download_speed,
-    set_download_state,
-)
-from utils.crypto import AesBase64
+from module.config_yaml import ConfigError
+from module.download_stat import get_download_result, get_total_download_speed
+from module.web_login import Controller, WebError
+from module.web_security import Admin, fail
 from utils.format import format_byte
 
-log = logging.getLogger("werkzeug")
-log.setLevel(logging.ERROR)
-
-_flask_app = Flask(__name__)
-
-_flask_app.secret_key = "tdl"
-_login_manager = LoginManager()
-_login_manager.login_view = "login"
-_login_manager.init_app(_flask_app)
-web_login_users: dict = {}
-deAesCrypt = AesBase64("1234123412ABCDEF", "ABCDEF1234123412")
+# Do not log URLs, headers, request bodies, Werkzeug debug pages or tracebacks.
+logging.getLogger("werkzeug").setLevel(logging.ERROR)
 
 
-class User(UserMixin):
-    """Web Login User"""
+def create_web_app(controller):
+    app = controller.app
+    admin = Admin(app)
+    controller.alive = admin.alive
+    server = Flask(__name__, static_folder="static/app", static_url_path="/assets")
+    server.config.update(MAX_CONTENT_LENGTH=128 * 1024, DEBUG=False, TESTING=False)
+    server.before_request(admin.before)
+    server.after_request(admin.after)
+    server.extensions["tmd_admin"] = admin
 
-    def __init__(self):
-        self.sid = "root"
+    def invoke(operation):
+        owner = g.admin
+        data = request.get_json(silent=True) if request.method == "POST" else {}
+        task = asyncio.run_coroutine_threadsafe(
+            controller.dispatch(operation, owner, data), app.loop
+        )
+        try:
+            return task.result(timeout=20)
+        except WebError as exc:
+            return fail(exc.code, exc.status)
+        except (TimeoutError, CancelledError):
+            task.cancel()
+            return fail("service_busy", 503)
+        except Exception:
+            return fail("operation_failed", 500)
 
-    @property
-    def id(self):
-        """ID"""
-        return self.sid
+    @server.errorhandler(Exception)
+    def safe_error(error):
+        return fail(
+            "request_failed", error.code if isinstance(error, HTTPException) else 500
+        )
 
+    @server.get("/")
+    def index():
+        return server.send_static_file("index.html")
 
-@_login_manager.user_loader
-def load_user(_):
-    """
-    Load a user object from the user ID.
+    @server.get("/api/health")
+    def health():
+        return jsonify(ok=True)
 
-    Returns:
-        User: The user object.
-    """
-    return User()
+    @server.get("/api/session")
+    def session():
+        return admin.bootstrap()
 
+    @server.post("/api/unlock")
+    def unlock():
+        return admin.unlock()
 
-def get_flask_app() -> Flask:
-    """get flask app instance"""
-    return _flask_app
+    @server.post("/api/logout")
+    def logout():
+        response = admin.logout()
+        invoke("logout")
+        return response
 
+    for path, operation, method in [
+        ("state", "state", "GET"),
+        ("login", "login", "POST"),
+        ("settings", "settings", "GET"),
+        ("settings", "save", "POST"),
+        ("tasks", "tasks", "GET"),
+        ("tasks", "create", "POST"),
+        ("tasks/control", "control", "POST"),
+    ]:
+        server.add_url_rule(
+            "/api/" + path, operation, lambda op=operation: invoke(op), methods=[method]
+        )
 
-def run_web_server(app: Application):
-    """
-    Runs a web server using the Flask framework.
-    """
+    @server.get("/get_download_status")
+    def speed():
+        return jsonify(
+            download_speed=format_byte(get_total_download_speed()) + "/s",
+            upload_speed="0.00 B/s",
+        )
 
-    get_flask_app().run(
-        app.web_host, app.web_port, debug=app.debug_web, use_reloader=False
-    )
+    @server.get("/get_app_version")
+    def version():
+        return utils.__version__
 
-
-# pylint: disable = W0603
-def init_web(app: Application):
-    """
-    Set the value of the users variable.
-
-    Args:
-        users: The list of users to set.
-
-    Returns:
-        None.
-    """
-    global web_login_users
-    if app.web_login_secret:
-        web_login_users = {"root": app.web_login_secret}
-    else:
-        _flask_app.config["LOGIN_DISABLED"] = True
-    if app.debug_web:
-        threading.Thread(target=run_web_server, args=(app,)).start()
-    else:
-        threading.Thread(
-            target=get_flask_app().run, daemon=True, args=(app.web_host, app.web_port)
-        ).start()
-
-
-@_flask_app.route("/login", methods=["GET", "POST"])
-def login():
-    """
-    Function to handle the login route.
-
-    Parameters:
-    - No parameters
-
-    Returns:
-    - If the request method is "POST" and the username and
-      password match the ones in the web_login_users dictionary,
-      it returns a JSON response with a code of "1".
-    - Otherwise, it returns a JSON response with a code of "0".
-    - If the request method is not "POST", it returns the rendered "login.html" template.
-    """
-    if request.method == "POST":
-        username = "root"
-        web_login_form = {}
-        for key, value in request.form.items():
-            if value:
-                value = deAesCrypt.decrypt(value)
-            web_login_form[key] = value
-
-        if not web_login_form.get("password"):
-            return jsonify({"code": "0"})
-
-        password = web_login_form["password"]
-        if username in web_login_users and web_login_users[username] == password:
-            user = User()
-            login_user(user)
-            return jsonify({"code": "1"})
-
-        return jsonify({"code": "0"})
-
-    return render_template("login.html")
+    server.add_url_rule("/get_download_list", view_func=get_download_list)
+    return server
 
 
-@_flask_app.route("/")
-@login_required
-def index():
-    """Index html"""
-    return render_template(
-        "index.html",
-        download_state=(
-            "pause" if get_download_state() is DownloadState.Downloading else "continue"
-        ),
-    )
+class _WebHTTPServer(ThreadedWSGIServer):
+    def server_bind(self):
+        if self.host != "0.0.0.0":
+            return super().server_bind()
+        # HTTPServer asks DNS for the machine name on a wildcard bind. This can
+        # block startup on macOS. Werkzeug uses the bound address for WSGI.
+        TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
 
 
-@_flask_app.route("/get_download_status")
-@login_required
-def get_download_speed():
-    """Get download speed"""
-    return (
-        '{ "download_speed" : "'
-        + format_byte(get_total_download_speed())
-        + '/s" , "upload_speed" : "0.00 B/s" } '
-    )
+class WebServer:
+    def __init__(self, app):
+        self.controller = Controller(app)
+        flask = create_web_app(self.controller)
+        try:
+            self.http = _WebHTTPServer(app.web_host, app.web_port, flask)
+        except (OSError, SystemExit):
+            raise ConfigError("Unable to bind web_host and web_port") from None
+        self.thread = threading.Thread(
+            name="tmd-web", daemon=True, target=self.http.serve_forever
+        )
+        self.thread.start()
+
+    def close(self):
+        self.http.shutdown()
+        self.http.server_close()
+        self.thread.join(timeout=3)
 
 
-@_flask_app.route("/set_download_state", methods=["POST"])
-@login_required
-def web_set_download_state():
-    """Set download state"""
-    state = request.args.get("state")
-
-    if state == "continue" and get_download_state() is DownloadState.StopDownload:
-        set_download_state(DownloadState.Downloading)
-        return "pause"
-
-    if state == "pause" and get_download_state() is DownloadState.Downloading:
-        set_download_state(DownloadState.StopDownload)
-        return "continue"
-
-    return state
+def init_web(app):
+    return WebServer(app) if app.enable_web else None
 
 
-@_flask_app.route("/get_app_version")
-def get_app_version():
-    """Get telegram_media_downloader version"""
-    return utils.__version__
-
-
-@_flask_app.route("/get_download_list")
-@login_required
 def get_download_list():
     """get download list"""
     if request.args.get("already_down") is None:
-        return "[]"
+        return jsonify([])
 
     already_down = request.args.get("already_down") == "true"
-
-    download_result = get_download_result()
-    result = "["
-    for chat_id, messages in download_result.items():
+    rows = []
+    for chat_id, messages in get_download_result().items():
         for idx, value in messages.items():
-            is_already_down = value["down_byte"] == value["total_size"]
-
-            if already_down and not is_already_down:
+            if already_down and not value["complete"]:
                 continue
 
-            if result != "[":
-                result += ","
-            download_speed = format_byte(value["download_speed"]) + "/s"
-            result += (
-                '{ "chat":"'
-                + f"{chat_id}"
-                + '", "id":"'
-                + f"{idx}"
-                + '", "filename":"'
-                + os.path.basename(value["file_name"])
-                + '", "total_size":"'
-                + f'{format_byte(value["total_size"])}'
-                + '" ,"download_progress":"'
+            # Unverified or failed downloads can have all the bytes or round
+            # to 100%. Reserve that display value for a verified final result.
+            percent = (
+                100.0
+                if value["complete"]
+                else min(
+                    99.9,
+                    round(value["down_byte"] / max(1, value["total_size"]) * 100, 1),
+                )
             )
-            result += (
-                f'{round(value["down_byte"] / value["total_size"] * 100, 1)}'
-                + '" ,"download_speed":"'
-                + download_speed
-                + '" ,"save_path":"'
-                + value["file_name"].replace("\\", "/")
-                + '"}'
+            rows.append(
+                {
+                    "chat": str(chat_id),
+                    "id": str(idx),
+                    "generation": value["generation"],
+                    "status": value["status"],
+                    "complete": value["complete"],
+                    "filename": os.path.basename(value["file_name"]),
+                    "total_size": format_byte(value["total_size"]),
+                    "download_progress": str(percent),
+                    "download_speed": format_byte(value["download_speed"]) + "/s",
+                    "save_path": value["file_name"].replace("\\", "/"),
+                    "verified_bytes": value["verified_bytes"],
+                    "reused_bytes": value["reused_bytes"],
+                    "new_bytes": value["new_bytes"],
+                }
             )
-
-    result += "]"
-    return result
+    return jsonify(rows)

@@ -1,0 +1,543 @@
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const fs = require('node:fs');
+const readline = require('node:readline');
+const { spawn } = require('node:child_process');
+const { once } = require('node:events');
+const { chromium } = require('playwright-core');
+const { AxeBuilder } = require('@axe-core/playwright');
+
+const cwd = path.resolve(__dirname, '..');
+async function test() {
+  const notices = fs.readFileSync(path.join(cwd, 'module/static/app/notices.txt'), 'utf8').split('\n');
+  for (const name of ['@base-ui/react','@base-ui/utils','@floating-ui/react-dom','@floating-ui/core','@floating-ui/dom','@floating-ui/utils'])
+    assert.ok(notices.includes(name), 'Missing notice for ' + name);
+  const py = spawn(process.env.PYTHON || 'python', ['-u', '-B', '-m', 'tests.web_fixture'], {
+    cwd,
+    stdio: ['pipe', 'pipe', 'inherit'],
+  });
+  const closed = once(py, 'exit');
+  const first = once(readline.createInterface({ input: py.stdout }), 'line');
+  let browser, page;
+  const problems = [],
+    violations = [];
+  const urlReport = process.env.TMD_UI_REPORT;
+  const snap = async (name) => {
+    await page.evaluate(() => document.fonts.ready);
+    if (urlReport) {
+      fs.mkdirSync(urlReport, { recursive: true });
+      await page.screenshot({
+        path: path.join(urlReport, name + '.png'),
+        animations: 'disabled',
+        fullPage: true,
+      });
+    }
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+    assert.ok(overflow <= 1, name + ' overflows viewport by ' + overflow);
+    const scan = await new AxeBuilder({ page })
+      .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'])
+      .analyze();
+    for (const v of scan.violations)
+      violations.push([name, v.id, ...v.nodes.slice(0, 3).map((n) => n.target)]);
+    console.log('checked', name);
+  };
+  try {
+    const [line] = await Promise.race([
+      first,
+      closed.then(() => {
+        throw Error('HTTP fixture failed');
+      }),
+    ]);
+    const { url, config } = JSON.parse(line);
+    browser = await chromium.launch({
+      executablePath: process.env.Q_BROWSER || undefined,
+      headless: true,
+      args: ['--disable-background-networking'],
+    });
+    const context = await browser.newContext({
+      locale: 'zh-CN',
+      viewport: { width: 1400, height: 900 },
+      reducedMotion: 'reduce',
+    });
+    page = await context.newPage();
+    page.setDefaultTimeout(12000);
+    await context.addInitScript(() => {
+      // Exercise task creation with the same API availability as plain LAN HTTP.
+      Object.defineProperty(crypto, 'randomUUID', { value: undefined });
+      const clock = Date.now;
+      Date.now = () => clock() + 120000;
+    });
+    page.on('pageerror', (e) => {
+      problems.push(e.message);
+      console.error(e.message);
+    });
+    page.on('console', (m) => {
+      if (m.type() === 'error' && !/Failed to load resource/.test(m.text()))
+        problems.push(m.text().slice(0, 160));
+    });
+    await context.route('**/*', (route) => {
+      const addr = new URL(route.request().url());
+      if (addr.origin !== url) {
+        problems.push('External request');
+        return route.abort();
+      }
+      assert.ok(!addr.search);
+      return route.continue();
+    });
+    const get = (role, name) => page.getByRole(role, { name, exact: typeof name === 'string' });
+    const btn = (name) => get('button', name).click();
+    const field = (name) => page.getByLabel(name, { exact: true }).filter({ visible: true }).first();
+    const text = (value) => page.getByText(value, { exact: true }).first().waitFor();
+    const title = (name) => get('heading', name).first().waitFor();
+    const desktop = () => page.setViewportSize({ width: 1400, height: 900 });
+    const mobile = () => page.setViewportSize({ width: 390, height: 844 });
+    const unlock = async (password = 'local-only-secret') => {
+      await field('Web 管理密码').fill(password);
+      await btn('解锁');
+    };
+    const read = () => fs.readFileSync(config, 'utf8');
+    const original = read();
+    const badResponse = async (path, json = {}) =>
+      page.route('**/api/' + path, (route) => route.fulfill({ status: 200, json }), { times: 1 });
+    const retryHint = () => text('无法处理请求，请检查服务状态。');
+    await badResponse('session');
+    await page.goto(url);
+    await retryHint();
+    await btn('重新连接');
+    await get('button', '解锁').waitFor();
+    await title('解锁下载器');
+    await snap('01-unlock');
+    await page.evaluate(() => {
+      location.hash = '#settings/account';
+    });
+    await page.waitForFunction(() => !location.hash.startsWith('#settings'));
+    await title('解锁下载器');
+    assert.equal(new URL(page.url()).hash, '#login');
+    await badResponse('unlock');
+    await unlock();
+    await retryHint();
+    await unlock('incorrect');
+    await text('管理密码不正确，请重试。');
+    await badResponse('settings', { revision: 'invalid', settings: {} });
+    await unlock();
+    await retryHint();
+    await btn('重新连接');
+    await get('button', '设置应用凭证').waitFor();
+    await snap('02-setup');
+    assert.equal(original, read());
+    await btn(/^代理设置/);
+    await get('combobox', '代理类型').click();
+    await get('option', /SOCKS5/).click();
+    await field('服务器地址').fill('127.0.0.1');
+    await field('端口').fill('12345');
+    await get('switch', /使用身份验证/).click();
+    await field('代理用户名').fill('temporary');
+    await field('代理密码').fill('private-read-test');
+    await get('switch', /使用身份验证/).click();
+    await snap('03-proxy');
+    await btn('保存');
+    await page.getByRole('dialog').waitFor({ state: 'hidden' });
+    assert.match(read(), /port: 12345/);
+    await btn('设置应用凭证');
+    await title('账号与通用');
+    await btn('账号菜单');
+    await get('menuitem', '锁定管理页').click();
+    await btn('锁定');
+    await title('解锁下载器');
+    assert.equal(await page.locator('.settings-main,.account-menu').count(), 0);
+    await unlock();
+    await btn('设置应用凭证');
+    await title('账号与通用');
+    await field('API ID').fill('42');
+    await field('API Hash').fill('a'.repeat(32));
+    await btn('保存更改');
+    await text('已与 config.yaml 同步');
+    assert.match(read(), /api_id: 42/);
+    assert.doesNotMatch(read(), /max_download|media_types|file_formats|save_path|language:/);
+    await btn('查看 YAML');
+    const shown = await page.locator('dialog pre').textContent();
+    assert.ok(!shown.includes('local-only-secret') && !shown.includes('a'.repeat(32)));
+    await page.keyboard.press('Escape');
+    let starts = 0, phones = 0, resends = 0, cancels = 0;
+    context.on('request', (request) => {
+      if (!request.url().endsWith('/api/login') || request.method() !== 'POST') return;
+      const data = request.postDataJSON();
+      if (data.action === 'start' && data.method === 'qr') starts++;
+      if (data.action === 'start' && data.method === 'phone') phones++;
+      if (data.action === 'resend') resends++;
+      if (data.action === 'cancel') cancels++;
+    });
+    const qr = page.locator('.qr-code svg[aria-label="Telegram 登录二维码"]');
+    const manual = () => btn('重新获取二维码');
+    const sample = () => qr.locator('path').last().getAttribute('d');
+    const simulate = (name) => py.stdin.write(name + '\n');
+    const visible = (value) => page.evaluate((show) => {
+      Object.defineProperty(document, 'hidden', { configurable: true, value: !show });
+      document.dispatchEvent(new Event('visibilitychange'));
+    }, value);
+    await btn('返回登录');
+    await title('通过二维码登录 Telegram');
+    await qr.waitFor();
+    assert.equal(starts, 1);
+    await snap('04-qr');
+    await page.reload();
+    await qr.waitFor();
+    assert.equal(starts, 1, 'reload must reuse the current QR');
+    const beforeQr = await sample();
+    simulate('expire');
+    await text('正在刷新二维码…');
+    assert.equal(await qr.count(), 0);
+    await page.getByText(/等待时间较长/).waitFor({ timeout: 20000 });
+    assert.equal(starts, 1, 'a slow refresh must not create another attempt');
+    simulate('rotate');
+    await qr.waitFor();
+    assert.notEqual(await sample(), beforeQr);
+    assert.equal(starts, 1, 'rotation may not start a new worker');
+    await mobile();
+    await snap('05-mobile-qr');
+
+    // A second tab shares the administrator session and must reuse its attempt.
+    const sibling = await context.newPage();
+    await sibling.goto(url);
+    await sibling.locator('.qr-code svg[aria-label]').waitFor();
+    assert.equal(starts, 1);
+    await btn('取消扫码');
+    await get('button', '重新获取二维码').waitFor();
+    await sibling.getByRole('button', { name: '重新获取二维码' }).waitFor();
+    await visible(false);
+    await visible(true);
+    await page.waitForTimeout(1250);
+    assert.equal(starts, 1, 'cancellation must survive visibility changes');
+    await sibling.close();
+    await desktop();
+    await btn('设置');
+    await btn('返回登录');
+    await get('button', '重新获取二维码').waitFor();
+    await btn(/^代理设置/);
+    await page.getByRole('dialog').waitFor();
+    await page.keyboard.press('Escape');
+    await page.reload();
+    await get('button', '重新获取二维码').waitFor();
+    await page.waitForTimeout(1250);
+    assert.equal(starts, 1, 'settings, proxy and reload must respect cancellation');
+    await badResponse('login');
+    await manual();
+    await retryHint();
+    await manual();
+    await qr.waitFor();
+    await btn(/^代理设置/);
+    await page.getByRole('dialog').waitFor();
+    const count = starts;
+    const duringEdit = await context.newPage();
+    await duringEdit.goto(url);
+    await duringEdit.getByText('另一个页面正在修改设置').waitFor();
+    await duringEdit.getByRole('button', { name: /^代理设置/ }).click();
+    await duringEdit.getByRole('dialog').waitFor();
+    await duringEdit.keyboard.press('Escape');
+    await duringEdit.getByText('另一个页面正在修改设置').waitFor();
+    const observer = await context.newPage();
+    await observer.goto(url);
+    await observer.getByText('另一个页面正在修改设置').waitFor();
+    await page.waitForTimeout(1200);
+    assert.equal(starts, count, 'closing a second editor must not clear the first one');
+    await observer.close();
+    await page.keyboard.press('Escape');
+    await qr.waitFor();
+    await duringEdit.locator('.qr-code svg[aria-label]').waitFor();
+    assert.equal(starts, count + 1, 'simultaneous startup must share one attempt');
+    await duringEdit.close();
+    await badResponse('state', { phase: 'cancelling' });
+    await text('正在取消…');
+    simulate('reap');
+    await text('上次扫码已结束');
+    await btn(/^代理设置/);
+    await page.getByRole('dialog').waitFor();
+    await page.keyboard.press('Escape');
+    await text('上次扫码已结束');
+    assert.equal(starts, count + 1, 'unsaved proxy settings must not restart a reaped attempt');
+    for (const [event, message] of [
+      ['qr_expired', '二维码已失效，请重新获取。'],
+      ['login_timeout', '登录已超时，请重新发起。'],
+    ]) {
+      await manual();
+      await qr.waitFor();
+      const total = starts;
+      simulate(event);
+      await text(message);
+      await page.waitForTimeout(1250);
+      assert.equal(starts, total, 'terminal errors require manual retry');
+    }
+    await manual();
+    await qr.waitFor();
+    simulate('throttle');
+    await get('button', '重新获取二维码').waitFor();
+    const limited = starts;
+    await page.waitForFunction(() => !document.querySelector('.qr-message button')?.disabled);
+    await page.waitForTimeout(1200);
+    assert.equal(starts, limited);
+    await manual();
+    await qr.waitFor();
+    await btn('使用手机号登录');
+    await field('手机号码').waitFor();
+    await page.waitForTimeout(1200);
+    assert.equal(starts, limited + 1);
+    await btn('使用二维码登录');
+    await qr.waitFor();
+    // Deliver a pre-scan response after the reactivated tab has entered 2FA.
+    async function delaySnapshot() {
+      let caught, release;
+      const pending = new Promise((resolve) => { caught = resolve; });
+      const hold = new Promise((resolve) => { release = resolve; });
+      await page.route('**/api/state', async (route) => {
+        const response = await route.fetch();
+        caught();
+        await hold;
+        await route.fulfill({ response });
+      }, { times: 1 });
+      await pending;
+      return release;
+    }
+    const release = await delaySnapshot();
+    await visible(false);
+    await qr.waitFor({ state: 'detached' });
+    const scanned = starts;
+    simulate('scan');
+    await visible(true);
+    await title('两步验证');
+    release();
+    await page.waitForTimeout(300);
+    await title('两步验证');
+    assert.equal(await qr.count(), 0);
+    assert.equal(starts, scanned);
+    await btn('取消登录');
+    await manual();
+    await qr.waitFor();
+    // The server has accepted a scan while this tab is still rendering QR.
+    const accepted = starts, beforeCancel = cancels;
+    const finish = await delaySnapshot();
+    simulate('scan');
+    await page.waitForFunction(async () =>
+      (await (await fetch('/api/state', { cache: 'no-store' })).json()).phase === 'password');
+    await btn(/^代理设置/);
+    await title('两步验证');
+    finish();
+    assert.equal(cancels, beforeCancel, 'never cancel an unseen 2FA challenge');
+    assert.equal(await page.getByRole('dialog').count(), 0);
+    assert.deepEqual([phones, resends], [0, 0]);
+    await btn('取消登录');
+    await title('通过二维码登录 Telegram');
+    await btn('使用手机号登录');
+    await mobile();
+    await field('手机号码').fill('2025550199');
+    await get('combobox', '国家或地区').click();
+    await page.locator('.choices input').fill('United States');
+    await get('option', /美国/).first().click();
+    await snap('06-mobile-phone');
+    await btn('发送验证码');
+    await title('输入验证码');
+    // A resend replaces the keyed input. The old button may still be visible
+    // while the previous step is being retired.
+    const previousCode = await field('验证码').elementHandle();
+    await btn('重新发送验证码');
+    await page.waitForFunction((input) => !input.isConnected, previousCode);
+    await previousCode.dispose();
+    await get('button', '重新发送验证码').waitFor();
+    await field('验证码').fill('00000');
+    await btn('下一步');
+    await text('验证码不正确，请重新输入。');
+    await field('验证码').fill('12345');
+    await btn('下一步');
+    await title('两步验证');
+    await field('两步验证密码').fill('wrong');
+    await btn('登录');
+    await text('两步验证密码不正确，请重试。');
+    await snap('07-mobile-2fa');
+    await field('两步验证密码').fill('test-only');
+    await btn('登录');
+    await title('任务队列');
+    assert.equal(starts, accepted, 'no QR while entering SMS, password or connected');
+    assert.deepEqual([phones, resends], [1, 1], 'phone and resend require explicit actions');
+    await desktop();
+    await page.locator('.byline').filter({ hasText: /channel_archive.*#30/ }).waitFor();
+    const submissions = [];
+    await page.route('**/api/tasks', (route) => {
+      const req = route.request();
+      if (req.method() !== 'POST') return route.continue();
+      submissions.push(req.postDataJSON().key);
+      if (submissions.length <= 2)
+        return route.fulfill({ status: 410, json: { error: 'task_expired' } });
+      return route.continue();
+    });
+    await btn('新建任务');
+    await field('消息链接或频道').fill('https://t.me/minios_news/354');
+    for (let i = 0; i < 2; i++) {
+      const response = page.waitForResponse((r) => r.url().endsWith('/api/tasks') && r.status() === 410);
+      await btn('创建任务');
+      await response;
+      await text('任务记录已移除，本次没有重新执行。请先核对结果。');
+    }
+    assert.ok(submissions[0] && submissions[0] === submissions[1]);
+    await snap('07b-expired-task');
+    await btn('取消');
+    await btn('新建任务');
+    await field('消息链接或频道').fill('https://t.me/minios_news/354');
+    await btn('创建任务');
+    await get('button', /任务详情 · minios-test/).waitFor();
+    await page.unroute('**/api/tasks');
+    assert.equal(submissions.length, 3);
+    assert.notEqual(submissions[0], submissions[2]);
+    await btn(/暂停 · minios-test/);
+    await get('button', /继续 · minios-test/).waitFor();
+    assert.equal(await page.getByText('继续后核验', { exact: true }).count(), 0);
+    await btn(/继续 · minios-test/);
+    await get('button', /暂停 · minios-test/).waitFor();
+    await btn('转发');
+    await btn('新建任务');
+    await get('combobox','任务类型').click();
+    await get('option','下载').click();
+    await field('消息链接或频道').fill('https://t.me/minios_news/354');
+    await btn('创建任务');
+    await title('下载任务');
+    await text('这条任务已在队列中');
+    await page.locator('.details h3').filter({hasText:'minios-test.iso'}).waitFor();
+    assert.equal(await page.locator('.transfer-body').filter({hasText:'minios-test.iso'}).count(),1);
+    await btn('关闭详情');
+    await btn('全部任务');
+    await btn('暂停下载队列');
+    await btn('恢复下载队列');
+    await btn('新建任务');
+    await get('combobox', '任务类型').click();
+    await get('option', '监听转发').click();
+    await field('监听频道').fill('minios_news');
+    await field('目标频道').fill('archive');
+    await btn('核对转发');
+    await btn('开启监听');
+    await page.getByRole('dialog').waitFor({ state: 'hidden' });
+    await text('等待新消息');
+    await snap('08-tasks');
+    await btn(/任务详情 · minios-test/);
+    await snap('09-details');
+    await page.keyboard.press('Escape');
+    await btn('下载');
+    await title('下载任务');
+    await mobile();
+    await snap('10-mobile-tasks');
+    await btn('设置');
+    await title('账号与通用');
+    await snap('11-mobile-settings');
+    await desktop();
+    for (const name of [
+      '账号与通用',
+      '网络代理',
+      '频道任务',
+      '下载与筛选',
+      '目录与命名',
+      'Bot 与转发',
+      '网盘上传',
+      'Web 管理',
+    ]) {
+      await btn(name);
+      await title(name);
+      if (name === '网盘上传') {
+        await text('未安装 Aligo。安装 aligo 后重启，或使用 Rclone。');
+        await snap('11b-cloud');
+      }
+      if (name === 'Bot 与转发') await text('同一条消息发往同一目标时，改用另一种方式可能触发防重复投递保护。请先核对目标中的消息。');
+      assert.ok(await page.locator('.settings-main').isVisible());
+    }
+    await btn('下载与筛选');
+    await snap('12-settings');
+    await field('视频格式').fill('mp4, ');
+    await btn('保存更改');
+    await text('已与 config.yaml 同步');
+    assert.match(read(), /mp4/);
+    assert.doesNotMatch(read(), /max_download|media_types|audio:|document:|save_path|language:/);
+    assert.match(read(), /# kept/);
+    await field('视频格式').fill('avi');
+    fs.appendFileSync(config, '# updated\n');
+    await btn('保存更改');
+    await btn('放弃编辑并重新载入');
+    await text('已与 config.yaml 同步');
+    assert.match(read(), /# updated/);
+    assert.doesNotMatch(read(), /avi/);
+    await btn('账号菜单');
+    await get('menuitem', '锁定管理页').click();
+    await btn('锁定');
+    await title('解锁下载器');
+    await unlock();
+    await title('任务队列');
+    await btn('设置');
+    await title('账号与通用');
+    await btn('网络代理');
+    await title('网络代理');
+    await page.goBack();
+    await title('账号与通用');
+    await page.goBack();
+    await title('任务队列');
+    await page.route('**/api/tasks', (route) =>
+      route.fulfill({ status: 200, contentType: 'text/html', body: '<html></html>' }),
+    );
+    await text('暂时无法连接下载器，正在重试…');
+    await title('任务队列');
+    await page.unroute('**/api/tasks');
+    await page.locator('.network-notice').waitFor({ state: 'hidden' });
+    const oldHash = new URL(page.url()).hash;
+    await badResponse('settings', { revision: '1', settings: {} });
+    const failedRefresh = page.waitForResponse((r) => r.url().endsWith('/api/settings'));
+    await page.evaluate(() => {
+      location.hash = '#settings/account';
+    });
+    await failedRefresh;
+    await page.waitForFunction((hash) => location.hash === hash, oldHash);
+    await title('任务队列');
+    await btn('新建任务');
+    await context.clearCookies();
+    await title('解锁下载器');
+    await get('button', '解锁').waitFor();
+    assert.notEqual(await page.evaluate(() => document.body.style.overflow), 'hidden');
+    await unlock();
+    await title('任务队列');
+    await page.reload();
+    await title('任务队列');
+    await get('button', /任务详情 · minios-test/).waitFor();
+    simulate('feedback');
+    await text('继续后核验');
+    assert.equal(await page.locator('.progress-cell').getByText('继续后核验').count(), 2);
+    await btn('任务详情 · 消息 #1');
+    const details = page.locator('.details');
+    await details.getByText('继续后核验', { exact: true }).waitFor();
+    assert.doesNotMatch(await details.innerText(), /0\.0 MiB/);
+    await page.keyboard.press('Escape');
+    await btn(/任务详情 · sent_before/);
+    await text('这条消息与已有投递记录冲突，本次未再次发送。请核对目标和原投递方式，勿清空投递记录。');
+    await details.getByText('重新上传', { exact: true }).waitFor();
+    await page.keyboard.press('Escape');
+    assert.equal(await page.locator('select').count(), 0);
+    assert.deepEqual(
+      await page.evaluate(() => [localStorage.length, sessionStorage.length, document.cookie]),
+      [0, 0, ''],
+    );
+    await require('./test-tasks.cjs')({page, visible, snap});
+    assert.deepEqual(problems, []);
+    assert.deepEqual(violations, []);
+    console.log('HTTP, React, mobile, QR, phone, 2FA, tasks, lock, YAML and accessibility passed');
+  } catch (err) {
+    if (page && !page.isClosed()) {
+      console.log((await page.locator('body').innerText()).slice(-430));
+      if (urlReport) await page.screenshot({ path: path.join(urlReport, 'error.png') });
+    }
+    if (violations.length) console.log(JSON.stringify(violations).slice(0, 1200));
+    throw err;
+  } finally {
+    if (browser) await browser.close();
+    if (py.exitCode === null) py.stdin.end('close\n');
+    const watchdog = setTimeout(() => py.kill(), 5500);
+    const [code] = await closed;
+    clearTimeout(watchdog);
+    if (code !== 0) process.exitCode = 1;
+  }
+}
+test().catch((e) => {
+  console.error(e);
+  process.exitCode = 1;
+});

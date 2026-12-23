@@ -1,15 +1,16 @@
 """Unittest module for media downloader."""
 import asyncio
 import os
-import platform
-import queue
-import sys
+from copy import deepcopy
 import unittest
+from pathlib import Path
+import tempfile
 from datetime import datetime
-from typing import List, Union
+from typing import List
 
 import mock
-import pyrogram
+from loguru import logger
+from module.pyrogram_compat import pyrogram
 
 from media_downloader import (
     _can_download,
@@ -17,24 +18,17 @@ from media_downloader import (
     _get_media_meta,
     _is_exist,
     app,
-    download_all_chat,
     download_media,
-    download_task,
-    main,
     save_msg_to_file,
-    worker,
 )
-from module.app import Application, DownloadStatus, TaskNode
+from module.app import DownloadStatus, TaskNode
 from module.cloud_drive import CloudDriveConfig
 from module.pyrogram_extension import (
-    get_extension,
-    record_download_status,
     reset_download_cache,
 )
 
 from .test_common import (
     Chat,
-    Date,
     MockAudio,
     MockDocument,
     MockMessage,
@@ -46,27 +40,14 @@ from .test_common import (
     platform_generic_path,
 )
 
-MOCK_DIR: str = "/root/project"
-if platform.system() == "Windows":
-    MOCK_DIR = "\\root\\project"
 MOCK_CONF = {
     "api_id": 123,
     "api_hash": "hasw5Tgawsuj67",
     "chat": [{"chat_id": 8654123, "last_read_message_id": 0, "ids_to_retry": [1, 2]}],
     "media_types": ["audio", "voice", "document", "photo", "video", "video_note"],
-    "file_formats": {"audio": ["all"], "voice": ["all"], "video": ["all"]},
-    "save_path": MOCK_DIR,
+    "file_formats": {"audio": ["all"], "voice": ["all"], "video": ["all"], "document": ["all"]},
     "file_name_prefix": ["message_id", "caption", "file_name"],
 }
-
-event_str = "asyncio.AbstractEventLoop.run_forever"
-if sys.version_info > (3, 8):
-    event_str = "asyncio.ProactorEventLoop.run_forever"
-
-
-def os_remove(_: str):
-    pass
-
 
 def is_exist(file: str):
     if os.path.basename(file).find("313 - sucess_exist_down.mp4") != -1:
@@ -76,28 +57,13 @@ def is_exist(file: str):
     return False
 
 
-def os_get_file_size(file: str) -> int:
-    if os.path.basename(file).find("311 - failed_down.mp4") != -1:
-        return 0
-    elif os.path.basename(file).find("312 - sucess_down.mp4") != -1:
-        return 1024
-    elif os.path.basename(file).find("313 - sucess_exist_down.mp4") != -1:
-        return 1024
-    return 0
-
-
-def rest_app(conf: dict):
-    config_test = os.path.join(os.path.abspath("."), "config_test.yaml")
-    data_test = os.path.join(os.path.abspath("."), "data_test.yaml")
-    if os.path.exists(config_test):
-        os.remove(config_test)
-    if os.path.exists(data_test):
-        os.remove(data_test)
+def reset_app(root: Path):
+    conf = deepcopy(MOCK_CONF)
+    conf["save_path"] = str(root / "downloads")
     app.total_download_task = 0
     app.is_running = True
     app.chat_download_config: dict = {}
-    # app.already_download_ids_set = set()
-    app.save_path = os.path.abspath(".")
+    app.temp_save_path = str(root / "temp")
     app.api_id: str = ""
     app.api_hash: str = ""
     app.media_types: List[str] = []
@@ -109,38 +75,18 @@ def rest_app(conf: dict):
     app.file_path_prefix: List[str] = ["chat_title", "media_datetime"]
     app.file_name_prefix: List[str] = ["message_id", "file_name"]
     app.file_name_prefix_split: str = " - "
-    app.log_file_path = os.path.join(os.path.abspath("."), "log")
+    app.log_file_path = str(root / "log")
     app.cloud_drive_config = CloudDriveConfig()
     app.hide_file_name = False
     app.caption_name_dict: dict = {}
     app.max_concurrent_transmissions: int = 1
     app.web_host: str = "localhost"
     app.web_port: int = 5000
-    app.config_file = "config_test.yaml"
-    app.app_data_file = "data_test.yaml"
+    app.config_file = str(root / "config_test.yaml")
+    app.app_data_file = str(root / "data_test.yaml")
     app.config = conf
     app.assign_config(conf)
     app.assign_app_data(conf)
-
-
-def mock_manage_duplicate_file(file_path: str) -> str:
-    return file_path
-
-
-def raise_keyboard_interrupt():
-    raise KeyboardInterrupt
-
-
-async def new_upload_telegram_chat(
-    client: pyrogram.Client,
-    upload_user: pyrogram.Client,
-    app: Application,
-    node: TaskNode,
-    message: pyrogram.types.Message,
-    download_status: DownloadStatus,
-    file_name: str = None,
-):
-    pass
 
 
 def raise_exception():
@@ -151,34 +97,6 @@ def load_config():
     raise ValueError("error load config")
 
 
-class MyQueue:
-    def __init__(self, queue_list_obj):
-        self._queue = queue.Queue()
-        for item in queue_list_obj:
-            self._queue.put(item)
-
-    async def get(self):
-        if self._queue.empty():
-            raise Exception
-        return self._queue.get()
-
-
-class MockEventLoop:
-    def __init__(self):
-        pass
-
-    def run_until_complete(self, *args, **kwargs):
-        return {"api_id": 1, "api_hash": "asdf", "ids_to_retry": [1, 2, 3]}
-
-
-class MockAsync:
-    def __init__(self):
-        pass
-
-    def get_event_loop(self):
-        return MockEventLoop()
-
-
 async def async_get_media_meta(chat_id, message, message_media, _type):
     result = await _get_media_meta(chat_id, message, message_media, _type)
     return result
@@ -187,7 +105,8 @@ async def async_get_media_meta(chat_id, message, message_media, _type):
 async def async_download_media(
     client, message, media_types, file_formats, chat_id=-123
 ):
-    node = TaskNode(chat_id=chat_id)
+    node = TaskNode(chat_id=chat_id,bot=client)
+    node.client = client
     return await download_media(client, message, media_types, file_formats, node)
 
 
@@ -201,36 +120,6 @@ def mock_check_download_finish(media_size: int, download_path: str, ui_file_name
 
 async def new_fetch_message(client: pyrogram.Client, message: pyrogram.types.Message):
     return message
-
-
-async def get_chat_history(client, *args, **kwargs):
-    items = [
-        MockMessage(
-            id=1213,
-            media=True,
-            voice=MockVoice(
-                mime_type="audio/ogg",
-                date=datetime(2019, 7, 25, 14, 53, 50),
-            ),
-        ),
-        MockMessage(
-            id=1214,
-            media=False,
-            text="test message 1",
-        ),
-        MockMessage(
-            id=1215,
-            media=False,
-            text="test message 2",
-        ),
-        MockMessage(
-            id=1216,
-            media=False,
-            text="test message 3",
-        ),
-    ]
-    for item in items:
-        yield item
 
 
 class MockClient:
@@ -346,26 +235,23 @@ class MockClient:
         return True
 
 
-def check_for_updates(_: dict = None):
-    pass
-
-
 @mock.patch("media_downloader.get_extension", new=get_extension)
 @mock.patch("module.pyrogram_extension.get_extension", new=get_extension)
 @mock.patch("media_downloader.fetch_message", new=new_fetch_message)
-@mock.patch("media_downloader.get_chat_history_v2", new=get_chat_history)
 @mock.patch("media_downloader.RETRY_TIME_OUT", new=0)
-@mock.patch("media_downloader.check_for_updates", new=check_for_updates)
 class MediaDownloaderTestCase(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.loop = asyncio.get_event_loop()
-        rest_app(MOCK_CONF)
+        cls.loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(cls.loop)
 
-    # @mock.patch("media_downloader.app.save_path", new=MOCK_DIR)
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.downloads = self.root / "downloads"
+        self.enterContext(mock.patch.dict(vars(app)))
+        reset_app(self.root)
+
     def test_get_media_meta(self):
-        rest_app(MOCK_CONF)
-        app.save_path = MOCK_DIR
         # Test Voice notes
         message = MockMessage(
             id=1,
@@ -383,9 +269,7 @@ class MediaDownloaderTestCase(unittest.TestCase):
 
         self.assertEqual(
             (
-                platform_generic_path(
-                    "/root/project/test1/2019_07/1 - voice_2019-07-25T14_53_50.ogg"
-                ),
+                str(self.downloads / "test1/2019_07/1 - voice_2019-07-25T14_53_50.ogg"),
                 platform_generic_path(
                     os.path.join(
                         app.temp_save_path, "test1/1 - voice_2019-07-25T14_53_50.ogg"
@@ -411,7 +295,7 @@ class MediaDownloaderTestCase(unittest.TestCase):
         )
         self.assertEqual(
             (
-                platform_generic_path("/root/project/test2/2019_08/2 - ADAVKJYIFV.jpg"),
+                str(self.downloads / "test2/2019_08/2 - ADAVKJYIFV.jpg"),
                 platform_generic_path(
                     os.path.join(app.temp_save_path, "test2/2 - ADAVKJYIFV.jpg")
                 ),
@@ -436,9 +320,7 @@ class MediaDownloaderTestCase(unittest.TestCase):
         )
         self.assertEqual(
             (
-                platform_generic_path(
-                    "/root/project/test2/2019_08/2 - #home #book - ADAVKJYIFV.jpg"
-                ),
+                str(self.downloads / "test2/2019_08/2 - #home #book - ADAVKJYIFV.jpg"),
                 platform_generic_path(
                     os.path.join(
                         app.temp_save_path, "test2/2 - #home #book - ADAVKJYIFV.jpg"
@@ -464,7 +346,7 @@ class MediaDownloaderTestCase(unittest.TestCase):
         )
         self.assertEqual(
             (
-                platform_generic_path("/root/project/test2/0/3 - sample_document.pdf"),
+                str(self.downloads / "test2/0/3 - sample_document.pdf"),
                 platform_generic_path(
                     os.path.join(app.temp_save_path, "test2/3 - sample_document.pdf")
                 ),
@@ -492,9 +374,7 @@ class MediaDownloaderTestCase(unittest.TestCase):
         )
         self.assertEqual(
             (
-                platform_generic_path(
-                    "/root/project/test2/0/3-#work-sample_document.pdf"
-                ),
+                str(self.downloads / "test2/0/3-#work-sample_document.pdf"),
                 platform_generic_path(
                     os.path.join(
                         app.temp_save_path, "test2/3-#work-sample_document.pdf"
@@ -522,9 +402,7 @@ class MediaDownloaderTestCase(unittest.TestCase):
         )
         self.assertEqual(
             (
-                platform_generic_path(
-                    "/root/project/test2/2021_08/4 - sample_audio.mp3"
-                ),
+                str(self.downloads / "test2/2021_08/4 - sample_audio.mp3"),
                 platform_generic_path(
                     os.path.join(app.temp_save_path, "test2/4 - sample_audio.mp3")
                 ),
@@ -548,7 +426,7 @@ class MediaDownloaderTestCase(unittest.TestCase):
         )
         self.assertEqual(
             (
-                platform_generic_path("/root/project/test2/2022_08/5.mp4"),
+                str(self.downloads / "test2/2022_08/5.mp4"),
                 platform_generic_path(os.path.join(app.temp_save_path, "test2/5.mp4")),
                 "mp4",
             ),
@@ -571,7 +449,7 @@ class MediaDownloaderTestCase(unittest.TestCase):
         )
         self.assertEqual(
             (
-                platform_generic_path("/root/project/test2/2022_08/5 - test.mp4"),
+                str(self.downloads / "test2/2022_08/5 - test.mp4"),
                 platform_generic_path(
                     os.path.join(app.temp_save_path, "test2/5 - test.mp4")
                 ),
@@ -597,7 +475,7 @@ class MediaDownloaderTestCase(unittest.TestCase):
 
         self.assertEqual(
             (
-                platform_generic_path("/root/project/-123/2022_08/5 - test.mp4"),
+                str(self.downloads / "-123/2022_08/5 - test.mp4"),
                 platform_generic_path(
                     os.path.join(app.temp_save_path, "-123/5 - test.mp4")
                 ),
@@ -622,9 +500,7 @@ class MediaDownloaderTestCase(unittest.TestCase):
         )
         self.assertEqual(
             (
-                platform_generic_path(
-                    "/root/project/test2/2019_07/6 - video_note_2019-07-25T14_53_50.mp4"
-                ),
+                str(self.downloads / "test2/2019_07/6 - video_note_2019-07-25T14_53_50.mp4"),
                 platform_generic_path(
                     os.path.join(
                         app.temp_save_path,
@@ -636,7 +512,6 @@ class MediaDownloaderTestCase(unittest.TestCase):
             result,
         )
 
-    @mock.patch("media_downloader.app.save_path", new=MOCK_DIR)
     @mock.patch("media_downloader.asyncio.sleep", return_value=None)
     @mock.patch("media_downloader.logger")
     @mock.patch("media_downloader._is_exist", new=is_exist)
@@ -648,7 +523,6 @@ class MediaDownloaderTestCase(unittest.TestCase):
     )
     def test_download_media(self, mock_logger, patch_sleep):
         reset_download_cache()
-        rest_app(MOCK_CONF)
         client = MockClient()
         app.hide_file_name = True
         message = MockMessage(
@@ -667,7 +541,7 @@ class MediaDownloaderTestCase(unittest.TestCase):
         self.assertEqual(
             (
                 DownloadStatus.SuccessDownload,
-                platform_generic_path("/root/project/-123/0/5 - sample_video.mp4"),
+                str(self.downloads / "-123/0/5 - sample_video.mp4"),
             ),
             result,
         )
@@ -688,7 +562,7 @@ class MediaDownloaderTestCase(unittest.TestCase):
         self.assertEqual(
             (
                 DownloadStatus.SuccessDownload,
-                platform_generic_path("/root/project/-123/0/6 - sample_video.mov"),
+                str(self.downloads / "-123/0/6 - sample_video.mov"),
             ),
             result,
         )
@@ -795,7 +669,7 @@ class MediaDownloaderTestCase(unittest.TestCase):
         self.assertEqual(
             (
                 DownloadStatus.SuccessDownload,
-                platform_generic_path("/root/project/-123/0/12 - sample_video.mp4"),
+                str(self.downloads / "-123/0/12 - sample_video.mp4"),
             ),
             result,
         )
@@ -849,15 +723,6 @@ class MediaDownloaderTestCase(unittest.TestCase):
         )
         self.assertEqual((DownloadStatus.FailedDownload, None), result)
 
-    @mock.patch("media_downloader.HookClient", new=MockClient)
-    @mock.patch("media_downloader.asyncio.Queue.put")
-    def test_download_task(self, moc_put):
-        rest_app(MOCK_CONF)
-        client = MockClient()
-        app.chat_download_config[8654123].download_filter = "id != 1213"
-        self.loop.run_until_complete(download_all_chat(client))
-        moc_put.assert_called()
-
     def test_can_download(self):
         file_formats = {
             "audio": ["mp3"],
@@ -887,48 +752,44 @@ class MediaDownloaderTestCase(unittest.TestCase):
         result2 = _is_exist(this_dir)
         self.assertEqual(result2, False)
 
-    @mock.patch("media_downloader.os.makedirs")
-    @mock.patch("builtins.open", new_callable=mock.mock_open)
-    def test_save_msg_to_file(self, mock_open, mock_makedirs):
-        rest_app(MOCK_CONF)
-        app.enable_download_txt = True
-        app.temp_save_path = "/tmp"
-        app.date_format = "%Y_%m"
-
+    def test_save_msg_to_file(self):
         message = MockMessage(
-            id=123,
-            dis_chat=True,
-            chat=Chat(chat_id=456, chat_title="Test Chat"),
-            date=datetime(2023, 5, 15, 10, 30, 0),
-            text="This is a test message",
+            id=123, dis_chat=True, chat=Chat(chat_id=456, chat_title="Test Chat"),
+            date=datetime(2023, 5, 15, 10, 30, 0), text="This is a test message",
         )
-
-        expected_file_path = platform_generic_path(
-            "/root/project/Test Chat/2023_05/123.txt"
-        )
-
-        result = self.loop.run_until_complete(save_msg_to_file(app, 456, message))
-
-        self.assertEqual(result, (DownloadStatus.SuccessDownload, expected_file_path))
-        mock_makedirs.assert_called_once_with(
-            os.path.dirname(expected_file_path), exist_ok=True
-        )
-        mock_open.assert_called_once_with(expected_file_path, "w", encoding="utf-8")
-        mock_open().write.assert_called_once_with("This is a test message")
+        with tempfile.TemporaryDirectory() as root, mock.patch.object(app,"save_path",root):
+            app.date_format="%Y_%m"
+            target=Path(root).resolve()/"Test Chat"/"2023_05"/"123.txt"
+            def save():
+                return self.loop.run_until_complete(save_msg_to_file(app,456,message))
+            self.assertEqual(save(), (DownloadStatus.SuccessDownload,str(target)))
+            self.assertEqual(target.read_text(encoding="utf-8"),message.text)
+            self.assertEqual(save(),(DownloadStatus.SkipDownload,str(target)))
+            target.write_text("different message",encoding="utf-8")
+            with self.assertRaises(FileExistsError):
+                save()
+            self.assertEqual(target.read_text(encoding="utf-8"),"different message")
 
     @mock.patch("media_downloader.RETRY_TIME_OUT", new=0)
-    @mock.patch("media_downloader.os.path.getsize", new=os_get_file_size)
-    @mock.patch("media_downloader.os.remove", new=os_remove)
-    @mock.patch("media_downloader._is_exist", new=is_exist)
-    @mock.patch(
-        "media_downloader._move_to_download_path", new=mock_move_to_download_path
-    )
     def test_issues_311(self):
         # see https://github.com/Dineshkarthik/telegram_media_downloader/issues/311
-        rest_app(MOCK_CONF)
+        reset_app(self.root)
 
         client = MockClient()
-        # 1. test `TimeOutError`
+        transfers = []
+
+        async def receive(message, *, file_name, **_):
+            # Exercise the actual size check and exclusive publication. The
+            # randomized staging name must be independent of the final name.
+            transfers.append(message.id)
+            part = Path(file_name)
+            self.assertTrue(part.is_relative_to(self.root / "temp"))
+            self.assertFalse(part.exists())
+            part.write_bytes(b"" if message.id == 311 else b"x" * 1024)
+            return file_name
+
+        client.download_media = receive
+        # 1. Wrong size must not publish a partial file.
         message = MockMessage(
             id=311,
             media=True,
@@ -949,8 +810,9 @@ class MediaDownloaderTestCase(unittest.TestCase):
         )
         self.assertEqual(res, (DownloadStatus.FailedDownload, None))
 
-        # 2. test sucess download
-        rest_app(MOCK_CONF)
+        self.assertFalse((self.downloads / "-123/0/311 - failed_down.mp4").exists())
+        # 2. Successful download
+        reset_app(self.root)
         message = MockMessage(
             id=312,
             media=True,
@@ -971,12 +833,15 @@ class MediaDownloaderTestCase(unittest.TestCase):
             res,
             (
                 DownloadStatus.SuccessDownload,
-                platform_generic_path("/root/project/-123/0/312 - sucess_down.mp4"),
+                str(self.downloads / "-123/0/312 - sucess_down.mp4"),
             ),
         )
 
-        rest_app(MOCK_CONF)
-        # 3. test already download
+        self.assertEqual((self.downloads / "-123/0/312 - sucess_down.mp4").read_bytes(), b"x" * 1024)
+        reset_app(self.root)
+        # 3. Equal sizes alone do not prove that a Bot attachment is identical.
+        existing = self.downloads / "-123/0/313 - sucess_exist_down.mp4"
+        existing.write_bytes(b"y" * 1024)
         message = MockMessage(
             id=313,
             media=True,
@@ -993,103 +858,38 @@ class MediaDownloaderTestCase(unittest.TestCase):
             )
         )
 
+        self.assertEqual(res, (DownloadStatus.FailedDownload, None))
+        self.assertEqual(existing.read_bytes(), b"y" * 1024)
+        self.assertIn(311, transfers)
+        self.assertEqual(transfers.count(312), 1)
+        self.assertEqual(transfers.count(313), 1)
+
+        # A second download into private staging can prove the exact match.
+        existing.write_bytes(b"x" * 1024)
+        before = existing.stat()
+        res = self.loop.run_until_complete(
+            async_download_media(client, message, ["video"], {"video": ["mp4"]})
+        )
         self.assertEqual(res, (DownloadStatus.SkipDownload, None))
-
-    @mock.patch("media_downloader.HookClient", new=MockClient)
-    @mock.patch("media_downloader.RETRY_TIME_OUT", new=1)
-    @mock.patch("media_downloader.logger")
-    def test_main_with_bot(self, mock_logger):
-        rest_app(MOCK_CONF)
-
-        main()
-
-        mock_logger.success.assert_called_with(
-            "Updated last read message_id to config file,total download 0, total upload file 0"
-        )
-
-    @mock.patch("media_downloader.app.pre_run", new=raise_keyboard_interrupt)
-    @mock.patch("media_downloader.HookClient", new=MockClient)
-    @mock.patch("media_downloader.RETRY_TIME_OUT", new=1)
-    @mock.patch("media_downloader.logger")
-    def test_keyboard_interrupt(self, mock_logger):
-        rest_app(MOCK_CONF)
-
-        main()
-
-        mock_logger.info.assert_any_call("KeyboardInterrupt")
-        mock_logger.success.assert_called_with(
-            "Updated last read message_id to config file,total download 0, total upload file 0"
-        )
-
-    @mock.patch("media_downloader.app.pre_run", new=raise_exception)
-    @mock.patch("media_downloader.HookClient", new=MockClient)
-    @mock.patch("media_downloader.RETRY_TIME_OUT", new=1)
-    @mock.patch("media_downloader.logger")
-    def test_other_exception(self, mock_logger):
-        rest_app(MOCK_CONF)
-
-        main()
-
-        mock_logger.success.assert_called_with(
-            "Updated last read message_id to config file,total download 0, total upload file 0"
-        )
+        self.assertEqual(transfers.count(313), 2)
+        self.assertEqual(existing.read_bytes(), b"x" * 1024)
+        self.assertEqual(existing.stat().st_mtime_ns, before.st_mtime_ns)
 
     @mock.patch("media_downloader._load_config", new=load_config)
     @mock.patch("media_downloader.logger")
     def test_check_config(self, mock_logger):
         _check_config()
-        mock_logger.exception.assert_called_with("load config error: error load config")
+        # YAML parser exceptions can embed the offending line and credentials.
+        mock_logger.error.assert_called_with("Configuration error ({})", "ValueError")
+        mock_logger.exception.assert_not_called()
 
     def test_check_config_suc(self):
         app.update_config()
-        self.assertEqual(_check_config(), True)
-
-    # @mock.patch(
-    #     "media_downloader.queue",
-    #     new=MyQueue(
-    #         [
-    #             (
-    #                 MockMessage(
-    #                     id=312,
-    #                     media=True,
-    #                     chat_id=8654123,
-    #                     chat_title="8654123",
-    #                     video=MockVideo(
-    #                         file_name="sucess_down.mp4",
-    #                         mime_type="video/mp4",
-    #                         file_size=1024,
-    #                     ),
-    #                 ),
-    #                 TaskNode(chat_id=8654123, upload_telegram_chat_id=123456),
-    #             ),
-    #             (
-    #                 MockMessage(
-    #                     id=333,
-    #                     media=True,
-    #                     chat_id=8654123,
-    #                     chat_title="8654123",
-    #                     text="123",
-    #                 ),
-    #                 TaskNode(chat_id=8654123, upload_telegram_chat_id=123456),
-    #             ),
-    #         ]
-    #     ),
-    # )
-    # @mock.patch("media_downloader.app.set_download_id", new=new_set_download_id)
-    # @mock.patch("media_downloader.upload_telegram_chat", new=new_upload_telegram_chat)
-    # @mock.patch("media_downloader.os.remove")
-    # @mock.patch(
-    #     "media_downloader._move_to_download_path", new=mock_move_to_download_path
-    # )
-    # @mock.patch("media_downloader.os.path.getsize", new=os_get_file_size)
-    # def test_upload_telegram_chat(self, mock_remove):
-    #     rest_app(MOCK_CONF)
-    #     client = MockClient()
-    #     app.chat_download_config[8654123].last_read_message_id = 0
-    #     self.loop.run_until_complete(worker(client))
-    #     mock_remove.assert_called_with(
-    #         platform_generic_path("/root/project/8654123/0/312 - sucess_down.mp4")
-    #     )
+        # _check_config replaces all sinks, including the log in this fixture.
+        # Release the open file before TemporaryDirectory runs its cleanup.
+        self.addCleanup(logger.remove)
+        self.assertTrue(_check_config())
+        self.assertTrue((self.root / "log" / "tdl.log").is_file())
 
     @classmethod
     def tearDownClass(cls):

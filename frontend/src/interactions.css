@@ -1,0 +1,187 @@
+/* A press is immediate. Gestures follow the pointer until release.
+   Keyboard and motion preferences also cover the portal surfaces. */
+button,
+.account-menu [role='menuitem'] {
+  transition:
+    background-color 125ms ease,
+    color 125ms ease,
+    box-shadow 125ms ease,
+    transform 155ms var(--out),
+    opacity 140ms ease;
+}
+button:enabled:active {
+  transition-duration: 90ms;
+}
+:is(
+    .btn,
+    .quick,
+    .end-open,
+    .pause-global,
+    .icon-btn,
+    .mini-search,
+    .mast-settings,
+    .profile-open,
+    .net-link,
+    .back-link,
+    .brand-home,
+    .status-trigger,
+    .pocket-rate,
+    .combo-open
+  ):enabled:active {
+  transform: scale(0.97);
+}
+:is(
+    .transfer-body,
+    .fold,
+    .filter-state,
+    .pref-rail button,
+    .task-tabs button,
+    .bare,
+    .link-btn
+  ):enabled:active {
+  opacity: 0.67;
+}
+.task-tabs[data-positioned] .sliding-ink {
+  transition: transform 270ms var(--drawer);
+}
+.switch-glyph svg,
+.fold-icon,
+.combo-arrow {
+  transition:
+    opacity 125ms ease,
+    transform 190ms var(--out);
+}
+.bar-track > span {
+  transition: transform 420ms linear;
+}
+.transfer::before {
+  transition: background-color 0.15s ease;
+}
+.finder {
+  transition: box-shadow 0.15s ease;
+}
+.tip-box,
+.account-menu,
+.choices {
+  transition:
+    opacity 0.12s ease,
+    transform 0.18s var(--out);
+}
+.tip-box[data-starting-style],
+.tip-box[data-ending-style],
+.account-menu[data-starting-style],
+.account-menu[data-ending-style] {
+  opacity: 0;
+  transform: scale(0.965);
+}
+.tip-box[data-instant],
+.tip-float[data-instant] .tip-box,
+.account-menu[data-instant] {
+  transition: none;
+}
+.notice {
+  transition:
+    transform 230ms var(--out),
+    opacity 160ms ease,
+    visibility 0s 230ms;
+}
+.notice.shown {
+  transition-delay: 0s;
+}
+.inspector .detail-scroll,
+.rail-inner {
+  transition: opacity 160ms ease;
+}
+.modal[open] {
+  transition:
+    opacity 0.14s ease,
+    transform 0.22s var(--out);
+}
+.modal[open]::backdrop {
+  transition: opacity 0.18s ease;
+}
+@starting-style {
+  .choices {
+    opacity: 0;
+    transform: scale(0.975);
+  }
+  .inspector .detail-scroll,
+  .rail-inner {
+    opacity: 0.2;
+  }
+  .modal[open] {
+    opacity: 0;
+    transform: translateY(5px) scale(0.98);
+  }
+  .modal[open]::backdrop {
+    opacity: 0;
+  }
+}
+.sheet-dim {
+  transition: opacity 430ms var(--drawer);
+}
+.bottom-dialog {
+  transition: transform 460ms var(--drawer);
+}
+.sheet-dim[data-starting-style],
+.sheet-dim[data-ending-style] {
+  opacity: 0;
+}
+.bottom-dialog[data-starting-style],
+.bottom-dialog[data-ending-style] {
+  transform: translateY(101%);
+}
+.bottom-dialog[data-ending-style],
+.sheet-dim[data-ending-style] {
+  transition-duration: calc(var(--drawer-swipe-strength, 1) * 385ms);
+}
+.sheet-dim[data-swiping],
+.bottom-dialog[data-swiping] {
+  transition: none;
+}
+html[data-keys] *,
+html[data-keys] *::before,
+html[data-keys] *::after,
+html[data-keys] dialog::backdrop {
+  transition: none !important;
+  animation: none !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after,
+  dialog::backdrop {
+    transition: none !important;
+    animation: none !important;
+    scroll-behavior: auto !important;
+  }
+  button:enabled:active {
+    transform: none !important;
+    opacity: 0.75;
+  }
+}
+@media (forced-colors: active) {
+  .btn,
+  .quick,
+  .origin-filter .combo-open,
+  .finder,
+  .bar-track,
+  .choices,
+  .account-menu,
+  .speed-block,
+  .inspect-rail .inspector,
+  .activity-card {
+    border: 1px solid ButtonText;
+  }
+  .bar-track > span,
+  .sliding-ink,
+  .meter-four .used {
+    background: Highlight;
+    forced-color-adjust: none;
+  }
+  .task-tabs button[aria-current],
+  .filter-state[aria-pressed='true'],
+  .transfer.selected {
+    outline: 2px solid Highlight;
+  }
+}

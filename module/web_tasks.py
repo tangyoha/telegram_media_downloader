@@ -1,0 +1,679 @@
+"""In-process projection of real TaskNodes. Never infer completion from byte count."""
+
+import asyncio
+import re
+import sqlite3
+import time
+import uuid
+from collections import OrderedDict, deque
+from pathlib import Path
+
+from module.app import TaskNode, TaskType
+from module.config_yaml import ConfigError
+from module.download_stat import get_download_state, set_download_state, DownloadState
+from utils.format import extract_info_from_link
+from module.topic_scope import in_source
+from module.user_client import user_problem, operator_can_access
+from module.user_delivery import batches, forward_batch
+from module.web_login import TRANSIENT, WebError
+from module.web_listeners import WebListeners, check_endpoints
+from module.web_downloads import WebDownloads, digest, task_fingerprint
+from module.web_settings import peer, integer
+from module.web_progress import Contributions
+
+
+MIB = 1024**2
+TYPES = {
+    "download": TaskType.Download,
+    "forward": TaskType.Forward,
+    "listen": TaskType.ListenForward,
+}
+TERMINAL = {"done", "stopped", "failure"}
+MAX_WEB_TASKS = 32
+
+
+class Job:
+    def __init__(self, node, source, request=None, *, transfers=None):
+        self.node = node
+        self._transfers = transfers
+        self.source = source
+        self.request = request
+        self.fingerprint = task_fingerprint(request) if request else None
+        self.pending = None
+        self.interrupted = False
+        self.recovered = False
+        self.id = uuid.uuid4().hex
+        self.created = time.time()
+        self.version = 0
+        self.tries = 0
+        self.error = None
+        self.notice = None
+        self.channel = ""
+        self.activity = None
+        self.progress = {}
+        self.finished = Contributions()
+        self.first_mid = None
+        self.incomplete_stats = False
+        self.totals = [0, 0, 0]
+        self.last_file = ""
+        self.verified_skip = False
+        self.runner = None
+        self.last_state = None
+        node.web_origin = source
+        node.web_job = self
+
+    def pin_output(self, path):
+        if self.pending:
+            try:
+                self.pending.pin_output(path)
+            except WebError as exc:
+                self.error = exc.code
+                raise
+
+    def finish_download(self):
+        """Called by the producer or consumer, independently of UI polling."""
+        if not self.pending or not self.pending.store.running or self.interrupted:
+            return
+        if self.pending.blocked or self.error == "recovery_storage":
+            return
+        try:
+            self.forget_download()
+        except WebError as exc:
+            self.error = exc.code
+
+    def forget_download(self):
+        if self.pending:
+            self.pending.store.remove(self.pending.token)
+            self.pending = None
+
+    def _settle(self):
+        # Fold receipts on the producer path too: a browser need never connect.
+        for mid, item in list(self.progress.items()):
+            if item.status in ("pending", "downloading"):
+                continue
+            row = item.snapshot(time.monotonic())
+            contribution = (row["total_size"], row["down_byte"], row["verified_bytes"] or 0)
+            self.last_file = row["file_name"] or self.last_file
+            self.verified_skip |= row["status"] == "verified_skip"
+            self.progress.pop(mid)
+            if self.incomplete_stats:
+                continue
+            try:
+                self.finished.put(mid, contribution)
+            except sqlite3.Error:
+                # A full temp volume must not break the real download or
+                # display incorrect totals on a subsequent retry.
+                self._discard_stats()
+            else:
+                self.totals = [a + b for a, b in zip(self.totals, contribution)]
+
+    def _discard_stats(self):
+        self.incomplete_stats = True
+        self.totals = [0, 0, 0]
+        self.finished.close()
+
+    def track(self, mid, attempt):
+        self._settle()
+        if self.first_mid is None:
+            self.first_mid = mid
+        if not self.incomplete_stats:
+            try:
+                previous = self.finished.take(mid)
+            except sqlite3.Error:
+                self._discard_stats()
+            else:
+                if previous:
+                    self.totals = [v - old for v, old in zip(self.totals, previous)]
+        self.progress[mid] = attempt
+        self.activity = time.time()
+
+    @property
+    def kind(self):
+        n = self.node
+        if n.task_type is TaskType.ListenForward:
+            return "listen"
+        return (
+            "forward"
+            if n.upload_telegram_chat_id or n.task_type is TaskType.Forward
+            else "download"
+        )
+
+    @property
+    def state(self):
+        n = self.node
+        if (
+            n.is_stop_transmission
+            and not n.web_done
+            and (not self.error or self.kind == "listen")
+        ):
+            return "stopped"
+        if self.error or n.listener_blocked:
+            return "failure"
+        # A final receipt wins a simultaneous pause. An individual file's
+        # receipt cannot complete a producer that still has more work.
+        finished = n.web_done or (n.task_type == TaskType.Download and n.is_finish())
+        if n.is_paused and not finished:
+            return "paused"
+        if self.kind == "listen":
+            return "active" if n.listener_cursor is not None else "waiting"
+        if finished:
+            if n.failed_download_task or n.failed_forward_task:
+                return "failure"
+            if (
+                self.source == "web"
+                and self.kind == "download"
+                and not n.success_download_task
+                and not self.verified_skip
+                and not any(a.status == "verified_skip" for a in self.progress.values())
+            ):
+                return "failure"
+            return "done"
+        if self.kind == "download" and self._transfers is not None:
+            return "active" if self._transfers.owns_turn(n) else "waiting"
+        if (
+            self.progress
+            or self.first_mid is not None
+            or n.total_forward_task
+            or n.total_download_task
+            or self.kind == "forward"
+        ):
+            return "active"
+        return "waiting"
+
+    def actions(self, state):
+        if state in TERMINAL:
+            if self.runner and not self.runner.done():
+                return []
+            if (
+                self.kind == "listen"
+                and self.node.listener_cursor is not None
+                and not self.node.is_stop_transmission
+            ):
+                return ["stop"] if self.source == "web" else []
+            result = ["remove"]
+            if state == "failure" and self.request and self.kind == "download":
+                result.append("retry")
+            return result
+        if self.kind == "listen" and self.node.listener_cursor is None:
+            return []
+        actions = ["resume" if state == "paused" else "pause"]
+        if self.source == "web":
+            actions.append("stop")
+        return actions
+
+    def snapshot(self):
+        self._settle()
+        n = self.node
+        state = self.state
+        now = time.monotonic()
+        if self.last_state != state:
+            self.last_state = state
+            self.version += 1
+        # Final receipts are immutable. Only resample unfinished transfers
+        # each second, even when this channel contains thousands of files.
+        current = ""
+        total, done, verified = self.totals
+        rate = 0
+        for item in self.progress.values():
+            row = item.snapshot(now)
+            if not self.incomplete_stats:
+                total += row["total_size"]
+                done += row["down_byte"]
+            if state == "active":
+                rate += row["download_speed"]
+            current = row["file_name"]
+        total, done, rate = total / MIB, done / MIB, rate / MIB
+        if self.kind != "download":
+            done = n.success_forward_task
+            total = n.total_forward_task if state == "done" else 0
+        failure = self.error
+        if state == "failure" and not failure:
+            failure = (
+                "listener_blocked"
+                if n.listener_blocked
+                else ("download_skipped" if n.skip_download_task else "download_failed")
+            )
+        return dict(
+            id=self.id,
+            version=self.version,
+            kind=self.kind,
+            state=state,
+            actions=self.actions(state),
+            error=failure or self.notice or ("stats_unavailable" if self.incomplete_stats else None),
+            from_=self.source,
+            peer=str(n.chat_id),
+            channel=self.channel or str(n.chat_id),
+            msg=n.start_offset_id
+            or next(iter(self.progress), self.first_mid or 0),
+            end=n.end_offset_id,
+            dest=str(n.upload_telegram_chat_id or ""),
+            mode=n.listener_mode,
+            name=Path(current or self.last_file).name,
+            age=max(0, int(time.time() - self.created)),
+            total=total,
+            done=done,
+            rate=rate,
+            tries=self.tries,
+            files=n.total_task,
+            completed=n.success_download_task,
+            skipped=n.skip_download_task + n.skip_forward_task,
+            verified=verified / MIB,
+            failed=n.failed_download_task + n.failed_forward_task,
+            cursor=n.listener_cursor,
+            last=None
+            if self.activity is None
+            else max(0, int(time.time() - self.activity)),
+        )
+
+
+class TaskRegistry:
+    def __init__(self, app, client, enqueue, history):
+        self.app, self.client, self.enqueue = app, client, enqueue
+        self.jobs = OrderedDict()
+        self.requests = OrderedDict()
+        self.samples = deque(maxlen=60)
+        self.background = set()
+        self.listeners = WebListeners(client)
+        self.downloads = WebDownloads(app, client)
+        self.closing = False
+
+    def attach(self, node, source, request=None):
+        if node.web_job:
+            return node.web_job
+        job = Job(
+            node, source, request, transfers=getattr(self.app, "web_transfers", None)
+        )
+        self.jobs[job.id] = job
+        if len(self.jobs) > 300:
+            for old in list(self.jobs.values()):
+                if not old.pending and "remove" in old.actions(old.state):
+                    old.finished.close()
+                    self.jobs.pop(old.id, None)
+                    if len(self.jobs) <= 250:
+                        break
+        return job
+
+    def _run(self, coro):
+        task = asyncio.create_task(coro)
+        self.background.add(task)
+        task.add_done_callback(self.background.discard)
+        return task
+
+    async def start(self):
+        for node in self.listeners.restore():
+            self.attach(node, "web")
+        records, keys = self.downloads.restore(MAX_WEB_TASKS - len(self._active()))
+        recovered = {}
+        for pending in records:
+            job = self._launch(pending.spec, restored=pending)
+            recovered[pending.token] = job
+        for key, token in keys:
+            if token in recovered:
+                job = recovered[token]
+                self.requests[key] = (job.fingerprint, job.id)
+        self._run(self._monitor())
+        self._run(self._sample())
+
+    async def close(self):
+        self.closing = True
+        self.downloads.closed = True
+        tasks = list(self.background)
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        for job in self.jobs.values():
+            job.finished.close()
+
+    async def _sample(self):
+        while not self.closing:
+            speed = sum(
+                r.speed(time.monotonic())
+                for j in self.jobs.values()
+                if j.kind == "download" and j.state == "active"
+                for r in j.progress.values()
+                if r.status == "downloading"
+            )
+            self.samples.append([int(time.time()), speed / MIB])
+            await asyncio.sleep(1)
+
+    async def _monitor(self):
+        while not self.closing:
+            for job in list(self.jobs.values()):
+                if (
+                    self.app.is_running
+                    and job.kind == "listen"
+                    and job.source == "web"
+                    and job.state == "active"
+                    and (not job.runner or job.runner.done())
+                ):
+                    job.runner = self._run(self._poll(job))
+            await asyncio.sleep(60)
+
+    async def _poll(self, job):
+        node = job.node
+        job.notice = None
+        try:
+            await self.listeners.poll(node, self.app)
+        except asyncio.CancelledError:
+            if node.listener_pending and not node.is_stop_transmission:
+                self.listeners.block(node)
+            raise
+        except Exception as exc:
+            if node.is_stop_transmission:
+                return
+            code = user_problem(exc)
+            if not node.listener_pending and code != "send_unknown":
+                if self.closing or not self.app.is_running:
+                    return
+                if isinstance(exc, OSError) or code in TRANSIENT | {"source_changed"}:
+                    job.notice = "listener_retry"
+                    return
+            job.error = code
+            self.listeners.block(node)
+
+    async def _produce(self, job):
+        spec = job.request
+        n = job.node
+        try:
+            n.source_topic_id = spec.get("topic")
+            await n.wait_resume()
+            if n.is_stop_transmission or not self.app.is_running or self.closing:
+                return
+            src = await self.client.configured_chat(n.chat_id, "source")
+            if (
+                not operator_can_access(src.id, self.client.me.id, self.client.me.id)
+                or src.is_bot
+            ):
+                raise ValueError("invalid_delivery_peer")
+            n.source_id = src.id
+            n.has_protected_content = src.has_protected_content
+            job.channel = src.title or src.username or str(src.id)
+            await n.wait_resume()
+            if n.is_stop_transmission:
+                return
+            if job.kind == "download":
+                message = await self.client.get_messages(src.id, n.start_offset_id)
+                if (
+                    not message
+                    or message.id != n.start_offset_id
+                    or message.empty
+                    or not in_source(n, message)
+                ):
+                    raise ValueError("message_unavailable")
+                if n.is_stop_transmission or self.closing or not self.app.is_running:
+                    return
+                if job.pending:
+                    job.pending.pin_source(src.id, message)
+                if not await self.enqueue(message, n):
+                    transfers = getattr(self.app, "web_transfers", None)
+                    if n.is_stop_transmission or (transfers and transfers.closed):
+                        return
+                    raise ValueError("message_unavailable")
+                n.is_running = True
+                return
+            target = await self.client.configured_chat(
+                n.upload_telegram_chat_id, "target"
+            )
+            await check_endpoints(self.client, src, target)
+            n.upload_telegram_chat_id = target.id
+            n.upload_user = self.client
+            n.listener_mode = spec["mode"]
+            if n.is_stop_transmission:
+                return
+            if job.kind == "listen":
+                cursor = 0
+                async for row in self.client.history(src.id, ascending=False, limit=1):
+                    cursor = row.id
+                if not n.is_stop_transmission:
+                    self.listeners.register(n, cursor)
+                    n.is_running = True
+                return
+            history = self.client.history(
+                src.id, cursor=n.start_offset_id, end=n.end_offset_id
+            )
+            async for rows in batches(history):
+                await n.wait_resume()
+                if n.is_stop_transmission:
+                    return
+                if any(
+                    not n.start_offset_id <= row.id <= n.end_offset_id for row in rows
+                ):
+                    raise ValueError("out_of_range")
+                await forward_batch(self.client, self.app, n, rows)
+            if n.total_forward_task == 0:
+                raise ValueError("message_unavailable")
+            n.web_done = True
+        except Exception as exc:
+            if n.is_stop_transmission or self.closing or not self.app.is_running:
+                return
+            job.error = exc.code if isinstance(exc, WebError) else user_problem(exc)
+            if (
+                job.recovered
+                and job.pending
+                and job.error
+                in {"configured_peer_changed", "wrong_peer", "source_forum_changed"}
+            ):
+                try:
+                    job.pending.block("recovery_changed")
+                except WebError as blocked:
+                    job.error = blocked.code
+            job.finish_download()
+
+    @staticmethod
+    def _spec(body):
+        if (
+            set(body)
+            - {"key", "kind", "peer", "link", "msg", "end", "dest", "mode", "confirm"}
+            or not isinstance(body.get("key"), str)
+            or not re.fullmatch("[a-zA-Z0-9_-]{16,64}", body["key"])
+        ):
+            raise WebError("invalid_task")
+        kind = body.get("kind")
+        if not isinstance(kind, str) or kind not in TYPES:
+            raise WebError("invalid_task")
+        try:
+            if kind == "download" and body.get("link"):
+                url = body["link"]
+                if not isinstance(url, str) or not re.fullmatch(
+                    r"https://(?:www\.)?(?:t\.me|telegram\.me)/(?:c/[0-9]{1,13}|[A-Za-z0-9_]{1,32})"
+                    r"(?:/[1-9][0-9]{0,9}){1,2}(?:\?(?:single(?:=1)?|thread=[1-9][0-9]{0,9})(?:&single)?)?",
+                    url,
+                ):
+                    raise WebError("invalid_link")
+                link = extract_info_from_link(url)
+                if not link.group_id or not link.post_id or link.comment_id:
+                    raise WebError("invalid_link")
+                result = dict(
+                    kind=kind,
+                    peer=peer(link.group_id),
+                    msg=integer(link.post_id),
+                    end=integer(link.post_id),
+                )
+                if link.topic_id is not None:
+                    result["topic"] = integer(link.topic_id)
+                return result
+            result = dict(kind=kind, peer=peer(body.get("peer")), msg=0, end=0)
+            if kind != "listen":
+                result["msg"] = integer(body.get("msg"))
+                result["end"] = (
+                    integer(body.get("end") or result["msg"])
+                    if kind == "forward"
+                    else result["msg"]
+                )
+                if result["end"] < result["msg"]:
+                    raise WebError("invalid_range")
+            if kind != "download":
+                if body.get("confirm") is not True or body.get("mode") not in (
+                    "copy",
+                    "forward",
+                ):
+                    raise WebError("confirmation_required")
+                result.update(dest=peer(body.get("dest")), mode=body["mode"])
+            return result
+        except ConfigError:
+            raise WebError("invalid_task") from None
+
+    def _active(self):
+        return [
+            j
+            for j in self.jobs.values()
+            if j.source == "web" and j.state not in TERMINAL
+        ]
+
+    def _create(self, body):
+        spec = self._spec(body)
+        key = digest(body["key"])
+        fingerprint = task_fingerprint(spec)
+        known = self.requests.get(key)
+        if not known and (token := self.downloads.token_for(key)) is not None:
+            for job in self.jobs.values():
+                if job.pending and job.pending.token == token:
+                    known = (job.fingerprint, job.id)
+                    break
+            else:
+                raise WebError("task_changed", 409)
+        if known:
+            previous, jid = known
+            if previous != fingerprint:
+                raise WebError("idempotency_conflict", 409)
+            # Request keys outlive pruned jobs. Retain the key so a delayed
+            # retry cannot enqueue another download or forward.
+            if jid not in self.jobs:
+                raise WebError("task_expired", 410)
+            return {"id": jid}
+        active = self._active()
+        job = next(
+            (
+                j
+                for j in self.jobs.values()
+                if j.fingerprint == fingerprint
+                and (j.pending or j in active or time.time() - j.created < 5)
+            ),
+            None,
+        )
+        if job is None:
+            if len(active) >= MAX_WEB_TASKS:
+                raise WebError("queue_full", 429)
+            job = self._launch(spec, key=key)
+        elif job.pending:
+            self.downloads.add_key(job.pending.token, key)
+        self.requests[key] = (fingerprint, job.id)
+        if len(self.requests) > 1024:
+            self.requests.popitem(last=False)
+        return {"id": job.id}
+
+    def _launch(self, spec, *, key=None, restored=None, retry=None):
+        tries = retry.tries + 1 if retry else 0
+        pending = restored
+        if spec["kind"] == "download" and not restored:
+            keys = (
+                [k for k, (_, jid) in self.requests.items() if jid == retry.id]
+                if retry
+                else ([key] if key is not None else [])
+            )
+            pending = self.downloads.create(
+                spec, tries, keys, replace=retry.pending if retry else None
+            )
+        node = TaskNode(
+            chat_id=spec["peer"],
+            from_user_id=self.client.me.id,
+            upload_telegram_chat_id=spec.get("dest"),
+            start_offset_id=spec["msg"],
+            end_offset_id=spec["end"],
+            task_type=TYPES[spec["kind"]],
+        )
+        job = self.attach(node, "web", spec)
+        job.pending = pending
+        job.recovered = restored is not None
+        job.tries = pending.tries if pending else tries
+        if pending:
+            if pending.blocked:
+                job.error = pending.blocked
+                return job
+            node.pause(pending.paused)
+        job.runner = self._run(self._produce(job))
+        return job
+
+    def control(self, data):
+        action = data.get("action")
+        if action in ("pause_downloads", "resume_downloads"):
+            self.downloads.pause_all(action == "pause_downloads")
+            set_download_state(
+                DownloadState.StopDownload
+                if action == "pause_downloads"
+                else DownloadState.Downloading
+            )
+            return {"ok": True}
+        job = self.jobs.get(str(data.get("id")))
+        if not job:
+            raise WebError("unknown_task", 404)
+        view = job.snapshot()
+        if (
+            type(data.get("version")) is not int
+            or data.get("version") != view["version"]
+            or action not in view["actions"]
+        ):
+            raise WebError("task_changed", 409)
+        node = job.node
+        if action == "remove":
+            job.forget_download()
+            job.finished.close()
+            self.jobs.pop(job.id)
+            if job.kind == "download":
+                for key, (_, jid) in list(self.requests.items()):
+                    if jid == job.id:
+                        del self.requests[key]
+        elif action == "retry":
+            active = self._active()
+            if any(
+                j is not job and j.fingerprint == job.fingerprint and (j.pending or j in active)
+                for j in self.jobs.values()
+            ):
+                raise WebError("task_changed", 409)
+            if len(active) >= MAX_WEB_TASKS:
+                raise WebError("queue_full", 429)
+            replacement = self._launch(job.request, retry=job)
+            for key, (fp, jid) in self.requests.items():
+                if jid == job.id:
+                    self.requests[key] = (fp, replacement.id)
+            job.finished.close()
+            self.jobs.pop(job.id, None)
+            return {"id": replacement.id}
+        elif action == "stop":
+            if job.kind == "listen" and node.listener_cursor is not None:
+                self.listeners.remove(node)
+                job.error = None
+            else:
+                job.forget_download()
+                node.stop_transmission()
+            job.error = None
+        elif job.kind == "listen" and job.source == "web":
+            self.listeners.pause(node, action == "pause")
+        else:
+            queue = getattr(self.app, "web_transfers", None)
+            if action == "pause" and queue and not queue.can_pause(node):
+                raise WebError("queue_full", 409)
+            if job.pending:
+                self.downloads.update(job.pending.token, paused=int(action == "pause"))
+            node.pause(action == "pause")
+        job.version += 1
+        return {"ok": True}
+
+    async def dispatch(self, op, data):
+        if op == "create":
+            return self._create(data)
+        if op == "control":
+            return self.control(data)
+        if op != "tasks":
+            raise WebError("invalid_request")
+        views = []
+        for j in reversed(self.jobs.values()):
+            row = j.snapshot()
+            row["from"] = row.pop("from_")
+            views.append(row)
+        return {
+            "jobs": views,
+            "samples": list(self.samples),
+            "paused": get_download_state() == DownloadState.StopDownload,
+        }

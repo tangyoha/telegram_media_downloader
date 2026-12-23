@@ -1,0 +1,259 @@
+.qr-code svg {
+  width: 100%;
+  height: auto;
+  background: white;
+  stroke-width: 0;
+}
+.qr-code.pending {
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+  background: var(--wash);
+}
+.qr-message {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 18px;
+  max-width: 82%;
+  font-size: 0.925rem;
+  line-height: 1.55;
+}
+.qr-code .qr-message svg {
+  width: 1.15rem;
+  height: 1.15rem;
+  background: transparent;
+  stroke-width: 2;
+}
+.qr-code .qr-message > svg {
+  width: 46px;
+  height: 46px;
+  color: var(--primary);
+  stroke-width: 1.7;
+}
+@keyframes qr-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .qr-loader {
+    animation: qr-spin 1.2s linear infinite;
+  }
+}
+.auth > .auth-next {
+  margin-top: 24px;
+  width: min(100%, 340px);
+}
+.auth .auth-switch {
+  display: flex;
+  gap: 9px;
+  align-items: center;
+  justify-content: center;
+  margin-inline: auto;
+}
+.auth .form-error {
+  margin-top: 18px;
+  text-align: center;
+}
+.dial {
+  color: var(--muted);
+  font-size: 0.94rem;
+  white-space: nowrap;
+}
+.lock-art {
+  position: relative;
+  width: fit-content;
+  margin: 0 auto;
+}
+.lock-art > span {
+  position: absolute;
+  right: -4px;
+  bottom: 4px;
+  border: 4px solid white;
+  background: #267fc1;
+  border-radius: 100%;
+  width: 46px;
+  height: 46px;
+  color: white;
+  display: grid;
+  place-items: center;
+}
+.auth-unlock .offline {
+  margin-top: 28px;
+}
+.network-notice,
+.change-notice {
+  border-radius: 12px;
+  font-size: 0.91rem;
+  padding: 12px 16px;
+  background: #fff4d4;
+  color: #744512;
+}
+.change-notice {
+  margin-bottom: 20px;
+}
+.network-notice {
+  position: fixed;
+  bottom: 18px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 101;
+}
+.auth-fields input,
+.auth .combo-open {
+  font-size: 1rem;
+}
+.settings-foot .btn.link {
+  padding-inline: 0;
+}
+@media (max-width: 520px) {
+  .login-head .proxy-caption {
+    display: none;
+  }
+  .login-head .icon-btn {
+    flex-shrink: 0;
+  }
+  .login-head > .brand {
+    min-width: 32px;
+  }
+  .login-head nav {
+    gap: 1px;
+  }
+}
+
+.auth > .auth-next,
+.auth > .cancel-scan {
+  margin-inline: auto;
+}
+.auth > .cancel-scan {
+  display: flex;
+  justify-content: center;
+  color: var(--muted);
+}
+.auth-fields .field-in:has(.dial) {
+  padding: 0 14px;
+}
+.auth-fields .dial {
+  order: -1;
+  margin-right: 12px;
+  border-right: 1px solid var(--line);
+  padding-right: 12px;
+}
+.auth-fields .field > label {
+  position: absolute;
+  z-index: 1;
+  top: -10px;
+  left: 13px;
+  padding-inline: 6px;
+  color: var(--muted);
+  background: white;
+  font-size: 0.78rem;
+  font-weight: 450;
+}
+.auth-fields .field:focus-within > label {
+  color: var(--blue);
+}
+.auth-fields .field-in {
+  min-height: 54px;
+  border-radius: 15px;
+}
+.auth-fields .field-in input {
+  font-size: 1rem;
+}
+.auth-unlock .auth-art {
+  display: block;
+}
+
+.task-error,
+.empty-chart,
+.queue-sync {
+  font-size: 0.9rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 2rem 1rem;
+  color: var(--muted);
+}
+.task-error {
+  justify-content: space-between;
+  padding-block: 0.6rem;
+  color: var(--danger, #b62d29);
+}
+.menu-name b {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.net-link > svg {
+  margin-right: 4px;
+}
+.workspace button:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
+/* A native modal can outlive or nest inside a Base UI drawer. Each layer
+   releases only its own lock, even on an administrator session timeout. */
+html:has(dialog.modal[open]),
+body:has(dialog.modal[open]) {
+  overflow: hidden;
+}
+
+.login-screen {
+  background: var(--paper);
+  color: var(--ink);
+}
+.login-head .brand img {
+  width: 34px;
+  height: 34px;
+}
+.login-head .brand strong {
+  font-weight: 670;
+}
+.login-head .brand strong span {
+  font-weight: 480;
+  color: var(--muted);
+}
+.login-head .proxy-caption {
+  color: var(--blue);
+  font-weight: 520;
+}
+.auth .auth-art {
+  width: 123px;
+  height: 123px;
+  object-fit: contain;
+}
+.auth .auth-fields .field-in,
+.auth .combo-open {
+  border-radius: 12px;
+}
+@media (max-height: 700px) {
+  .auth {
+    padding-top: 12px;
+  }
+  .auth .auth-art {
+    width: 96px;
+    height: 96px;
+  }
+}
+
+.sheet-message {
+  flex: none;
+  background: #eff7ff;
+  color: #12599e;
+  padding: 9px 20px;
+  font-size: 0.875rem;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  max-height: 22dvh;
+  overflow-y: auto;
+}
+.sheet-message.warning {
+  background: #fff6db;
+  color: #744512;
+}
+body:has(.bottom-dialog) :is(.network-notice, .notice-wrap) {
+  display: none;
+}

@@ -1,0 +1,139 @@
+name: Application CI
+on:
+  pull_request:
+  push:
+    branches: [master]
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      save_images:
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: application-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  engine:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      source: ${{ steps.select.outputs.source }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Test partial releases and source selection
+        run: python -m unittest discover -s ci -p test_engine_wheel.py -v
+      - name: Select one engine source for all five targets
+        id: select
+        run: python -I ci/engine_wheel.py --select
+  verify:
+    needs: engine
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: ubuntu-24.04, docker: amd64}
+          - {runner: ubuntu-24.04-arm, docker: arm64}
+          - {runner: windows-2025, docker: ''}
+          - {runner: macos-15-intel, docker: ''}
+          - {runner: macos-15, docker: ''}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: bash
+    env:
+      PYTHONUTF8: '1'
+      ARCH: ${{ matrix.docker }}
+      ENGINE_SOURCE: ${{ needs.engine.outputs.source }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - run: python -m pip install uv==0.13.17
+      - name: Require PyPI or build the approved PR candidate
+        env:
+          RUSTUP_TOOLCHAIN: 1.96.0
+          RUST_TEST_THREADS: '2'
+          GIT_TERMINAL_PROMPT: '0'
+          GIT_CONFIG_COUNT: '4'
+          GIT_CONFIG_KEY_0: credential.helper
+          GIT_CONFIG_VALUE_0: ''
+          GIT_CONFIG_KEY_1: http.extraHeader
+          GIT_CONFIG_VALUE_1: ''
+          GIT_CONFIG_KEY_2: protocol.allow
+          GIT_CONFIG_VALUE_2: never
+          GIT_CONFIG_KEY_3: protocol.https.allow
+          GIT_CONFIG_VALUE_3: always
+        run: python -I ci/engine_wheel.py
+      - name: Verify the offline React bundle and enable browser tests
+        if: matrix.docker == 'amd64'
+        working-directory: frontend
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run build
+          git diff --exit-code -- ../module/static/app
+          echo "Q_BROWSER=$(command -v google-chrome)" >> "$GITHUB_ENV"
+          echo "TMD_TEST_UI=1" >> "$GITHUB_ENV"
+      - name: Verify CPython 3.11 to 3.15 and the matching worker
+        run: |
+          args=()
+          if [[ "$ENGINE_SOURCE" == candidate ]]; then
+            python -I ci/engine_wheel.py --check
+            args+=(--wheelhouse wheelhouse)
+          fi
+          python ci/verify.py test "${args[@]}"
+      - name: Verify the unzipped Windows bundle
+        if: runner.os == 'Windows'
+        run: |
+          args=()
+          if [[ "$ENGINE_SOURCE" == candidate ]]; then
+            python -I ci/engine_wheel.py --check
+            args+=(--wheelhouse wheelhouse)
+          fi
+          python ci/verify.py windows "${args[@]}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: runner.os == 'Windows'
+        with:
+          name: windows-app
+          path: dist/
+          if-no-files-found: error
+          retention-days: ${{ github.ref_type == 'tag' && 7 || 1 }}
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        if: env.ARCH != ''
+        with:
+          version: v0.39.1
+      - name: Build the native Docker image without pushing
+        if: env.ARCH != ''
+        run: |
+          docker buildx imagetools create --help | grep -F -- "--metadata-file"
+          args=()
+          if [[ "$ENGINE_SOURCE" == candidate ]]; then
+            python -I ci/engine_wheel.py --check
+            args+=(--wheelhouse wheelhouse)
+          fi
+          # Keep one runnable image per saved archive, with no extra attestation manifests.
+          docker buildx build --load --provenance=false --sbom=false --platform "linux/$ARCH" \
+            --build-arg "TMD_WHEEL_SOURCE=$ENGINE_SOURCE" -t "tmd-tested:$ARCH" .
+          python ci/docker_smoke.py --arch "$ARCH" --image "tmd-tested:$ARCH" "${args[@]}"
+      - name: Preserve this exact tested image for the tag release
+        if: env.ARCH != '' && inputs.save_images && github.ref_type == 'tag'
+        run: docker save "tmd-tested:$ARCH" | gzip -1 > "tmd-$ARCH.tar.gz"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.ARCH != '' && inputs.save_images && github.ref_type == 'tag'
+        with:
+          name: container-${{ matrix.docker }}
+          path: tmd-${{ matrix.docker }}.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: ${{ github.ref_type == 'tag' && 7 || 1 }}

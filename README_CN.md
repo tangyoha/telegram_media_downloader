@@ -1,13 +1,10 @@
-
-<h1 align="center">电报资源下载</h1>
+<h1 align="center">Telegram Media Downloader</h1>
 
 <p align="center">
-<a href="https://github.com/tangyoha/telegram_media_downloader/actions"><img alt="Unittest" src="https://github.com/tangyoha/telegram_media_downloader/workflows/Unittest/badge.svg"></a>
-<a href="https://codecov.io/gh/tangyoha/telegram_media_downloader"><img alt="Coverage Status" src="https://codecov.io/gh/tangyoha/telegram_media_downloader/branch/master/graph/badge.svg"></a>
+<a href="https://github.com/tangyoha/telegram_media_downloader/actions"><img alt="Application CI" src="https://github.com/tangyoha/telegram_media_downloader/actions/workflows/ci.yml/badge.svg"></a>
 <a href="https://github.com/tangyoha/telegram_media_downloader/blob/master/LICENSE"><img alt="License: MIT" src="https://black.readthedocs.io/en/stable/_static/license.svg"></a>
-<a href="https://github.com/python/black"><img alt="Code style: black" src="https://img.shields.io/badge/code%20style-black-000000.svg"></a>
 <a href="https://github.com/tangyoha/telegram_media_downloader/releases">
-<img alt="Code style: black" src="https://img.shields.io/github/v/release/tangyoha/telegram_media_downloader?display_name=tag">
+<img alt="Release" src="https://img.shields.io/github/v/release/tangyoha/telegram_media_downloader?display_name=tag">
 </a>
 </p>
 
@@ -15,14 +12,18 @@
   <a href="./README.md">English</a><span> · </span>
   <a href="https://github.com/tangyoha/telegram_media_downloader/discussions/categories/ideas">新功能请求</a>
   <span> · </span>
-  <a href="https://github.com/tangyoha/telegram_media_downloader/issues">报告bug</a>
+  <a href="https://github.com/tangyoha/telegram_media_downloader/issues">报告问题</a>
   <span> · </span>
-  帮助: <a href="https://github.com/tangyoha/telegram_media_downloader/discussions">讨论</a>
+  <a href="https://github.com/tangyoha/telegram_media_downloader/discussions">讨论</a>
   <span> & </span>
   <a href="https://t.me/TeegramMediaDownload">电报讨论群</a>
 </h3>
 
-<br />
+将 Telegram 媒体保存到本地或网盘。支持网页粘贴链接、按配置批量下载和 Bot 命令。
+
+**[🤖 AI 安装](#让-ai-帮你安装) · [快速开始](#快速开始) · [登录](#登录) · [批量下载](#批量下载) · [Bot](#bot) · [文件怎么排队](#文件怎么排队) · [升级与恢复](#升级与恢复)**
+
+> [Telegram Media Downloader 3.0.0](https://github.com/tangyoha/telegram_media_downloader/releases/tag/v3.0.0) 使用 [tmd-grammers 0.7.0](https://pypi.org/project/tmd-grammers/0.7.0/)。Windows 免安装包和 Docker 镜像已包含引擎。
 
 <table>
   <tr>
@@ -38,271 +39,258 @@
   </tr>
 </table>
 
-## 概述
+![Web 任务列表与下载详情，使用示例数据](./screenshot/task-queue.png)
 
-> 支持两种默认运行
+| 你想做什么 | 从哪里开始 |
+| --- | --- |
+| 下载一条消息，查看进度，暂停或继续 | 打开 Web，在「新建任务」中粘贴消息链接 |
+| 按频道、消息范围或文件类型批量下载 | 编辑 `config.yaml` 的 `chat` 列表 |
+| 在手机上发链接、转发消息或监听新消息 | 给自己的 Bot 发链接或命令，也可以在 Web 管理转发和监听 |
 
-* 机器人运行，从机器人下发命令`下载`或者`转发`
+三个入口共用同一份 Telegram 用户授权。Rust 负责用户登录、消息读取和媒体传输，Python 负责排队、过滤、命名、进度和网盘。Bot 使用独立的 Pyrogram 会话。
 
-* 作为一个一次性的下载工具下载
+## 让 AI 帮你安装
 
-### 界面
+将下面这句话复制给 Codex、Claude Code、Cursor 等支持终端操作的 AI 助手。
 
-#### 网页
-
-> 运行后打开浏览器访问`localhost:5000`
-> 如果是远程机器需要配置web_host: 0.0.0.0
-
-
-<img alt="Code style: black" style="width:100%; high:60%;" src="./screenshot/web_ui.gif"/>
-
-### 机器人
-
-> 需要配置bot_token,具体参考[文档](https://github.com/tangyoha/telegram_media_downloader/wiki/%E5%A6%82%E4%BD%95%E4%BD%BF%E7%94%A8%E6%9C%BA%E5%99%A8%E4%BA%BA%E4%B8%8B%E8%BD%BD)
-
-
-<img alt="Code style: black" style="width:60%; high:30%; " src="./screenshot/bot.gif"/>
-
-### 支持
-
-| 类别         | 支持                                     |
-| ------------ | ---------------------------------------- |
-| 语言         | `Python 3.7` 及以上                      |
-| 下载媒体类型 | 音频、文档、照片、视频、video_note、语音 |
-
-### 版本发布计划
-
-* [v2.2.0](https://github.com/tangyoha/telegram_media_downloader/issues/2)
-
-## 安装
-
-对于具有 `make` 可用性的 *nix 操作系统发行版
-
-```sh
-git clone https://github.com/tangyoha/telegram_media_downloader.git
-cd telegram_media_downloader
-make install
+```text
+请帮我安装并启动 https://github.com/tangyoha/telegram_media_downloader，自动识别操作系统和架构，按照项目 README 选择合适的安装方式，安装所需依赖，保留已有配置和数据，启用 Web 管理界面（新安装默认监听 0.0.0.0:5000，生成独立的随机管理密码），完成运行检查后告诉我访问地址和管理密码的获取方式，Telegram 登录由我自行完成。
 ```
 
-对于没有内置 `make` 的 Windows
+## 快速开始
 
-```sh
-git clone https://github.com/tangyoha/telegram_media_downloader.git
-cd telegram_media_downloader
-pip3 install -r requirements.txt
-```
-## Docker容器
-> 更详细安装教程请查看wiki
+选择 [Windows 免安装包](#windows)、[Docker](#docker) 或 [源码运行](#源码运行)。**已有配置的用户先备份，保留原来的 `config.yaml` 和 `data.yaml`。**
 
-确保安装了 **docker** 和 **docker-compose**
-```sh
-docker pull tangyoha/telegram_media_downloader:latest
-mkdir -p ~/app && mkdir -p ~/app/log/ && cd ~/app
-wget https://raw.githubusercontent.com/tangyoha/telegram_media_downloader/blob/master/docker-compose.yaml -O docker-compose.yaml
-wget https://raw.githubusercontent.com/tangyoha/telegram_media_downloader/blob/master/config.yaml -O config.yaml
-wget https://raw.githubusercontent.com/tangyoha/telegram_media_downloader/blob/master/data.yaml -O data.yaml
-# vi config.yaml and docker-compose.yaml
-vi config.yaml
+首次使用时，把[配置模板](./examples/config.example.yaml)和[进度模板](./examples/data.example.yaml)复制到工作目录，分别命名为 `config.yaml` 和 `data.yaml`。Windows 包内已提供这两个模板。
 
-# 第一次需要前台启动
-# 输入你的电话号码和密码，然后退出(ctrl + c)
-docker-compose run --rm telegram_media_downloader
-
-# 执行完以上操作后，后面的所有启动都在后台启动
-docker-compose up -d
-
-＃ 升级
-docker pull tangyoha/telegram_media_downloader:latest
-cd ~/app
-docker-compose down
-docker-compose up -d
-```
-
-## 升级安装
-
-```sh
-cd telegram_media_downloader
-pip3 install -r requirements.txt
-```
-
-## 配置
-
-所有配置都通过 config.yaml 文件传递​​给 `Telegram Media Downloader`。
-
-**获取您的 API 密钥：**
-第一步需要您获得有效的 Telegram API 密钥（API id/hash pair）：
-
-1. 访问 [https://my.telegram.org/apps](https://my.telegram.org/apps) 并使用您的 Telegram 帐户登录。
-2. 填写表格以注册新的 Telegram 应用程序。
-3. 完成！ API 密钥由两部分组成：**api_id** 和**api_hash**。
-
-**获取聊天ID：**
-> 如果你需要下载收藏夹的内容请填`me`
-
-**1。使用网络电报：**
-
-1. 打开 <https://web.telegram.org/?legacy=1#/im>
-2. 现在转到聊天/频道，您将看到 URL 类似
-
-- `https://web.telegram.org/?legacy=1#/im?p=u853521067_2449618633394` 这里 `853521067` 是聊天 ID。
-- `https://web.telegram.org/?legacy=1#/im?p=@somename` 这里的 `somename` 是聊天 ID。
-- `https://web.telegram.org/?legacy=1#/im?p=s1301254321_6925449697188775560` 此处取 `1301254321` 并将 `-100` 添加到 id => `-1001301254321` 的开头。
-- `https://web.telegram.org/?legacy=1#/im?p=c1301254321_6925449697188775560` 此处取 `1301254321` 并将 `-100` 添加到 id => `-1001301254321` 的开头。
-
-**2。使用机器人：**
-1.使用[@username_to_id_bot](https://t.me/username_to_id_bot)获取chat_id
-    - 几乎所有电报用户：将用户名发送给机器人或将他们的消息转发给机器人
-    - 任何聊天：发送聊天用户名或复制并发送其加入聊天链接到机器人
-    - 公共或私人频道：与聊天相同，只需复制并发送给机器人
-    - 任何电报机器人的 ID
-
-### 配置文件
+要用浏览器登录，先把下面的示例密码换成至少 12 个字符的独立随机密码，再保存到 `config.yaml`。管理密码只用于打开网页，请勿填写 Telegram 两步验证密码。`chat: []` 表示启动时不自动下载频道历史。
 
 ```yaml
-api_hash: your_api_hash
-api_id: your_api_id
-bot_token: your_bot_token
+chat: []
+enable_web: true
+web_login_secret: "REPLACE_WITH_A_RANDOM_PRIVATE_PASSWORD"
+```
+
+Web 默认关闭。启用后默认监听所有 IPv4 网卡（`0.0.0.0:5000`）。本机打开 [http://127.0.0.1:5000/](http://127.0.0.1:5000/)，同一可信局域网的其他设备使用下载器所在主机的内网 IP，例如 `http://192.168.1.7:5000/`。**只允许本机访问时，在配置中增加 `web_host: 127.0.0.1`。**
+
+只在终端运行时可保留 `enable_web: false`，按[批量下载](#批量下载)配置频道，启动后根据提示登录。
+
+### Windows
+
+把 [Windows x64 免安装包](https://github.com/tangyoha/telegram_media_downloader/releases/download/v3.0.0/telegram-media-downloader-3.0.0-windows-x64.zip) 和 [SHA256SUMS](https://github.com/tangyoha/telegram_media_downloader/releases/download/v3.0.0/SHA256SUMS) 下载到同一目录。在该目录打开 PowerShell，运行以下校验命令。校验通过后再解压。
+
+```powershell
+$zip = 'telegram-media-downloader-3.0.0-windows-x64.zip'
+$hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash
+$expected = (Get-Content -LiteralPath .\SHA256SUMS -Raw).Trim()
+if ($expected -eq "$hash  $zip") { 'SHA-256 OK' } else { throw 'SHA-256 mismatch' }
+```
+
+解压后保留整个 `tdl` 目录。首次安装时，在 `tdl` 内把 `config.example.yaml` 和 `data.example.yaml` 分别复制为 `config.yaml` 和 `data.yaml`，按上文完成配置。在 `tdl` 目录打开 PowerShell 运行以下命令。
+
+```powershell
+.\tdl.exe --check-runtime
+.\tdl.exe
+```
+
+检查通过并启动后，前往[本机管理页](http://127.0.0.1:5000/)。
+
+### Docker
+
+在 Linux x86_64 或 arm64 上使用 Docker Compose v2。下载 [v3.0.0 的 Compose 文件](https://github.com/tangyoha/telegram_media_downloader/blob/v3.0.0/docker-compose.yaml)，保存为 `docker-compose.yaml`。**启动前**，请在同一目录准备 `config.yaml` 和 `data.yaml`。首次安装可使用上面的两个模板。此文件从 Docker Hub 拉取 `tangyoha/telegram_media_downloader:3.0.0`。
+
+在该目录依次执行以下命令。镜像拉取和运行时检查均成功后再启动。
+
+```sh
+docker compose pull telegram_media_downloader
+docker compose run --rm --no-deps telegram_media_downloader python media_downloader.py --check-runtime
+docker compose up -d --no-build --pull never
+```
+
+**从旧版升级时，请保留原目录、Compose 项目名和自定义挂载**，以便继续使用原来的数据卷。不要执行 `docker compose down -v`，它会删除项目的数据卷。
+
+Compose 使用主机网络，Docker Desktop 需启用此功能。登录后请保留 `/state`、`/keys` 和 `/app/sessions` 对应的卷，以及宿主机上的配置、进度和 `downloads/`。在可信局域网内可通过宿主机的私有 IPv4 地址访问。跨网络访问请使用 [SSH 隧道或 HTTPS 反向代理](#远程访问)。
+
+需要原子替换时，建议把两个 YAML 文件放到同一个宿主机目录，用 `./settings:/app/settings` 替换 Compose 中的两条单文件挂载，并给服务设置环境变量 `TMD_CONFIG_DIR=/app/settings`。下方终端登录命令的配置路径也改为 `/app/settings/config.yaml`。原单文件挂载仍可用，写入中断会在 `/state` 保留私有恢复记录。请持久化并保护该卷，遇到人工修改冲突时先备份文件和恢复记录，再处理差异。不要让两个实例共用一份可写配置。
+
+<details>
+<summary>容器首次通过终端登录</summary>
+
+关闭 Web。在 `docker compose up` 之前执行下面的命令，按提示完成登录。
+
+```sh
+docker compose run --rm --no-deps telegram_media_downloader python -m tmd_grammers.login --config config.yaml
+```
+
+</details>
+
+### 源码运行
+
+使用 CPython 3.11–3.15 和 [v3.0.0 源码](https://github.com/tangyoha/telegram_media_downloader/tree/v3.0.0)。在项目根目录准备好两个 YAML 文件。执行 `python -m venv .venv` 新建虚拟环境，再用 PowerShell 的 `.\.venv\Scripts\Activate.ps1` 或 Linux、macOS 的 `. .venv/bin/activate` 激活环境。
+
+```sh
+python -m pip install -r requirements.txt
+python media_downloader.py --check-runtime
+python media_downloader.py
+```
+
+`--check-runtime` 在临时目录离线验证配置模板、Web 资源、Rust 进程、IPC 通信和加密存储，不连接 Telegram。
+
+#### 引擎安装包
+
+源码安装时，pip 会按 [`requirements-rust.txt`](./requirements-rust.txt) 锁定的版本从 [PyPI 下载 tmd-grammers 0.7.0](https://pypi.org/project/tmd-grammers/0.7.0/#files)。支持 Windows x64、Linux x86_64 和 arm64（glibc 2.28+）、macOS Intel 和 Apple Silicon（macOS 11+，同时满足 Python 版本要求）。如需安装 `telegram-media-downloader` 命令，在项目根目录运行 `python -m pip install .`。
+
+<details>
+<summary>开发者测试尚未发布的引擎</summary>
+
+请使用独立的新环境。从同一次已审核的[引擎 CI 构建](https://github.com/tangyoha/tmd-grammers/actions/workflows/ci.yml)中下载 `tmd-wheels` 和 `tmd-native`，选择符合目标平台和锁定版本的 wheel，用 `tmd-native/SHA256SUMS` 核对 SHA-256。只把校验通过的目标文件放入 `wheelhouse/`。
+
+```sh
+python -m pip install -r runtime-requirements.txt
+python -m pip install --only-binary=:all: --no-index --find-links=wheelhouse -r requirements-rust.txt
+```
+
+本地构建 Docker 镜像时，请选用匹配容器架构的 Linux wheel，在源码根目录执行 `docker compose build --build-arg TMD_WHEEL_SOURCE=candidate`。
+
+</details>
+
+## 登录
+
+1. 打开 [http://127.0.0.1:5000/](http://127.0.0.1:5000/)，输入管理密码。首次使用在「设置」中填入自己的 [API ID 和 API Hash](https://my.telegram.org/apps)。需要代理时可在登录页直接设置。
+2. **扫码**时打开手机 Telegram 的「设置 → 设备 → 连接桌面设备」。网页会自动加载二维码，停留在扫码页时会刷新即将过期的二维码。**手机号登录**时输入带国家代码的号码，再通过 Telegram 提示的渠道获取验证码。两种方式都支持两步验证。
+3. 打开「新建任务」，选择下载，粘贴你有权访问的消息链接。选择列表中的任务可查看详情、暂停或继续。
+
+锁定网页只结束当前浏览器的管理会话。重启后会复用已保存的 Telegram 授权。每个配置目录只运行一个实例。Windows 下使用原 Windows 账户，Unix 下同时备份授权目录和对应密钥。
+
+### 远程访问
+
+直接使用 HTTP 时，默认允许本机和私有 IPv4 网段（`10.0.0.0/8`、`172.16.0.0/12`、`192.168.0.0/16`）访问。局域网访问请直接使用主机的私有 IPv4 地址。HTTP 传输未加密，管理密码、验证码和登录会话可能被截获。仅在可信网络使用，并用防火墙限制访问来源。
+
+在服务器上部署时，建议设为 `web_host: 127.0.0.1`，在自己的电脑上建立 SSH 隧道，再打开本机地址。
+
+```sh
+ssh -N -L 5000:127.0.0.1:5000 user@server
+```
+
+使用 HTTPS 反向代理后，管理页仅接受来自已配置代理的请求。将 `web_public_origin` 设为固定外部地址，如 `https://downloads.example.org`。将 `web_trusted_proxies` 限制为实际代理的地址，如 `["127.0.0.1/32"]`。代理须覆盖 `Host` 为外部域名及非默认端口，覆盖 `X-Forwarded-Proto` 为 `https`。不要把 HTTP 端口直接暴露到公网。
+
+## 批量下载
+
+只想下载 [MiniOS News 第 354 条消息](https://t.me/minios_news/354)中的文档时，用下面的列表替换 `chat: []`，保留其他登录设置。起点和终点都包含在内。`end_message_id: 0` 表示一直读到最新消息。
+
+```yaml
 chat:
-- chat_id: telegram_chat_id
-  last_read_message_id: 0
-  download_filter: message_date >= 2022-12-01 00:00:00 and message_date <= 2023-01-17 00:00:00
-- chat_id: telegram_chat_id_2
-  last_read_message_id: 0
-# 我们将ids_to_retry移到data.yaml
-ids_to_retry: []
-media_types:
-- audio
-- document
-- photo
-- video
-- voice
-- animation #gif
+  - chat_id: minios_news
+    last_read_message_id: 354
+    end_message_id: 354
+media_types: [document]
 file_formats:
-  audio:
-  - all
-  document:
-  - pdf
-  - epub
-  video:
-  - mp4
-save_path: D:\telegram_media_downloader
-file_path_prefix:
-- chat_title
-- media_datetime
-upload_drive:
-  enable_upload_file: true
-  remote_dir: drive:/telegram
-  before_upload_file_zip: True
-  after_upload_file_delete: True
-hide_file_name: true
-file_name_prefix:
-- message_id
-- file_name
-file_name_prefix_split: ' - '
-max_download_task: 5
-web_host: 127.0.0.1
-web_port: 5000
-web_login_secret: 123
-allowed_user_ids:
-- 'me'
-date_format: '%Y_%m'
-enable_download_txt: false
+  document: [all]
 ```
 
-- **api_hash** - 你从电报应用程序获得的 api_hash
-- **api_id** - 您从电报应用程序获得的 api_id
-- **bot_token** - 你的机器人凭证
-- **chat** -  多频道
-  - `chat_id` -  您要下载媒体的聊天/频道的 ID。你从上述步骤中得到的。
-  - `download_filter` - 下载过滤器, 查阅 [如何使用过滤器](https://github.com/tangyoha/telegram_media_downloader/wiki/%E5%A6%82%E4%BD%95%E4%BD%BF%E7%94%A8%E8%BF%87%E6%BB%A4%E5%99%A8)
-  - `last_read_message_id` -如果这是您第一次阅读频道，请将其设置为“0”，或者如果您已经使用此脚本下载媒体，它将有一些数字，这些数字会在脚本成功执行后自动更新。不要改变它。
-- **chat_id** - 您要下载媒体的聊天/频道的 ID。你从上述步骤中得到的。
-- **last_read_message_id** - 如果这是您第一次阅读频道，请将其设置为“0”，或者如果您已经使用此脚本下载媒体，它将有一些数字，这些数字会在脚本成功执行后自动更新。不要改变它。
-- **ids_to_retry** - `保持原样。`下载器脚本使用它来跟踪所有跳过的下载，以便在下次执行脚本时可以下载它。
-- **media_types** - 要下载的媒体类型，您可以更新要下载的媒体类型，它可以是一种或任何可用类型。
-- **file_formats** - 为支持的媒体类型（“音频”、“文档”和“视频”）下载的文件类型。默认格式为“all”，下载所有文件。
-- **save_path** - 你想存储下载文件的根目录
-- **file_path_prefix** - 存储文件子文件夹，列表的顺序不定，可以随机组合
-  - `chat_title`      - 聊天频道或者群组标题, 如果找不到标题则为配置文件中的`chat_id`
-  - `media_datetime`  - 资源的发布时间
-  - `media_type`      - 资源类型，类型查阅 `media_types`
-- **upload_drive** - 您可以将文件上传到云盘
-  - `enable_upload_file` - [必填]启用上传文件，默认为`false`
-  - `remote_dir` - [必填]你上传的地方
-  - `upload_adapter` - [必填]上传文件适配器，可以为`rclone`,`aligo`。如果为`rclone`，则支持rclone所有支持上传的服务器，如果为aligo，则支持上传阿里云盘
-  - `rclone_path`，如果配置`upload_adapter`为`rclone`则为必填，`rclone`的可执行目录，查阅 [如何使用rclone](https://github.com/tangyoha/telegram_media_downloader/wiki/Rclone)
-  - `before_upload_file_zip` - 上传前压缩文件，默认为`false`
-  - `after_upload_file_delete` - 上传成功后删除文件，默认为`false`
-- **file_name_prefix** - 自定义文件名称,使用和 **file_path_prefix** 一样
-  - `message_id` - 消息id
-  - `file_name` - 文件名称（可能为空）
-  - `caption` - 消息的标题（可能为空）
-- **file_name_prefix_split** - 自定义文件名称分割符号，默认为` - `
-- **max_download_task** - 最大任务下载任务个数，默认为5个。
-- **hide_file_name** - 是否隐藏web界面文件名称，默认`false`
-- **web_host** - web界面地址
-- **web_port** - web界面端口
-- **language** - 应用语言，默认为英文(`EN`),可选`ZH`（中文）,`RU`,`UA`
-- **web_login_secret** - 网页登录密码，如果不配置则访问网页不需要登录
-- **log_level** - 默认日志等级，请参阅 `logging._nameToLevel`
-- **forward_limit** - 限制每分钟转发次数，默认为33，默认请不要修改该参数
-- **allowed_user_ids** - 允许哪些人使用机器人，默认登录账号可以使用，带@的名称请加单引号
-- **date_format** - 支持自定义配置file_path_prefix中media_datetime的格式，具体格式查看 [python-datetime](https://docs.python.org/zh-cn/3/library/time.html)
-- **enable_download_txt** 启用下载txt文件，默认`false`
-
-## 执行
-
-```sh
-python3 media_downloader.py
-```
-
-所有下载的媒体都将存储在`save_path`根目录下。
-具体位置参考如下：
-
-```yaml
-file_path_prefix:
-  - chat_title
-  - media_datetime
-  - media_type
-```
-
-视频下载完整目录为：`save_path`/`chat_title`/`media_datetime`/`media_type`。
-列表的顺序不定，可以随机组合。
-如果配置为空，则所有文件保存在`save_path`下。
-
-## 代理
-
-该项目目前支持 socks4、socks5、http 代理。要使用它，请将以下内容添加到`config.yaml`文件的底部
+- `chat_id` 支持公开用户名、带符号的数字 ID 和收藏夹 `me`。用 `limit` 限制每次读取的消息数，用 `download_filter` 设置[过滤表达式](https://github.com/tangyoha/telegram_media_downloader/wiki/How-to-use-Filter)。
+- 下载器会更新读取位置和 `data.yaml`。保留已有进度和重试列表。若要下载后重新上传到另一个会话，在相应的 `chat` 条目中指定 `upload_telegram_chat_id`。
+- 省略 `proxy` 或设为 `null` 时直连。下面是可选的本机代理示例，地址和端口要换成当前实例能访问的代理。
 
 ```yaml
 proxy:
   scheme: socks5
   hostname: 127.0.0.1
-  port: 1234
-  username: 你的用户名（无则删除该行）
-  password: 你的密码（无则删除该行）
+  port: 7897
 ```
 
-如果您的代理不需要授权，您可以省略用户名和密码。然后代理将自动启用。
+用户登录、下载、重连和 Bot 共用代理。支持 `socks5`、`socks4` 和 `http`（CONNECT）。按需添加 `username` 和 `password`，SOCKS4 只支持用户 ID。旧字段 `py_proxy` 仍可读取，若两个字段冲突，请先统一配置。
+
+## Bot
+
+填入 `bot_token`、`api_id` 和 `api_hash`。仅使用 Bot 时可保留 `chat: []`。默认只允许登录账号使用，按需用 `allowed_user_ids` 指定其他用户。Python 3.15 下 Bot 使用纯 Python 加密实现。
+
+| 发给 Bot | 用途 |
+| --- | --- |
+| 一条消息链接 | 下载对应媒体 |
+| `/download https://t.me/minios_news 354 354` | 下载指定范围，包含首尾 |
+| `/forward` · `/listen_forward` | 查看历史转发和持续监听的用法 |
+| `/stop` · `/help` | 停止任务或查看命令帮助 |
+
+<details>
+<summary>查看 Bot 操作示例</summary>
+
+![Bot 操作示例](./screenshot/bot.gif)
+
+</details>
+
+## 文件怎么排队
+
+**一次下载一个文件，多个就绪任务按文件轮流处理。** 假设 A 是普通下载，B 需要下载后重新上传。当两边都有文件就绪时，顺序可以是 `A1 → B1 → A2 → B2`。如果 B1 还在上传，B2 尚未就绪，A 可以继续下载下一份文件。
+
+- 正在下载的文件会完成本轮重试。新任务不会打断它。手动暂停生效后，其他任务可以接手，恢复的任务重新排队。
+- 直接复制或原样转发消息不占下载位置。重传相册时各文件轮流下载，收齐后按相册发送。
+- 默认自动调度。旧配置中的 `max_download_task` 限制每个任务可提前排队的文件数，不含正在下载的文件。`priority` 最多提前排 4 个，`single` 最多 1 个。`max_concurrent_transmissions` 限制引擎连接数，最多 8 条。两个参数如需填写都要用正整数。
+- 旧配置中的 `drop_no_audio_video` 仅为兼容保留。下载和转发时不会据此跳过无声视频。
+
+<details>
+<summary>保存位置、文件名、媒体类型和网盘</summary>
+
+按需从[完整模板](./examples/config.full.example.yaml)复制配置。网页只保存显式修改，默认值不会自动写回。密钥框留空会保留旧值。若提示配置已变更，请重新载入后再编辑。若提示重启，请重启下载器。
+
+| 配置 | 用途 |
+| --- | --- |
+| `media_types`、`file_formats` | 选择媒体类型及扩展名。显式指定时使用非空列表，`[all]` 匹配所有格式 |
+| `save_path`、`file_path_prefix` | 保存根目录和子目录顺序。可组合 `chat_title`、`media_datetime`、`media_type` |
+| `file_name_prefix`、`file_name_prefix_split` | 组合 `message_id`、`file_name`、`caption`，默认用 `" - "` 分隔 |
+| `date_format`、`enable_download_txt` | 设置[日期格式](https://docs.python.org/zh-cn/3/library/datetime.html#strftime-and-strptime-format-codes)，按需另存消息文字 |
+| `telegram_forward_mode`、`forward_limit` | 复制 `copy` 或原样转发 `forward`，默认每分钟上限为 33 次 |
+| `web_host`、`web_port`、`hide_file_name` | 配置管理页监听地址、端口和文件名显示 |
+| `language`、`log_level` | 程序语言支持 `EN`、`ZH`、`RU`、`UA`，可单独设置日志级别 |
+
+网盘配置放在 `upload_drive` 下。开启 `enable_upload_file`，设置 `remote_dir` 和 `upload_adapter`。可选 [rclone](https://github.com/tangyoha/telegram_media_downloader/wiki/Rclone)（检查 `rclone_path`）或另装 `aligo`。`before_upload_file_zip` 在独立临时目录压缩文件。`after_upload_file_delete` 默认关闭，开启后仅在确认上传成功时清理。rclone 遇到无法核对的同名文件会保留本地副本。
+
+</details>
+
+## 升级与恢复
+
+1. **停机并备份**配置、进度、授权和密钥、Bot 会话、投递记录及下载目录，包括隐藏的 `.tdl-*` 文件。从旧版 Pyrogram 用户会话迁移时，移开 `media_downloader.session` 和它的 SQLite 辅助文件，再登录用户账号。可用 `telegram_user_id` 限定账号。
+2. 保留旧配置中可识别的 `download_engine` 和 `telegram_backend` 值，用户操作由 Rust 执行。若仍使用 `telegram_schedule: legacy`，请改为 `priority` 或 `single`。
+3. **重新上传到 Telegram 后默认保留本地副本**。旧版在省略 `after_upload_telegram_delete` 时会清理文件。如需延续旧行为，显式设置 YAML 布尔值 `true`，仅在确认上传成功后清理。网盘清理使用单独的开关。
+
+### 重启后哪些任务会继续
+
+Web 创建的单条本地下载会在重启后自动继续。保留同一账号的会话目录和下载目录。程序会重新读取消息，由 Rust 校验已下载的分片。旧版本未登记的任务仍需重新提交一次链接。
+
+- 单独暂停或全局暂停时未完成的 Web 下载，重启后显示为单项暂停。点击该任务的“继续”即可恢复。已停止或已完成的任务不会重新启动。
+- 如果来源、附件、保存位置或命名规则有变化，任务会停止自动恢复。核实当前设置后再重试，或者移除任务。移除记录不会删除已下载文件。
+- 开启网盘上传时不自动重放下载。Bot、YAML 和一次性转发使用自己的处理流程。监听规则仍单独保存。
+
+<details>
+<summary>转发冲突、监听规则和旧文件</summary>
+
+- 出现 `operation_payload_mismatch` 表示这条消息与已有投递记录冲突，本次未再次发送。请核对目标和原投递方式，勿清空投递记录。同一条消息改用其他方式发往原目标，或消息内容变化，都可能触发保护。发生冲突时，重新上传的本地副本会保留。
+- 升级后请检查包含日期字样的旧监听条件。已保存的旧表达式可能已被改写，程序无法自动还原原文。撤权后重新授权若出现监听环，涉及的规则暂停并保留游标。用 `/stop` 移除冲突规则，再重启或重新注册。
+- 复制或重传内容超出发送账号的限制时会报错。请先检查原文、实体和追加内容。频道改名后，只有已确认且能验证同一载荷的投递才可复用。旧账本首次遇到路径冲突时需核对并恢复原路径，保留账本，避免重复发送。
+- 迁移下载时保留隐藏的 `.tdl-*` 文件。旧文件缺少身份凭证时，上传后会保留。Bot 直接收到附件时，遇到同名同大小文件会先下载到私有临时目录逐块比较。内容相同才跳过，内容冲突会报错并保留旧文件。
+
+</details>
+
+<details>
+<summary>Docker 下载目录不支持原子改名或硬链接</summary>
+
+Linux 保存文件时优先使用禁止覆盖的原子改名。若挂载点不支持该操作，下载及摘要文件可使用同目录硬链接。若两种操作都不支持，先停机、备份并迁移原有文件与断点，后续每条 Compose 命令都使用 `docker compose -f docker-compose.yaml -f docker-compose.media.yaml`。这个可选配置改用独立命名卷，宿主机原下载目录不会自动迁移。若硬链接提交途中断电，发现多个链接时应停机核对文件身份与摘要，避免直接覆盖或续写。
+
+</details>
 
 ## 贡献
 
-### 贡献指南
+请先阅读[贡献指南](./CONTRIBUTING.md)和[行为准则](./CODE_OF_CONDUCT.md)。修改 [React 前端](./frontend)后，在该目录执行 `npm ci --ignore-scripts` 和 `npm run build`。设置 `Q_BROWSER` 为 Chrome 路径、`PYTHON` 为已安装依赖的解释器后，可用 `npm test` 在隔离环境测试浏览器交互。
 
-通读我们的[贡献指南](./CONTRIBUTING.md)，了解我们的提交流程、编码规则等。
+## 赞助
 
-### 想帮忙？
-
-想要提交错误、贡献一些代码或改进文档？出色的！阅读我们的 [贡献指南](./CONTRIBUTING.md)。
-
-### 行为守则
-
-帮助我们保持 Telegram Media Downloader 的开放性和包容性。请阅读并遵守我们的[行为准则](./CODE_OF_CONDUCT.md)。
-
-
-### 赞助
+[PayPal](https://paypal.me/tangyoha?country.x=C2&locale.x=zh_XC)
 
 <p>
-<img alt="Code style: black" style="width:30%" src="./screenshot/alipay.JPG">
-<img alt="Code style: black" style="width:30%" src="./screenshot/wechat.JPG">
+<img alt="支付宝" style="width:30%" src="./screenshot/alipay.JPG">
+<img alt="微信支付" style="width:30%" src="./screenshot/wechat.JPG">
 </p>
+
+## Star 趋势图
+
+[![GitHub Star 趋势图](https://api.star-history.com/svg?repos=tangyoha/telegram_media_downloader&type=Date)](https://star-history.com/#tangyoha/telegram_media_downloader&Date)

@@ -1,0 +1,20 @@
+# Empty with no automatic history downloads. Replace [] with your channel rules.
+chat: []
+# chat:
+#   - chat_id: minios_news
+#     last_read_message_id: 354
+#     end_message_id: 354
+
+# To sign in through a browser, uncomment BOTH settings and use a private password.
+# Default bind when enabled: 0.0.0.0:5000. Visit http://127.0.0.1:5000/
+# locally or use the host's private IPv4 on a trusted LAN (plain HTTP).
+# Uncomment web_host below to restrict access to this machine.
+# enable_web: true
+# web_login_secret: "REPLACE_WITH_A_RANDOM_PRIVATE_PASSWORD"
+# web_host: 127.0.0.1
+
+# Optional. Configure this here or from the login page.
+# proxy:
+#   scheme: socks5
+#   hostname: 127.0.0.1
+#   port: 7897

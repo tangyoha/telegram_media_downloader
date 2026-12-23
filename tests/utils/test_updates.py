@@ -1,45 +1,5 @@
 """Unittest module for update checker."""
 import json
-import sys
-import unittest
-
-import mock
-
-sys.path.append("..")  # Adds higher directory to python modules path.
-from utils.updates import check_for_updates, get_latest_release
-
-
-class FakeHTTPSConnection:
-    def __init__(self, status):
-        self.status = status
-
-    def request(self, *args, **kwargs):
-        pass
-
-    def getresponse(self):
-        return FakeHTTPSResponse(self.status)
-
-
-class FakeHTTPSResponse:
-    def __init__(self, status):
-        self.status = status
-
-    def read(self):
-        if self.status == 200:
-            return b'{"name":"v0.0.0 2022-03-02","tag_name":"v0.0.0", "html_url":"https://github.com/tangyoha/telegram_media_downloader/releases/tag/v0.0.0"}'
-        else:
-            return b"{error}"
-
-
-class MocResponse:
-    def __init__(self, text: str):
-        self.text = text
-
-
-def new_request_get(*args, **kwargs):
-    return MocResponse('{"tag_name":"v0.0.0"}')
-
-
 import unittest
 from unittest.mock import MagicMock, patch
 

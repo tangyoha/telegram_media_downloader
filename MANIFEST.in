@@ -1,0 +1,2 @@
+include runtime-requirements.txt requirements-rust.txt
+exclude config.yaml data.yaml bot.yaml
