@@ -367,8 +367,10 @@ class ChatDownloadConfig:
         self.download_filter: str = None
         self.ids_to_retry: list = []
         # A vanished member must not turn a pending upload into a partial album.
-        self.retry_albums: set[tuple[int, ...]] = set()
-        self.retry_route: tuple[int, int] | None = None
+        # Telegram album IDs are strings. Legacy member lists use the first
+        # numeric message ID until the album can be identified on a retry.
+        self.retry_albums: dict[str | int, tuple[int, ...]] = {}
+        self.retry_route: tuple[int, int | None] | None = None
         self.last_read_message_id = 0
         self.end_message_id = 0
         self.limit = 0
@@ -376,18 +378,54 @@ class ChatDownloadConfig:
         self.upload_telegram_chat_id: Union[int, str] = None
         self.node: TaskNode = TaskNode(0)
 
+    def load_retry_context(self, row):
+        """Check saved identities without expanding the list of retryable messages."""
+        def valid_peer(value):
+            return type(value) is int and 0 < abs(value) < 2**63
+
+        route = row.get("retry_route")
+        if "retry_route" in row and (
+            not isinstance(route, list) or len(route) != 2
+            or not valid_peer(route[0]) or route[0] == route[1]
+            or (route[1] is not None and not valid_peer(route[1]))
+        ):
+            raise ConfigError("Invalid pending retry route")
+        self.retry_route = tuple(route) if route else None
+        groups = row.get("retry_albums", [])
+        if not isinstance(groups, list):
+            raise ConfigError("Invalid pending album list")
+        remaining = set(self.ids_to_retry)
+        self.retry_albums.clear()
+        for item in groups:
+            legacy = isinstance(item, list)
+            if not legacy and not (
+                isinstance(item, dict) and set(item) == {"group_id", "ids"}
+                and isinstance(item["group_id"], str) and item["group_id"]
+            ):
+                raise ConfigError("Invalid pending album")
+            group = item if legacy else item["ids"]
+            ids = retry_ids(group)
+            minimum = 2 if legacy else 1
+            if not minimum <= len(ids) <= 10 or sorted(ids) != group or not ids <= remaining:
+                raise ConfigError("Invalid pending album members")
+            key = group[0] if legacy else item["group_id"]
+            if key in self.retry_albums or (route and route[1] is None):
+                raise ConfigError("Invalid pending album identity")
+            remaining.difference_update(ids)
+            self.retry_albums[key] = tuple(group)
+
     async def candidates(self, client, node: TaskNode):
         """One ordered stream, with a fixed cursor even if a worker checkpoints."""
         source = node.source_id or node.chat_id
         target = node.upload_telegram_chat_id
-        route = (source, target) if target else None
+        route = (source, target or None)
         # Only a plain legacy retry list may inherit the current destination.
         # A known pending upload must never turn into a download or change peers.
         if self.ids_to_retry and (
             (self.retry_route and self.retry_route != route)
             or (self.retry_albums and not self.retry_route)
         ):
-            logger.warning("Pending uploads paused. Check retry_route in data.yaml before resuming.")
+            logger.warning("Pending retries paused. Check retry_route in data.yaml before resuming.")
             raise ValueError("retry_route_mismatch")
         self.retry_route = route
         cursor = self.last_read_message_id
@@ -850,24 +888,7 @@ class Application:
         by_peer = {peer_key(row["chat_id"]): row for row in rows}
         for peer, rule in self.chat_download_config.items():
             row = by_peer.get(peer_key(peer), {})
-            route = row.get("retry_route")
-            if "retry_route" in row and (
-                not isinstance(route, list) or len(route) != 2 or route[0] == route[1]
-                or any(type(i) is not int or not 0 < abs(i) < 2**63 for i in route)
-            ):
-                raise ConfigError("Invalid pending upload route")
-            rule.retry_route = tuple(route) if route else None
-            groups = row.get("retry_albums", [])
-            if not isinstance(groups, list):
-                raise ConfigError("Invalid pending album list")
-            remaining = set(rule.ids_to_retry)
-            rule.retry_albums.clear()
-            for group in groups:
-                ids = retry_ids(group)
-                if not 2 <= len(ids) <= 10 or sorted(ids) != group or not ids <= remaining:
-                    raise ConfigError("Invalid pending album members")
-                remaining.difference_update(ids)
-                rule.retry_albums.add(tuple(group))
+            rule.load_retry_context(row)
         self.app_data = app_data
         return True
 
@@ -1016,12 +1037,14 @@ class Application:
                 row["retry_route"] = list(value.retry_route)
             else:
                 row.pop("retry_route", None)
+            for album, group in list(value.retry_albums.items()):
+                if not unfinished_ids.issuperset(group):
+                    del value.retry_albums[album]
             if value.retry_albums:
-                value.retry_albums = {
-                    group for group in value.retry_albums if unfinished_ids.issuperset(group)
-                }
-            if value.retry_albums:
-                row["retry_albums"] = [list(group) for group in sorted(value.retry_albums)]
+                row["retry_albums"] = [
+                    dict(group_id=album, ids=list(group)) if isinstance(album, str) else list(group)
+                    for album, group in value.retry_albums.items()
+                ]
             else:
                 row.pop("retry_albums", None)
             active.append(row)

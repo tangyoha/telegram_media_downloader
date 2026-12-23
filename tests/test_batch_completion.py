@@ -43,6 +43,21 @@ class BatchCompletionTests(IpcFixture):
         self.assertFalse(self.worker.done())
         self.assertTrue(self.app.chat_download_config["source"].node.is_finish())
 
+    async def test_download_failure_never_becomes_an_upload_on_restart(self):
+        await self.run_batch()
+        self.app.update_config()
+        self.app.load_config()
+        rule = self.app.chat_download_config["source"]
+        self.assertEqual(rule.ids_to_retry, [8])
+        self.engine.download.side_effect = self.engine.save
+        rule.upload_telegram_chat_id = "target"
+        rule.last_read_message_id, rule.end_message_id = 100, 120
+        self.app.download_failed = False
+        await md.download_all_chat(self.client)
+        self.engine.deliver.assert_not_awaited()
+        self.assertTrue(self.app.download_failed)
+        self.assertEqual(rule.ids_to_retry, [8])
+
     async def test_invalid_message_finishes_batch_and_only_failure_is_retried(self):
         await self.run_batch()
         node = self.config.node

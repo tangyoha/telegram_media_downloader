@@ -162,8 +162,10 @@ async def album_context(client, node, rows, *, local_download=False, verify_miss
     missing = [m.id for m in rows if m.id not in known]
     if missing:
         # A truncated album response alone is not evidence of deletion.
-        if verify_missing and not await read(client.get_messages(source, missing)):
-            raise _MissingAlbumMember
+        if verify_missing:
+            found = await read(client.get_messages(source, missing))
+            if set(missing).difference(m.id for m in found):
+                raise _MissingAlbumMember
         raise ValueError("source_changed")
     if node.listener_cursor is not None and node.web_origin != "web":
         # The Web poller uses a monotonic hold on the stream tail instead.
@@ -407,36 +409,43 @@ async def run_upload_history(client, app, node, rule, download, save_text):
         await node.wait_resume()
         return node.is_stop_transmission or not app.is_running
 
-    required = {mid: group for group in rule.retry_albums for mid in group}
+    albums = rule.retry_albums
+    owner = {mid: key for key, members in albums.items() for mid in members}
 
-    def defer(ids: set[int]) -> None:
-        # A partial retry may meet a new sibling across the cursor. Remember
-        # the union, but only advance for messages actually read this time.
-        previous = {required[mid] for mid in ids if mid in required}
-        members = tuple(sorted(ids.union(*previous)))
-        if len(members) > 10:
-            raise ValueError("invalid_album")
-        if len(members) > 1:
-            rule.retry_albums.difference_update(previous)
-            rule.retry_albums.add(members)
-            required.update(dict.fromkeys(members, members))
+    def defer() -> None:
+        if album:
+            # Only advance the cursor for rows actually read. Keep the Telegram
+            # group ID even when this page has just one member.
+            members = tuple(sorted(ids | required))
+            if len(members) > 10:
+                raise ValueError("invalid_album")
+            for key in previous:
+                albums.pop(key)
+            albums[album] = members
+            owner.update(dict.fromkeys(members, album))
         node.pending_retry_ids.update(ids)
         for mid in sorted(ids):
             app.set_download_id(node, mid, DownloadStatus.FailedDownload)
         app.update_config()
 
     async for rows in batches(rule.candidates(client, node)):
-        await node.wait_resume()
-        if node.is_stop_transmission or not app.is_running:
+        if await stopped():
             return
         ids = {row.id for row in rows}
-        if any(not ids.issuperset(required[mid]) for mid in ids if mid in required):
-            defer(ids)
+        album = rows[0].media_group_id
+        previous = {owner[mid] for mid in ids if mid in owner}
+        if previous and (not album or any(isinstance(k, str) and k != album for k in previous)):
+            raise ValueError("source_changed")
+        if album in albums:
+            previous.add(album)
+        required = {mid for key in previous for mid in albums[key]}
+        if not ids.issuperset(required):
+            defer()
             continue
         try:
             chosen = await select_batch(client, app, node, rows, verify_missing=True)
         except _MissingAlbumMember:
-            defer(ids)
+            defer()
             continue
         states = {row.id: DownloadStatus.SkipDownload for row in rows}
         ready = []
@@ -461,7 +470,7 @@ async def run_upload_history(client, app, node, rule, download, save_text):
                         return
                     if not client.missing_read(exc):
                         raise
-                    defer(ids)
+                    defer()
                     ready = None
                     break
                 if result is None or await stopped():
