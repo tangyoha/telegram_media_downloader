@@ -11,16 +11,16 @@ RUN sed -i 's|http://deb.debian.org|https://deb.debian.org|g' /etc/apt/sources.l
     && install -d -m 0700 /state /keys sessions downloads temp log rclone \
     && ln -s /usr/bin/rclone /app/rclone/rclone
 
-COPY runtime-requirements.txt ./
-RUN python -m pip install --retries 5 --no-cache-dir -r runtime-requirements.txt
+COPY requirements/runtime.txt ./requirements/
+RUN python -m pip install --retries 5 --no-cache-dir -r requirements/runtime.txt
 
-COPY requirements-rust.txt ./
+COPY requirements/engine.txt ./requirements/
 # The CI job must supply the candidate. Never silently substitute a public build.
 ARG TMD_WHEEL_SOURCE=pypi
 RUN --mount=type=bind,target=/src,readonly \
     case "$TMD_WHEEL_SOURCE" in \
-      candidate) python -m pip install --no-cache-dir --only-binary=:all: --no-index --find-links=/src/wheelhouse -r requirements-rust.txt ;; \
-      pypi) python -m pip install --no-cache-dir --only-binary=:all: -r requirements-rust.txt ;; \
+      candidate) python -m pip install --no-cache-dir --only-binary=:all: --no-index --find-links=/src/wheelhouse -r requirements/engine.txt ;; \
+      pypi) python -m pip install --no-cache-dir --only-binary=:all: -r requirements/engine.txt ;; \
       *) exit 2 ;; \
     esac && python -m pip check
 
@@ -28,6 +28,6 @@ COPY module/ ./module/
 COPY utils/ ./utils/
 COPY examples/config.example.yaml examples/config.full.example.yaml examples/data.example.yaml ./examples/
 COPY media_downloader.py LICENSE ./
-COPY --chmod=0755 docker-entrypoint.sh /usr/local/bin/tmd-entrypoint
+COPY --chmod=0755 docker/entrypoint.sh /usr/local/bin/tmd-entrypoint
 ENTRYPOINT ["/usr/local/bin/tmd-entrypoint"]
 CMD ["python", "media_downloader.py"]

@@ -186,7 +186,7 @@ def select_source(version, *, pull_request):
 
 
 def pinned_version():
-    pin = (ROOT / "requirements-rust.txt").read_text("utf-8").strip()
+    pin = (ROOT / "requirements/engine.txt").read_text("utf-8").strip()
     match = re.fullmatch(r"tmd-grammers==([0-9]+\.[0-9]+\.[0-9]+)", pin)
     if not match:
         raise RuntimeError("Expected one exact engine pin")

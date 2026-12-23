@@ -6,23 +6,23 @@
 
 | What you have | How it starts | First run |
 | --- | --- | --- |
-| Complete preview source tree containing `docker-compose.quick.yaml` | Local build with bridge networking | Generates the configuration and web password |
+| Complete preview source tree containing `docker/quick.yaml` | Local build with bridge networking | Generates the configuration and web password |
 | [Released v3.0.0](https://github.com/tangyoha/telegram_media_downloader/releases/tag/v3.0.0) | Docker Hub image with host networking | Prepare the configuration and progress files yourself |
 
 Use Linux x86_64, arm64 or Docker Desktop running Linux containers. Check that `docker compose version` reports Compose v2.
 
 ## New installation with the preview source
 
-Open a terminal in the **full source tree** containing `Dockerfile` and `docker-compose.quick.yaml`. You can start without preparing any YAML files. This Compose file is standalone. Keep `-f docker-compose.quick.yaml` on every management command.
+Open a terminal in the **full source tree** containing `Dockerfile` and `docker/quick.yaml`. You can start without preparing any YAML files. This Compose file is standalone. Run every command from the project root with `--project-directory . -f docker/quick.yaml` so Compose uses the original project name, volumes and host paths.
 
 ```sh
-docker compose -f docker-compose.quick.yaml up -d --build
+docker compose --project-directory . -f docker/quick.yaml up -d --build
 ```
 
 After the build, check the startup instructions. The logs give you the address and tell you where to find the password. The password stays out of the logs.
 
 ```sh
-docker compose -f docker-compose.quick.yaml logs --tail=60 telegram_media_downloader
+docker compose --project-directory . -f docker/quick.yaml logs --tail=60 telegram_media_downloader
 ```
 
 1. Open [http://127.0.0.1:5000/](http://127.0.0.1:5000/) on the computer running Docker. For a remote server or NAS, set up an SSH tunnel using the [networking guide](https://github.com/tangyoha/telegram_media_downloader/wiki/Network-EN).
@@ -32,8 +32,20 @@ docker compose -f docker-compose.quick.yaml logs --tail=60 telegram_media_downlo
 If host file permissions prevent you from reading the file, use **your own private terminal** to view this one setting while the container is running. The command displays the password on screen. Keep its output out of screen recordings, logs and support requests.
 
 ```sh
-docker compose -f docker-compose.quick.yaml exec -T telegram_media_downloader grep '^web_login_secret:' /app/settings/config.yaml
+docker compose --project-directory . -f docker/quick.yaml exec -T telegram_media_downloader grep '^web_login_secret:' /app/settings/config.yaml
 ```
+
+### Where downloads appear on the host
+
+The default bind mount is `./downloads:/app/downloads`. The left side is a host directory. The right side is the directory seen by the app.
+
+| Web download folder | Container path | Host path with the default mount |
+| --- | --- | --- |
+| `./downloads` | `/app/downloads` | `./downloads` |
+| `downloads/videos` | `/app/downloads/videos` | `./downloads/videos` |
+| `videos` | `/app/videos` | Outside the mount. Files may disappear when you recreate the container |
+
+To store downloads on a NAS, change only the host side, for example `/volume1/Telegram:/app/downloads`. Keep the Web folder at `./downloads` or leave `save_path: /app/downloads` in YAML. Stop the service and copy existing files, including hidden checkpoints, before changing the mount. Check the resolved paths with `docker compose --project-directory . -f docker/quick.yaml config` in a private terminal. This command may show secrets from your environment.
 
 ### If port 5000 is in use
 
@@ -48,9 +60,9 @@ Run the same `up -d --build` command again and open [http://127.0.0.1:15000/](ht
 ### Manage the service
 
 ```sh
-docker compose -f docker-compose.quick.yaml ps -a
-docker compose -f docker-compose.quick.yaml stop
-docker compose -f docker-compose.quick.yaml start
+docker compose --project-directory . -f docker/quick.yaml ps -a
+docker compose --project-directory . -f docker/quick.yaml stop
+docker compose --project-directory . -f docker/quick.yaml start
 ```
 
 Choose one line to check status, stop or start again. The configuration and progress files generated under `settings/` are reused after a restart. If the downloader finds existing data without its configuration, restore the original configuration before proceeding.
@@ -108,7 +120,7 @@ The same Compose project’s volumes retain authorization. With the web console 
 
 - **Stop the original Compose service and back up first.** Keep your directory, project name, original `-f` arguments, mounts and `TMD_CONFIG_DIR`. Avoid switching directories or creating a separate configuration to try the quick start. Do not run `docker compose down -v`, which deletes project volumes. Run a single instance that writes to this data.
 - Back up both YAML files, the user profile and recovery records at `/state`, the matching key at `/keys`, bot sessions and task records at `/app/sessions`, and `downloads/` including hidden `.tdl-*` files. If a recreated container asks you to sign in again, check the original volume mounts first.
-- The preview source files `docker-compose.yaml` and `docker-compose.host.yaml` still use two individual file mounts. The latter is a standalone host networking option. Preserve any existing custom directory mounts. Keep the records under `/state` if a single-file write was interrupted.
-- If the download folder supports neither exclusive rename nor hard links, stop, back up and migrate files and checkpoints before switching to the matching `docker-compose.media.yaml` override. Append `-f docker-compose.media.yaml` after your original base file and use the same combination on every command. Existing files do not move to the named volume automatically.
+- The preview source files `docker-compose.yaml` and `docker/host.yaml` still use two individual file mounts. For standalone host networking, use `docker compose --project-directory . -f docker/host.yaml` from the project root. Preserve any existing custom directory mounts. Keep the records under `/state` if a single-file write was interrupted.
+- If the download folder supports neither exclusive rename nor hard links, stop, back up and migrate files and checkpoints before switching to the matching volume override. Append `-f docker/media.yaml` (or `-f docker-compose.media.yaml` on v3.0.0) after your original base file and use the same combination on every command. Existing files do not move to the named volume automatically.
 
 [Upgrade to 3.0](https://github.com/tangyoha/telegram_media_downloader/wiki/Upgrade-3.0-EN) · [Recover downloads](https://github.com/tangyoha/telegram_media_downloader/wiki/Recovery-EN) · [Proxies, remote access and 403 errors](https://github.com/tangyoha/telegram_media_downloader/wiki/Network-EN)

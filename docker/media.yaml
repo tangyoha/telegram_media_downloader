@@ -1,5 +1,6 @@
 # Optional for filesystems without exclusive rename or hard links.
 # Back up and migrate existing media and checkpoints before changing mounts.
+# Append -f docker/media.yaml after the chosen base file on every command.
 services:
   telegram_media_downloader:
     volumes:

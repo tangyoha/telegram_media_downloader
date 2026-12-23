@@ -1,2 +1,2 @@
-include runtime-requirements.txt requirements-rust.txt
+include requirements/runtime.txt requirements/engine.txt
 exclude config.yaml data.yaml bot.yaml

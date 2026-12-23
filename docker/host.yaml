@@ -1,4 +1,5 @@
-# Standalone alternative. Use -f docker-compose.host.yaml on every command.
+# Standalone alternative. From the repository root, use
+# docker compose --project-directory . -f docker/host.yaml on every command.
 services:
   telegram_media_downloader:
     build:

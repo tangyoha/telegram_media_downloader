@@ -84,7 +84,7 @@ asyncio.run(smoke())
 
 def docker(*args, expected=0, timeout=240):
     env = os.environ.copy()
-    for name in ("TMD_WEB_PORT", "TMD_WEB_INTERNAL_PORT"):
+    for name in ("TMD_WEB_PORT", "TMD_WEB_INTERNAL_PORT", "COMPOSE_PROJECT_NAME"):
         env.pop(name, None)
     p = subprocess.run(
         ["docker", *args],
@@ -103,12 +103,45 @@ def docker(*args, expected=0, timeout=240):
     return p.stdout.strip()
 
 
-def verify_bridge(model, project, root, port):
-    if model["name"] != project or list(model["services"]) != [
+def verify_layout(model, root, *, quick=False, media=False):
+    """Keep builds, data and the implicit Compose project rooted above docker/."""
+    if model["name"] != root.name or list(model["services"]) != [
         "telegram_media_downloader"
     ]:
         raise RuntimeError("Expected one isolated service")
     service = model["services"]["telegram_media_downloader"]
+    if Path(service["build"]["context"]).resolve() != root.resolve():
+        raise RuntimeError("Compose build context moved away from the project root")
+    folders = ["log", "temp"]
+    folders.extend(["settings"] if quick else ["config.yaml", "data.yaml"])
+    volumes = {"state": "/state", "keys": "/keys", "sessions": "/app/sessions"}
+    if media:
+        volumes["media"] = "/app/downloads"
+    else:
+        folders.append("downloads")
+    expected = {f"/app/{p}": ("bind", (root / p).resolve()) for p in folders}
+    expected.update({target: ("volume", name) for name, target in volumes.items()})
+    mounts = {
+        v["target"]: (
+            v["type"],
+            Path(v["source"]).resolve() if v["type"] == "bind" else v["source"],
+        )
+        for v in service["volumes"]
+    }
+    if (
+        mounts != expected
+        or set(model["volumes"]) != set(volumes)
+        or any(
+            v.get("external") or v["name"] != f"{root.name}_{name}"
+            for name, v in model["volumes"].items()
+        )
+    ):
+        raise RuntimeError("Unexpected Compose mounts or named volumes")
+    return service
+
+
+def verify_bridge(model, root, port, *, quick=False, media=False):
+    service = verify_layout(model, root, quick=quick, media=media)
     (mapping,) = service["ports"]
     if (
         service.get("network_mode")
@@ -118,26 +151,18 @@ def verify_bridge(model, project, root, port):
         or mapping["protocol"] != "tcp"
         or service["environment"].get("TMD_WEB_PUBLISHED_PORT") != str(port)
         or service["environment"].get("TMD_WEB_INTERNAL_PORT") != "5000"
-        or any(
-            v.get("external") or not v["name"].startswith(project + "_")
-            for v in model["volumes"].values()
-        )
-        or any(
-            not Path(v["source"]).resolve().is_relative_to(root.resolve())
-            for v in service["volumes"]
-            if v["type"] == "bind"
-        )
     ):
         raise RuntimeError("Unsafe bridge publishing or mounts")
 
 
 def bridge_check(image, platform, *, quick=False):
     """Exercise the actual Docker port mapping without Telegram credentials."""
-    project = "tmd-bridge-" + secrets.token_hex(10)
     with tempfile.TemporaryDirectory(prefix="tmd-bridge-") as tmp:
         root = Path(tmp)
-        base = root / ("docker-compose.quick.yaml" if quick else "docker-compose.yaml")
-        shutil.copyfile(ROOT / base.name, base)
+        name = "docker/quick.yaml" if quick else "docker-compose.yaml"
+        base = root / name
+        base.parent.mkdir(exist_ok=True)
+        shutil.copyfile(ROOT / name, base)
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
@@ -171,8 +196,6 @@ def bridge_check(image, platform, *, quick=False):
         )
         cmd = [
             "compose",
-            "--project-name",
-            project,
             "--project-directory",
             tmp,
             "--env-file",
@@ -183,7 +206,7 @@ def bridge_check(image, platform, *, quick=False):
             str(override),
         ]
         model = json.loads(docker(*cmd, "config", "--format", "json"))
-        verify_bridge(model, project, root, port)
+        verify_bridge(model, root, port, quick=quick)
         try:
             docker(*cmd, "up", "-d", "--no-build", "--pull", "never")
             browser = Browser(port)
@@ -231,7 +254,6 @@ def bridge_check(image, platform, *, quick=False):
 
 def compose_check(image, platform):
     # Never read real configuration or interpolate a developer's .env here.
-    project = "tmd-compose-" + secrets.token_hex(10)
     service = "telegram_media_downloader"
     with tempfile.TemporaryDirectory(prefix="tmd-compose-") as tmp:
         root = Path(tmp)
@@ -275,8 +297,6 @@ def compose_check(image, platform):
         )
         base_cmd = [
             "compose",
-            "--project-name",
-            project,
             "--project-directory",
             tmp,
             "--env-file",
@@ -285,20 +305,21 @@ def compose_check(image, platform):
             str(base),
         ]
         model = json.loads(docker(*base_cmd, "config", "--format", "json"))
-        verify_bridge(model, project, root, 5000)
+        verify_bridge(model, root, 5000)
+        (root / "docker").mkdir()
         for variant in ("host", "media"):
-            name = f"docker-compose.{variant}.yaml"
+            name = f"docker/{variant}.yaml"
             shutil.copyfile(ROOT / name, root / name)
         host = json.loads(
             docker(
                 *base_cmd[:-1],
-                str(root / "docker-compose.host.yaml"),
+                str(root / "docker/host.yaml"),
                 "config",
                 "--format",
                 "json",
             )
         )
-        legacy = host["services"][service]
+        legacy = verify_layout(host, root)
         if (
             legacy.get("network_mode") != "host"
             or legacy.get("ports")
@@ -311,35 +332,17 @@ def compose_check(image, platform):
             docker(
                 *base_cmd,
                 "-f",
-                str(root / "docker-compose.media.yaml"),
+                str(root / "docker/media.yaml"),
                 "config",
                 "--format",
                 "json",
             )
         )
-        verify_bridge(media, project, root, 5000)
-        if not any(
-            v.get("source") == "media" and v["target"] == "/app/downloads"
-            for v in media["services"][service]["volumes"]
-        ):
-            raise RuntimeError("Media overlay did not select the media volume")
+        verify_bridge(media, root, 5000, media=True)
         cmd = base_cmd + ["-f", str(override)]
         isolated = json.loads(docker(*cmd, "config", "--format", "json"))
-        test = isolated["services"][service]
-        if (
-            isolated["name"] != project
-            or test["network_mode"] != "none"
-            or test["image"] != image
-            or any(
-                v.get("external") or not v["name"].startswith(project + "_")
-                for v in isolated["volumes"].values()
-            )
-            or any(
-                not Path(v["source"]).resolve().is_relative_to(root.resolve())
-                for v in test["volumes"]
-                if v["type"] == "bind"
-            )
-        ):
+        test = verify_layout(isolated, root)
+        if test["network_mode"] != "none" or test["image"] != image:
             raise RuntimeError("Unsafe compose test definition")
         try:
             run = [
@@ -519,7 +522,7 @@ def check(image, arch, wheels=None):
         raise RuntimeError("Docker build requires an explicit file allowlist")
     expected = {p for p in allowed if not p.startswith("wheelhouse/")} - {
         "Dockerfile",
-        "docker-entrypoint.sh",
+        "docker/entrypoint.sh",
     }
     inventory = launch(
         "python",
