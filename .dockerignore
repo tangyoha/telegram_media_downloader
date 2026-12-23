@@ -17,6 +17,7 @@
 !module/download_stat.py
 !module/engine_contract.py
 !module/filter.py
+!module/first_run.py
 !module/language.py
 !module/mounted_yaml.py
 !module/pyrogram_compat.py

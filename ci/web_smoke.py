@@ -78,11 +78,11 @@ class Browser:
                 return obj
             return content
 
-    def wait(self, proc, phase=None, seconds=120 if SLOW_START else 45):
+    def wait(self, proc=None, phase=None, seconds=120 if SLOW_START else 45):
         deadline = time.monotonic() + seconds
         state = {}
         while time.monotonic() < deadline:
-            if proc.poll() is not None:
+            if proc is not None and proc.poll() is not None:
                 raise RuntimeError(f"app exited {proc.returncode}")
             try:
                 state = self.call("/api/state" if phase else "/api/health")
@@ -118,6 +118,8 @@ def exercise(root, cmd, proxy):
         TMD_PROFILE_DIR=str(root / ".telegram_media_downloader" / "default"),
         TMD_KEY_FILE=str(root / "keys" / "profile.key"),
         TMD_BOT_CONFIG=str(root / "bot.yaml"),
+        TMD_CONFIG_DIR=str(root),
+        TMD_NO_BROWSER="1",
         PYTHONUTF8="1",
         PYTHONDONTWRITEBYTECODE="1",
     )

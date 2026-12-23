@@ -171,6 +171,13 @@ def test(folder, minor, python, lint):
             tree / "media_downloader.py",
             cwd=tree,
         )
+        run(
+            python,
+            ROOT / "ci/first_run_smoke.py",
+            "--script",
+            tree / "media_downloader.py",
+            cwd=tree,
+        )
         if os.environ.get("TMD_TEST_UI") == "1":
             subprocess.run(
                 ["node", "test.cjs"],
@@ -202,10 +209,11 @@ def build_bundle(folder, python, out, target, worker_sha):
 
 def test_bundle(folder, python, archive, target, worker_sha=None):
     bundles.verify_checksum(archive)
-    root = bundles.unpack(archive, folder / "unpacked")
+    root = bundles.unpack(archive, folder / "TMD 测试 (local) & 100%!")
     exe = bundles.check_tree(root, target, worker_sha)
     run(exe, "--check-runtime", cwd=folder)
     run(python, ROOT / "ci/web_smoke.py", "--exe", exe, cwd=folder)
+    run(python, ROOT / "ci/first_run_smoke.py", "--exe", exe, cwd=folder)
     print(f"Verified {archive.name} ({bundles.sha256(archive)})", flush=True)
 
 

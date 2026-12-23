@@ -13,6 +13,7 @@ import time
 from pathlib import Path
 from typing import List, Optional, Tuple, Union
 
+from module import first_run
 from module.pyrogram_compat import pyrogram
 from loguru import logger
 from pyrogram.types import Audio, Document, Photo, Video, VideoNote, Voice
@@ -49,6 +50,7 @@ logging.basicConfig(
 )
 
 _CONFIG_DIR = os.environ.get("TMD_CONFIG_DIR", "")
+_DESKTOP = sys.platform == "win32" and getattr(sys, "frozen", False)
 CONFIG_NAME = os.path.join(_CONFIG_DIR, "config.yaml")
 DATA_FILE_NAME = os.path.join(_CONFIG_DIR, "data.yaml")
 APPLICATION_NAME = "media_downloader"
@@ -977,6 +979,7 @@ def main():
         if app.enable_web:
             app.pre_run(prepare_cloud=False)
             web = init_web(app)
+            first_run.announce(app, desktop=_DESKTOP)
             if (
                 os.name == "posix"
                 and threading.current_thread() is threading.main_thread()
@@ -1074,6 +1077,14 @@ def cli():
         return
     if sys.argv[1:]:
         raise SystemExit("Usage: media_downloader.py [--check-runtime [--volumes]]")
+    try:
+        first_run.prepare(Path.cwd(), Path(CONFIG_NAME).absolute().parent, os.environ)
+    except ConfigError as exc:
+        raise SystemExit(str(exc)) from None
+    except OSError:
+        raise SystemExit(
+            "Cannot create configuration. Use a writable folder and check for an existing installation."
+        ) from None
     if not _check_config():
         raise SystemExit(2)
     if not main():

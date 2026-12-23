@@ -15,16 +15,16 @@ import utils
 from module.config_yaml import ConfigError
 from module.download_stat import get_download_result, get_total_download_speed
 from module.web_login import Controller, WebError
-from module.web_security import Admin, fail
+from module.web_security import Admin, fail, published_port
 from utils.format import format_byte
 
 # Do not log URLs, headers, request bodies, Werkzeug debug pages or tracebacks.
 logging.getLogger("werkzeug").setLevel(logging.ERROR)
 
 
-def create_web_app(controller):
+def create_web_app(controller, *, published=None):
     app = controller.app
-    admin = Admin(app)
+    admin = Admin(app, published)
     controller.alive = admin.alive
     server = Flask(__name__, static_folder="static/app", static_url_path="/assets")
     server.config.update(MAX_CONTENT_LENGTH=128 * 1024, DEBUG=False, TESTING=False)
@@ -117,7 +117,7 @@ class _WebHTTPServer(ThreadedWSGIServer):
 class WebServer:
     def __init__(self, app):
         self.controller = Controller(app)
-        flask = create_web_app(self.controller)
+        flask = create_web_app(self.controller, published=published_port(app))
         try:
             self.http = _WebHTTPServer(app.web_host, app.web_port, flask)
         except (OSError, SystemExit):

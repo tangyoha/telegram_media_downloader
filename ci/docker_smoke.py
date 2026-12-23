@@ -3,12 +3,20 @@
 import argparse
 import hashlib
 import json
+import os
+import socket
 from pathlib import Path
 import secrets
-import subprocess
 import shutil
+import subprocess
 import tempfile
 import zipfile
+
+if __package__:
+    from .web_smoke import Browser
+else:
+    from web_smoke import Browser
+
 
 ROOT = Path(__file__).resolve().parents[1]
 INSPECT = """
@@ -75,8 +83,16 @@ asyncio.run(smoke())
 
 
 def docker(*args, expected=0, timeout=240):
+    env = os.environ.copy()
+    for name in ("TMD_WEB_PORT", "TMD_WEB_INTERNAL_PORT"):
+        env.pop(name, None)
     p = subprocess.run(
-        ["docker", *args], text=True, capture_output=True, timeout=timeout, cwd=ROOT
+        ["docker", *args],
+        text=True,
+        capture_output=True,
+        timeout=timeout,
+        cwd=ROOT,
+        env=env,
     )
     if p.returncode != expected:
         # This process runs only offline diagnostic commands on test volumes.
@@ -85,6 +101,132 @@ def docker(*args, expected=0, timeout=240):
             f"{p.stdout[-900:]} {p.stderr[-900:]}"
         )
     return p.stdout.strip()
+
+
+def verify_bridge(model, project, root, port):
+    if model["name"] != project or list(model["services"]) != [
+        "telegram_media_downloader"
+    ]:
+        raise RuntimeError("Expected one isolated service")
+    service = model["services"]["telegram_media_downloader"]
+    (mapping,) = service["ports"]
+    if (
+        service.get("network_mode")
+        or mapping.get("host_ip") != "127.0.0.1"
+        or int(mapping["published"]) != port
+        or mapping["target"] != 5000
+        or mapping["protocol"] != "tcp"
+        or service["environment"].get("TMD_WEB_PUBLISHED_PORT") != str(port)
+        or service["environment"].get("TMD_WEB_INTERNAL_PORT") != "5000"
+        or any(
+            v.get("external") or not v["name"].startswith(project + "_")
+            for v in model["volumes"].values()
+        )
+        or any(
+            not Path(v["source"]).resolve().is_relative_to(root.resolve())
+            for v in service["volumes"]
+            if v["type"] == "bind"
+        )
+    ):
+        raise RuntimeError("Unsafe bridge publishing or mounts")
+
+
+def bridge_check(image, platform, *, quick=False):
+    """Exercise the actual Docker port mapping without Telegram credentials."""
+    project = "tmd-bridge-" + secrets.token_hex(10)
+    with tempfile.TemporaryDirectory(prefix="tmd-bridge-") as tmp:
+        root = Path(tmp)
+        base = root / ("docker-compose.quick.yaml" if quick else "docker-compose.yaml")
+        shutil.copyfile(ROOT / base.name, base)
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        if quick:
+            (root / "settings").mkdir()
+        else:
+            secret = secrets.token_hex(24)
+            (root / "config.yaml").write_text(
+                f'chat: []\nenable_web: true\nweb_login_secret: "{secret}"\n',
+                encoding="utf8",
+            )
+            shutil.copyfile(ROOT / "examples/data.example.yaml", root / "data.yaml")
+        for directory in ("downloads", "log", "temp"):
+            (root / directory).mkdir()
+        env = root / ".env"
+        env.write_text(f"TMD_WEB_PORT={port}\n", encoding="ascii")
+        override = root / "local.json"
+        override.write_text(
+            json.dumps(
+                {
+                    "services": {
+                        "telegram_media_downloader": {
+                            "image": image,
+                            "platform": platform,
+                            "pull_policy": "never",
+                        }
+                    }
+                }
+            ),
+            encoding="utf8",
+        )
+        cmd = [
+            "compose",
+            "--project-name",
+            project,
+            "--project-directory",
+            tmp,
+            "--env-file",
+            str(env),
+            "-f",
+            str(base),
+            "-f",
+            str(override),
+        ]
+        model = json.loads(docker(*cmd, "config", "--format", "json"))
+        verify_bridge(model, project, root, port)
+        try:
+            docker(*cmd, "up", "-d", "--no-build", "--pull", "never")
+            browser = Browser(port)
+            browser.wait()
+            if quick:
+                secret = docker(
+                    *cmd,
+                    "exec",
+                    "-T",
+                    "telegram_media_downloader",
+                    "python",
+                    "-c",
+                    "from pathlib import Path; from module.config_yaml import config_yaml; "
+                    "print(config_yaml().load(Path('/app/settings/config.yaml').read_text())['web_login_secret'])",
+                )
+                logs = docker(*cmd, "logs", "--no-color")
+                if (
+                    len(secret) != 8
+                    or secret in logs
+                    or browser.origin not in logs
+                    or "web_login_secret" not in logs
+                    or not (root / "settings/data.yaml").is_file()
+                ):
+                    raise RuntimeError(
+                        "Fresh Docker setup or password redaction failed"
+                    )
+            if b"/assets/app.js" not in browser.call("/"):
+                raise RuntimeError("Web UI unavailable through the bridge")
+            browser.call("/api/state", expected=401)
+            browser.call("/api/session")
+            origin = browser.origin
+            browser.origin = "http://127.0.0.1:5000"
+            browser.call("/api/unlock", {"password": secret}, expected=403)
+            browser.origin = origin
+            browser.call("/api/unlock", {"password": secret})
+            browser.wait(phase="setup")
+            print(
+                platform,
+                f"local bridge {port}:5000, origin and Web unlock passed",
+                flush=True,
+            )
+        finally:
+            docker(*cmd, "down", "--volumes", "--timeout", "5")
 
 
 def compose_check(image, platform):
@@ -124,6 +266,7 @@ def compose_check(image, platform):
                             "image": image,
                             "platform": platform,
                             "network_mode": "none",
+                            "pull_policy": "never",
                         }
                     }
                 }
@@ -142,8 +285,44 @@ def compose_check(image, platform):
             str(base),
         ]
         model = json.loads(docker(*base_cmd, "config", "--format", "json"))
-        if model["services"][service]["network_mode"] != "host":
-            raise RuntimeError("Production proxy namespace has changed")
+        verify_bridge(model, project, root, 5000)
+        for variant in ("host", "media"):
+            name = f"docker-compose.{variant}.yaml"
+            shutil.copyfile(ROOT / name, root / name)
+        host = json.loads(
+            docker(
+                *base_cmd[:-1],
+                str(root / "docker-compose.host.yaml"),
+                "config",
+                "--format",
+                "json",
+            )
+        )
+        legacy = host["services"][service]
+        if (
+            legacy.get("network_mode") != "host"
+            or legacy.get("ports")
+            or "TMD_WEB_PUBLISHED_PORT" in legacy.get("environment", {})
+            or sorted(legacy["volumes"], key=lambda v: v["target"])
+            != sorted(model["services"][service]["volumes"], key=lambda v: v["target"])
+        ):
+            raise RuntimeError("Standalone host networking or mounts have changed")
+        media = json.loads(
+            docker(
+                *base_cmd,
+                "-f",
+                str(root / "docker-compose.media.yaml"),
+                "config",
+                "--format",
+                "json",
+            )
+        )
+        verify_bridge(media, project, root, 5000)
+        if not any(
+            v.get("source") == "media" and v["target"] == "/app/downloads"
+            for v in media["services"][service]["volumes"]
+        ):
+            raise RuntimeError("Media overlay did not select the media volume")
         cmd = base_cmd + ["-f", str(override)]
         isolated = json.loads(docker(*cmd, "config", "--format", "json"))
         test = isolated["services"][service]
@@ -168,8 +347,6 @@ def compose_check(image, platform):
                 "run",
                 "--rm",
                 "--no-deps",
-                "--pull",
-                "never",
                 "-T",
                 service,
                 "python",
@@ -214,7 +391,9 @@ assert rule.last_read_message_id==18 and rule.ids_to_retry==[9]
             if before.startswith(b"web_port:"):
                 raise RuntimeError("The crash probe must change the first nine bytes")
             docker(
-                *run, "-c", """
+                *run,
+                "-c",
+                """
 import os
 from module import state_files
 from module.config_yaml import config_yaml
@@ -229,12 +408,15 @@ def crash(src, dst):
     os._exit(47)
 state_files.shutil.copyfileobj = crash
 state_files.atomic_yaml(config_yaml(), {"web_port": 6000, "chat": []}, "config.yaml")
-""", expected=47,
+""",
+                expected=47,
             )
             if cfg.read_bytes() != b"web_port:" + before[9:]:
                 raise RuntimeError("Did not reach the interrupted bind write")
             docker(
-                *run, "-c", """
+                *run,
+                "-c",
+                """
 from pathlib import Path
 from module.app import Application
 app = Application("config.yaml","data.yaml","compose-recovered")
@@ -351,6 +533,8 @@ print(json.dumps(sorted(str(p) for p in Path(".").rglob("*") if p.is_file() and 
     if set(json.loads(inventory)) != expected:
         raise RuntimeError("Image contents differ from the Docker allowlist")
     compose_check(image, platform)
+    bridge_check(image, platform)
+    bridge_check(image, platform, quick=True)
     try:
         for i, path in enumerate(
             ("/state", "/keys", "/app/sessions", "/app/downloads")

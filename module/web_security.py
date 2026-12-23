@@ -3,10 +3,13 @@
 import hashlib
 import hmac
 import ipaddress
+import os
 import secrets
+import sys
 import threading
 import time
 from collections import deque
+from pathlib import Path
 from urllib.parse import urlsplit
 
 from flask import g, jsonify, request
@@ -32,6 +35,58 @@ def loopback(host):
         return ipaddress.ip_address(host).is_loopback
     except (ValueError, TypeError):
         return False
+
+
+def published_port(app):
+    """Only the local bridge Compose deployment opts into port translation."""
+    raw = os.environ.get("TMD_WEB_PUBLISHED_PORT")
+    if raw is None:
+        return None
+    if (
+        os.environ.get("TMD_CONTAINER") != "1"
+        or not 1 <= len(raw) <= 5
+        or not raw.isascii()
+        or not raw.isdecimal()
+        or not 1 <= int(raw) <= 65535
+        or raw != str(int(raw))
+    ):
+        raise ConfigError("TMD_WEB_PUBLISHED_PORT needs a Docker port from 1 to 65535")
+    if app.web_host != "0.0.0.0" or app.web_public_origin or app.web_trusted_proxies:
+        raise ConfigError(
+            "Local Docker publishing requires web_host: 0.0.0.0 without HTTPS proxy settings"
+        )
+    target = os.environ.get("TMD_WEB_INTERNAL_PORT")
+    if target is not None and target != str(app.web_port):
+        raise ConfigError("web_port must match TMD_WEB_INTERNAL_PORT in Compose")
+    return int(raw)
+
+
+_ROUTES = Path("/proc/net/route")
+
+
+def bridge_gateway():
+    """Discover the single active IPv4 default route in this network namespace."""
+    error = ConfigError(
+        "Local Docker publishing requires one private IPv4 bridge gateway"
+    )
+    gateways = set()
+    try:
+        for line in _ROUTES.read_text(encoding="ascii").splitlines()[1:]:
+            fields = line.split()
+            if len(fields) < 8 or fields[1] != "00000000" or fields[7] != "00000000":
+                continue
+            if int(fields[3], 16) & 3 != 3:  # RTF_UP | RTF_GATEWAY
+                continue
+            raw = bytes.fromhex(fields[2])
+            address = ipaddress.IPv4Address(int.from_bytes(raw, sys.byteorder))
+            if len(raw) != 4 or not lan_address(address):
+                raise error
+            gateways.add(address)
+    except (OSError, ValueError):
+        raise error from None
+    if len(gateways) != 1:
+        raise error
+    return gateways.pop()
 
 
 def policy(app):
@@ -99,10 +154,11 @@ def fail(error, status=400, **extra):
 class Admin:
     lifetime = 3600
 
-    def __init__(self, app):
+    def __init__(self, app, published=None):
         self.origin, self.trusted = policy(app)
         self.password = app.web_login_secret.encode()
-        self.port = app.web_port
+        self.gateway = bridge_gateway() if published is not None else None
+        self.port = published if published is not None else app.web_port
         self.allow_lan = app.web_host == "0.0.0.0" and not self.origin
         self.cookie = ("__Host-" if self.origin else "") + f"tmd_admin_{self.port}"
         self.key = secrets.token_bytes(32)
@@ -118,6 +174,12 @@ class Admin:
             return self.sessions.get(token, 0) > time.monotonic()
 
     def _direct_allowed(self, remote, host):
+        if self.gateway is not None:
+            # Docker must also bind the host side to loopback. Never trust a
+            # forwarded client address or fall through to LAN policy here.
+            return host in ("127.0.0.1", "localhost") and (
+                remote.is_loopback or remote == self.gateway
+            )
         if loopback(host):
             return remote.is_loopback
         # Only numeric LAN hosts. Never use DNS or trust a forwarded client IP.

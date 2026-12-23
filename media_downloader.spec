@@ -14,8 +14,9 @@ resources = [
     (str(root / "examples/data.example.yaml"), "examples"),
     (str(root / "LICENSE"), "."),
 ]
+# All standalone builds share the first-run path handling from the Windows launcher.
 a = Analysis(
-    [str(root / "media_downloader.py")],
+    [str(root / "tools/windows_entry.py")],
     pathex=[str(root)],
     datas=resources + copy_metadata("tmd-grammers"),
     hiddenimports=["tmd_grammers.login", "tmd_grammers.reconcile", "tgcrypto"],

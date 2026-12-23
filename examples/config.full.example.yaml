@@ -1,8 +1,10 @@
 # Reference for tmd-grammers 0.7.0. Copy only the options you actually need.
 # Web is opt-in. Use a generated, private management password.
 enable_web: false
-# Direct HTTP accepts localhost and private IPv4 addresses on a trusted LAN.
-# Set 127.0.0.1 for access from this machine only.
+# Bridge Compose publishes only to the host loopback. Leave the bind below
+# unchanged and set TMD_WEB_PORT in .env to change the browser port.
+# Native/Host HTTP accepts localhost and private IPv4 addresses on a trusted LAN.
+# Native/Host only: set 127.0.0.1 for access from this machine only.
 web_host: 0.0.0.0
 web_port: 5000
 # web_login_secret: "REPLACE_WITH_A_RANDOM_PRIVATE_PASSWORD"
@@ -18,6 +20,7 @@ web_port: 5000
 # allowed_user_ids: [123456789]
 telegram_forward_mode: copy
 # Omit proxy entirely to connect directly.
+# In Docker Desktop bridge mode use host.docker.internal for a host proxy.
 # proxy:
 #   scheme: socks5    # socks5, socks4 or http
 #   hostname: 127.0.0.1
