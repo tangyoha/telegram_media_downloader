@@ -238,6 +238,21 @@ class CloudStorageTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(await self.upload())
             self.assertEqual(self.path.read_bytes(), b"safe")
 
+    async def test_punctuation_in_either_environment_key_blocks_conflicting_types(self):
+        from module.cloud_drive import _backend_type
+
+        for name in ("cloud-disk", "cloud.disk"):
+            for variant in (name.upper(), "CLOUD_DISK"):
+                with (
+                    self.subTest(name=name, variant=variant),
+                    patch.dict(os.environ, {f"RCLONE_CONFIG_{variant}_TYPE": "alias"}),
+                    patch(
+                        "asyncio.create_subprocess_exec",
+                        return_value=self.output(f"{name}: drive\n".encode()),
+                    ),
+                ):
+                    self.assertEqual(await _backend_type(self.cfg, name), "")
+
     async def test_no_check_dest_cannot_override_ignore_existing(self):
         with (
             patch.dict(os.environ, {"RCLONE_NO_CHECK_DEST": "true"}),

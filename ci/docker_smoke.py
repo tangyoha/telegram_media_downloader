@@ -172,10 +172,13 @@ async def smoke():
                 "[viaunion]\\ntype = union\\nupstreams = storeA: storeB:\\n"
                 "[viachunk]\\ntype = chunker\\nremote = backup:\\nchunk_size = 128k\\nhash_type = sha1\\n"
                 f"[defaultsplit]\\ntype = chunker\\nremote = {remote}\\nchunk_size = 128k\\n"
+                f"[cloud-disk]\\ntype = chunker\\nremote = {remote}\\nchunk_size = 128k\\n"
+                f"[cloud.disk]\\ntype = chunker\\nremote = {remote}\\nchunk_size = 128k\\n"
                 f"[customsplit]\\ntype = chunker\\nremote = {remote}\\nchunk_size = 128k\\nhash_type = sha1\\nname_format = *.part.###\\n"
             )
         payload=b"abcdefghij"*25000
-        for dest in ("viaunion","viachunk","defaultsplit","customsplit"):
+        defaults=("defaultsplit","cloud-disk","cloud.disk")
+        for dest in ("viaunion","viachunk","customsplit",*defaults):
             cfg.remote_dir=dest+":"
             cfg.after_upload_file_delete=False
             original=source/(dest+".bin")
@@ -183,20 +186,20 @@ async def smoke():
             assert await upload() and await upload(), dest
             assert original.read_bytes()==payload
             assert subprocess.check_output(["rclone","cat",dest+":/"+original.name])==payload
-            if dest in ("customsplit","defaultsplit"):
+            if dest=="customsplit" or dest in defaults:
                 suffix=".part.002" if dest=="customsplit" else ".rclone_chunk.002"
                 part=remote/(original.name+suffix)
                 saved=part.read_bytes()
                 part.write_bytes(b"x"*len(saved))
                 assert not await upload() and original.read_bytes()==payload, dest
                 part.write_bytes(saved)
-            if dest=="defaultsplit":
+            if dest in defaults:
                 # config show still reports the old layout after an override.
                 for n in (1,2):
                     old=remote/(original.name+f".rclone_chunk.{n:03}")
                     new=remote/(original.name+f".part.{n:03}")
                     new.write_bytes(b"x"*old.stat().st_size)
-                for key in ("RCLONE_CONFIG_DEFAULTSPLIT_NAME_FORMAT","RCLONE_CHUNKER_NAME_FORMAT"):
+                for key in (f"RCLONE_CONFIG_{dest.upper()}_NAME_FORMAT","RCLONE_CHUNKER_NAME_FORMAT"):
                     os.environ[key]="*.part.###"
                     try:
                         actual=subprocess.check_output(["rclone","cat",dest+":/"+original.name])
@@ -214,18 +217,20 @@ async def smoke():
                 assert subprocess.check_output(["rclone","cat",dest+":/"+original.name])==payload
 
         # A resolved alias can hide a conflicting declared cloud type.
-        with config.open("a") as stream:
-            stream.write("[redirect]\\ntype = drive\\n")
-        os.environ["RCLONE_CONFIG_REDIRECT_TYPE"]="alias"
-        os.environ["RCLONE_CONFIG_REDIRECT_REMOTE"]=str(remote)
-        try:
-            cfg.remote_dir="redirect:"
-            original=source/"redirect.bin"
-            original.write_bytes(payload)
-            assert not await upload() and original.read_bytes()==payload
-        finally:
-            del os.environ["RCLONE_CONFIG_REDIRECT_TYPE"]
-            del os.environ["RCLONE_CONFIG_REDIRECT_REMOTE"]
+        for dest in ("redirect","redirect-disk","redirect.disk"):
+            with config.open("a") as stream:
+                stream.write(f"[{dest}]\\ntype = drive\\n")
+            prefix=f"RCLONE_CONFIG_{dest.upper()}_"
+            os.environ[prefix+"TYPE"]="alias"
+            os.environ[prefix+"REMOTE"]=str(remote)
+            try:
+                cfg.remote_dir=dest+":"
+                original=source/(dest+".bin")
+                original.write_bytes(payload)
+                assert not await upload() and original.read_bytes()==payload,dest
+            finally:
+                del os.environ[prefix+"TYPE"]
+                del os.environ[prefix+"REMOTE"]
 
         # The same directory can also be exposed over a network filesystem.
         password=secrets.token_hex(24)

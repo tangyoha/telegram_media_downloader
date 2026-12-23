@@ -163,8 +163,12 @@ async def _rclone_json(config: CloudDriveConfig, *args: str) -> dict:
     return json.loads(await _rclone_output(config, *args) or b"{}")
 
 
-def _remote_env(name: str) -> str:
-    return "RCLONE_CONFIG_" + re.sub("[^A-Z0-9]", "_", name.upper()) + "_"
+def _remote_env(name: str) -> tuple[str, ...]:
+    # Some rclone versions retain punctuation in remote names. Never let
+    # a normalized key mask an override using the literal name (or vice versa).
+    raw = f"RCLONE_CONFIG_{name.upper()}_"
+    normalized = re.sub("[^A-Z0-9_]", "_", raw)
+    return (raw,) if raw == normalized else (raw, normalized)
 
 
 async def _backend_type(config: CloudDriveConfig, name: str) -> str:
@@ -183,8 +187,10 @@ async def _backend_type(config: CloudDriveConfig, name: str) -> str:
     ]
     # An environment override may make listremotes report the file's type
     # twice even when the live backend is a shared filesystem.
-    key = _remote_env(name) + "TYPE"
-    if len(kinds) != 1 or os.environ.get(key, kinds[0]).strip() != kinds[0]:
+    if len(kinds) != 1 or any(
+        os.environ.get(prefix + "TYPE", kinds[0]).strip() != kinds[0]
+        for prefix in _remote_env(name)
+    ):
         return ""
     return kinds[0]
 
@@ -291,7 +297,8 @@ async def _remote_result(
     # different backend. Check the user's remote before trusting that alias.
     requested = folder.partition(":")[0]
     if (
-        requested and _remote_env(requested) + "TYPE" in os.environ
+        requested
+        and any(prefix + "TYPE" in os.environ for prefix in _remote_env(requested))
         and not await _backend_type(config, requested)
     ):
         return _UploadResult.FAILED
@@ -318,7 +325,7 @@ async def _remote_result(
     if kind in ("hasher", "chunker", "union") and not name.startswith(":"):
         # config show omits live environment options. Old parts on disk
         # cannot prove what the current wrapper reads or where it reads it.
-        prefixes = (_remote_env(name), f"RCLONE_{kind.upper()}_")
+        prefixes = (*_remote_env(name), f"RCLONE_{kind.upper()}_")
         if any(key.startswith(prefixes) for key in os.environ):
             return await _readback(config, folder, path)
         # Query this wrapper alone. Never print its options or read an entire
