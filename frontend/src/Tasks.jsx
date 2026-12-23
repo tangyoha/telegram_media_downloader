@@ -54,7 +54,9 @@ function Info({ job: j, restored }) {
         <span className="progress-cell fail-info">
           <span className="inline-value">
             <CircleAlert size={14} />
-            {describe(j.error)}
+            {j.error === 'retry_route_mismatch' || j.error === 'configured_peer_changed'
+              ? t('records.checkRoute')
+              : describe(j.error)}
           </span>
           <span>
             {j.pendingRetry > 0

@@ -267,7 +267,12 @@ module.exports = async function taskEdges({ page, visible, snap, languages }) {
   Object.assign(file, { state: 'failure', error: 'retry_route_mismatch', pendingRetry: 3, from: 'config' });
   await sync();
   await ui('.transfer .progress-cell').filter({ hasText: '待重试 3 条' }).waitFor();
+  assert.equal(await ui('[data-row-id="file"] .fail-info .inline-value').textContent(), '请核对来源和目标');
   await ui('.details .detail-error').filter({ hasText: '恢复原来的来源和目标后重启' }).waitFor();
+  assert.equal(await ui('.details .rec-deferred').textContent(), '待重试 3 条');
+  file.error = 'configured_peer_changed';
+  await sync();
+  await ui('.details .detail-error').filter({ hasText: '用户名已指向其他聊天' }).waitFor();
   assert.equal(await ui('.details .rec-deferred').textContent(), '待重试 3 条');
   Object.assign(file, { state: 'done', error: null, pendingRetry: 2, completed: 0, from: 'config' });
   await sync();

@@ -44,10 +44,14 @@ import './downloadHistory.css';
 
 const MAX_RETRIES = 20;
 
-export function PendingRetry({ job }) {
+export function PendingRetry({ job, past }) {
   const { t } = useI18n();
   if (!job.pendingRetry) return null;
-  const key = job.error === 'retry_route_mismatch' ? 'records.pendingRetry' : 'records.pendingRetryNote';
+  const key = past
+    ? 'records.pendingHistory'
+    : job.error
+      ? 'records.pendingRetry'
+      : 'records.pendingRetryNote';
   return <p className="rec-deferred">{t(key, { n: job.pendingRetry })}</p>;
 }
 
@@ -75,7 +79,7 @@ export function DownloadResults({ job, onPrefill, past }) {
           <h3>{t('records.results')}</h3>
           <span>{t('records.processed', { n: resultCount(job.results).toLocaleString(locale) })}</span>
         </div>
-        <PendingRetry job={job} />
+        <PendingRetry job={job} past={past} />
         {statuses.map((k) => {
           const Icon = resultIcons[k];
           return (
