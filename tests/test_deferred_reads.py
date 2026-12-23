@@ -11,6 +11,7 @@ from module import bot
 from module.app import ChatDownloadConfig, TaskNode
 from module.config_yaml import ConfigError
 from module.web_listeners import WebListeners
+from module.web_tasks import TaskRegistry
 from module.web_transfers import WebTransfers
 from tests.test_user_ipc import DISC, DST, OWNER, SRC, Error, IpcFixture, row
 
@@ -127,6 +128,10 @@ class DeferredReads(IpcFixture):
         self.assertFalse(self.app.download_failed)
 
     async def test_deferred_album_cannot_be_replayed_to_a_different_chat(self):
+        registry = self.app.task_registry = TaskRegistry(
+            self.app, self.client, md.add_download_task, md.download_chat_task
+        )
+        self.addAsyncCleanup(registry.close)
         self.rule(upload_telegram_chat_id="target")
         self.engine.content = [row(8, group_id="42"), row(9, group_id="42"), row(10)]
         self.engine.album.side_effect = Error("no_album")
@@ -148,9 +153,16 @@ class DeferredReads(IpcFixture):
                 self.assertEqual(self.sent(), [[10]])
                 self.assertTrue(md.queue.empty())
                 self.assertTrue(self.app.download_failed)
+                job = self.app.chat_download_config["source"].node.web_job
+                snapshot = job.snapshot()
+                self.assertEqual(snapshot["error"], "retry_route_mismatch")
+                self.assertEqual(snapshot["pendingRetry"], 2)
+                if changed is None:
+                    self.assertEqual(registry.ledger.get(job.history)["pendingRetry"], 2)
                 saved = self.reload()
                 self.assertEqual(saved.last_read_message_id, 100)
                 self.assertEqual(saved.ids_to_retry, [8, 9])
+                self.assertEqual(saved.retry_route, (SRC, DST))
         # A numeric peer equivalent to the former username is the same destination.
         entry["upload_telegram_chat_id"] = DST
         yaml.dump(doc, config)
@@ -238,6 +250,22 @@ class DeferredReads(IpcFixture):
         self.assertEqual(self.sent(), [[11], [8, 9, 10]])
         self.assertFalse(self.reload().ids_to_retry)
 
+    async def test_readable_legacy_albums_do_not_block_one_another(self):
+        self.rule(upload_telegram_chat_id=DST, last_read_message_id=10)
+        self.app.assign_app_data({"chat": [dict(
+            chat_id="source", ids_to_retry=[4, 5, 8, 9], retry_route=[SRC, DST],
+            retry_albums=[[4, 5], [8, 9]],
+        )]})
+        self.engine.content = [
+            row(4, group_id="A"), row(5, group_id="A"),
+            row(8, group_id="B"), row(9, group_id="B"), row(10),
+        ]
+        await md.download_all_chat(self.client)
+        self.engine.messages.assert_awaited_once_with(SRC, [4, 5, 8, 9])
+        self.assertEqual(self.sent(), [[4, 5], [8, 9], [10]])
+        self.assertFalse(self.app.download_failed)
+        self.assertFalse(self.reload().ids_to_retry)
+
     async def test_legacy_missing_group_waits_before_claiming_a_new_member(self):
         self.rule(upload_telegram_chat_id=DST, last_read_message_id=10)
         self.app.assign_app_data({"chat": [dict(
@@ -253,6 +281,30 @@ class DeferredReads(IpcFixture):
         await md.download_all_chat(self.client)
         self.assertEqual(self.sent(), [[11], [8, 9, 10]])
         self.assertFalse(self.reload().ids_to_retry)
+
+    async def test_missing_legacy_group_inside_history_still_blocks_new_albums(self):
+        self.rule(upload_telegram_chat_id=DST)
+        self.app.assign_app_data({"chat": [dict(
+            chat_id="source", ids_to_retry=[8, 9], retry_route=[SRC, DST], retry_albums=[[8, 9]]
+        )]})
+        self.engine.content = [row(10, group_id="B"), row(11)]
+        await md.download_all_chat(self.client)
+        self.assertEqual(self.sent(), [[11]])
+        self.assertEqual(self.reload().ids_to_retry, [8, 9, 10])
+
+    async def test_legacy_and_known_retries_for_one_album_stay_together(self):
+        self.rule(upload_telegram_chat_id=DST, last_read_message_id=10)
+        self.app.assign_app_data({"chat": [dict(
+            chat_id="source", ids_to_retry=[4, 6, 8, 9], retry_route=[SRC, DST],
+            retry_albums=[dict(group_id="A", ids=[4]), [8, 9]],
+        )]})
+        self.engine.content = [row(4, group_id="A"), row(6), row(8, group_id="A")]
+        await md.download_all_chat(self.client)
+        self.assertEqual(self.sent(), [[6]])
+        self.assertEqual(self.reload().retry_albums, {"A": (4, 8, 9)})
+        self.engine.content.append(row(9, group_id="A"))
+        await md.download_all_chat(self.client)
+        self.assertEqual(self.sent(), [[6], [4, 8, 9]])
 
     async def test_distinct_deferred_albums_keep_their_own_identity(self):
         self.rule(upload_telegram_chat_id=DST)
@@ -291,6 +343,42 @@ class DeferredReads(IpcFixture):
         self.assertEqual(self.sent(), [[8, 9]])
         self.assertEqual(self.reload().last_read_message_id, 10)
         self.assertFalse(self.app.download_failed)
+
+    async def test_retry_waits_for_in_range_album_tail_across_three_scans(self):
+        self.rule(upload_telegram_chat_id=DST, limit=1, end_message_id=10)
+        self.engine.content = [row(mid, group_id="42") for mid in (8, 9, 10, 11)]
+        self.engine.album.side_effect = Error("no_album")
+        await md.download_all_chat(self.client)
+        self.assertEqual(self.reload().ids_to_retry, [8])
+        self.engine.album.side_effect = self.engine.group
+        await md.download_all_chat(self.client)
+        self.engine.download.assert_not_awaited()
+        self.engine.deliver.assert_not_awaited()
+        saved = self.reload()
+        self.assertEqual(saved.last_read_message_id, 10)
+        self.assertEqual(saved.ids_to_retry, [8, 9])
+        self.assertEqual(saved.retry_albums, {"42": (8, 9)})
+        self.assertEqual(saved.retry_route, (SRC, DST))
+        await md.download_all_chat(self.client)
+        self.assertEqual(self.engine.cursors, [(SRC, mid, 10, True, 1) for mid in (8, 9, 10)])
+        self.assertEqual([c.args[1] for c in self.engine.download.await_args_list], [8, 9, 10])
+        self.assertEqual(self.sent(), [[8, 9, 10]])
+        self.assertFalse(self.app.download_failed)
+        self.assertFalse(self.reload().ids_to_retry)
+
+    async def test_retry_waits_across_intervening_messages_at_limit(self):
+        self.rule(upload_telegram_chat_id=DST, limit=2)
+        self.engine.content = [row(8, group_id="42"), row(9), row(10), row(11), row(12, group_id="42")]
+        self.engine.album.side_effect = Error("no_album")
+        await md.download_all_chat(self.client)
+        self.assertEqual(self.reload().ids_to_retry, [8])
+        self.engine.album.side_effect = self.engine.group
+        await md.download_all_chat(self.client)
+        self.assertEqual(self.sent(), [[9], [10], [11]])
+        self.assertEqual(self.reload().last_read_message_id, 12)
+        await md.download_all_chat(self.client)
+        self.assertEqual(self.sent(), [[9], [10], [11], [8, 12]])
+        self.assertFalse(self.reload().ids_to_retry)
 
     async def test_new_member_of_partial_retry_waits_for_whole_album(self):
         self.rule(upload_telegram_chat_id=DST)

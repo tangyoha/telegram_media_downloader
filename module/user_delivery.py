@@ -125,10 +125,12 @@ async def batches(rows, *, on_album_tail=None):
 
 
 class _MissingAlbumMember(Exception):
-    """A configured upload lost a member before any delivery started."""
+    """A configured upload must wait for a missing or unscanned member."""
 
 
-async def album_context(client, node, rows, *, local_download=False, verify_missing=False):
+async def album_context(
+    client, node, rows, *, local_download=False, verify_missing=False, check_tail=False
+):
     """Only a local read may use a protected sibling's existing caption."""
     group = rows[0].media_group_id
     if not group:
@@ -167,6 +169,15 @@ async def album_context(client, node, rows, *, local_download=False, verify_miss
             if set(missing).difference(m.id for m in found):
                 raise _MissingAlbumMember
         raise ValueError("source_changed")
+    # A retry can span several limited scans. An album lookup is evidence
+    # that a sibling exists, never permission to process it out of turn.
+    if check_tail and any(
+        m.id >= node.start_offset_id and m.id > rows[-1].id
+        and (not node.end_offset_id or m.id <= node.end_offset_id)
+        and in_source(node, m)
+        for m in album
+    ):
+        raise _MissingAlbumMember
     if node.listener_cursor is not None and node.web_origin != "web":
         # The Web poller uses a monotonic hold on the stream tail instead.
         # A live album can be observed before the sender finishes publishing
@@ -371,12 +382,14 @@ async def send_selected(client, app, node, rows, mode):
                 node.upload_stat_dict.pop(row.id, None)
 
 
-async def select_batch(client, app, node, rows, *, verify_missing=False):
+async def select_batch(client, app, node, rows, *, verify_missing=False, check_tail=False):
     # Keep all in-scope rows for the listener's incomplete-album check.
     scoped = [row for row in rows if in_source(node, row)]
     if not scoped:
         return []
-    context = await album_context(client, node, scoped, verify_missing=verify_missing)
+    context = await album_context(
+        client, node, scoped, verify_missing=verify_missing, check_tail=check_tail
+    )
     return selected(app, node, scoped, context)
 
 
@@ -412,6 +425,16 @@ async def run_upload_history(client, app, node, rule, download, save_text):
     albums = rule.retry_albums
     owner = {mid: key for key, members in albums.items() for mid in members}
     unidentified = {key for key in albums if isinstance(key, int)}
+    identified = {}
+
+    def identify_legacy(found):
+        # A later row on this page can already identify a legacy album.
+        # Keep its members together with any known retries for that group.
+        for row in found:
+            key = owner.get(row.id)
+            if key in unidentified and row.media_group_id:
+                identified.setdefault(row.media_group_id, set()).add(key)
+                unidentified.remove(key)
 
     def defer() -> None:
         if album:
@@ -429,7 +452,8 @@ async def run_upload_history(client, app, node, rule, download, save_text):
             app.set_download_id(node, mid, DownloadStatus.FailedDownload)
         app.update_config()
 
-    async for rows in batches(rule.candidates(client, node)):
+    stream = rule.candidates(client, node, on_retry_page=identify_legacy if unidentified else None)
+    async for rows in batches(stream):
         if await stopped():
             return
         ids = {row.id for row in rows}
@@ -437,17 +461,20 @@ async def run_upload_history(client, app, node, rule, download, save_text):
         previous = {owner[mid] for mid in ids if mid in owner}
         if previous and (not album or any(isinstance(k, str) and k != album for k in previous)):
             raise ValueError("source_changed")
+        previous.update(identified.pop(album, ()))
         if album in albums:
             previous.add(album)
         required = {mid for key in previous for mid in albums[key]}
-        # An unseen legacy group has no Telegram ID yet. A new album row
-        # could belong to it. Ordinary messages remain safe to deliver.
+        # A saved retry can also appear in history if the cursor was moved.
         unidentified.difference_update(previous)
         if (album and unidentified) or not ids.issuperset(required):
             defer()
             continue
         try:
-            chosen = await select_batch(client, app, node, rows, verify_missing=True)
+            chosen = await select_batch(
+                client, app, node, rows, verify_missing=True,
+                check_tail=bool(previous and node.limit and not node.history_exhausted),
+            )
         except _MissingAlbumMember:
             defer()
             continue

@@ -152,6 +152,7 @@ class TaskNode:
         self.has_protected_content = has_protected_content
         self.download_filter = download_filter
         self.limit = limit
+        self.history_exhausted = False
         self.start_offset_id = start_offset_id
         self.end_offset_id = end_offset_id
         self.bot = bot
@@ -414,7 +415,7 @@ class ChatDownloadConfig:
             remaining.difference_update(ids)
             self.retry_albums[key] = tuple(group)
 
-    async def candidates(self, client, node: TaskNode):
+    async def candidates(self, client, node: TaskNode, *, on_retry_page=None):
         """One ordered stream, with a fixed cursor even if a worker checkpoints."""
         source = node.source_id or node.chat_id
         target = node.upload_telegram_chat_id
@@ -425,6 +426,7 @@ class ChatDownloadConfig:
             (self.retry_route and self.retry_route != route)
             or (self.retry_albums and not self.retry_route)
         ):
+            node.pending_retry_ids.update(self.ids_to_retry)
             logger.warning("Pending retries paused. Check retry_route in data.yaml before resuming.")
             raise ValueError("retry_route_mismatch")
         self.retry_route = route
@@ -437,9 +439,12 @@ class ChatDownloadConfig:
             requested = older[start : start + 128]
             found = await client.get_messages(source, requested)
             node.pending_retry_ids.update(set(requested) - {row.id for row in found})
+            if on_retry_page:
+                on_retry_page(found)
             for row in found:
                 yield row
         if cursor == self.HISTORY_END:
+            node.history_exhausted = True
             return
         # IDs at or above the cursor are retried by this ordered scan. A
         # deleted message leaves a gap instead of returning a lookup error.
@@ -463,6 +468,8 @@ class ChatDownloadConfig:
         # Do not count IDs beyond a truncated page as missing.
         if node.limit and count >= node.limit:
             unseen = {mid for mid in unseen if mid <= last}
+        else:
+            node.history_exhausted = True
         node.pending_retry_ids.update(unseen)
 
 
