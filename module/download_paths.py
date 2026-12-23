@@ -24,14 +24,18 @@ def text_path(app, chat_id, message):
     return Path(file_save_path) / f"{message.id}.txt"
 
 
+def media_format(media_obj, kind: str) -> Optional[str]:
+    """Read the original MIME subtype before assigning any output directory."""
+    if kind not in ("audio", "document", "video", "voice", "video_note"):
+        return None
+    mime = getattr(media_obj, "mime_type", None) or ""
+    return mime.rsplit("/", 1)[-1] or {"voice": "ogg", "video_note": "mp4"}.get(kind)
+
+
 def media_paths(
     app, chat_id, message, media_obj, _type, *, extension=get_extension, preview=False
 ):
-    if _type in ["audio", "document", "video"]:
-        mime = getattr(media_obj, "mime_type", None) or ""
-        file_format: Optional[str] = mime.rsplit("/", 1)[-1] or None
-    else:
-        file_format = None
+    file_format = media_format(media_obj, _type)
 
     file_name = None
     temp_file_name = None
@@ -47,8 +51,6 @@ def media_paths(
 
     if _type in ["voice", "video_note"]:
         # pylint: disable = C0209
-        mime = getattr(media_obj, "mime_type", None) or ""
-        file_format = mime.rsplit("/", 1)[-1] or ("ogg" if _type == "voice" else "mp4")
         file_save_path = app.get_file_save_path(
             _type, dirname, datetime_dir_name, message=message
         )

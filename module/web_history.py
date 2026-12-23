@@ -44,7 +44,7 @@ async def topic_request(registry, body):
         raise WebError("invalid_task")
     query = query.strip()
     topic = None
-    if re.fullmatch(r"#?[0-9]+", query):
+    if re.fullmatch(r"#[0-9]+", query):
         topic = int(query.removeprefix("#"))
         if not 0 < topic < 2**31:
             raise WebError("invalid_task")

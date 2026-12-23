@@ -23,7 +23,7 @@ from module.app import Application, ChatDownloadConfig, DownloadStatus, TaskNode
 from module.config_yaml import ConfigError
 from module.bot import quiesce_bot, start_download_bot, stop_download_bot
 from module.download_results import begin_history, receipt, rejected
-from module.download_paths import media_paths, text_path
+from module.download_paths import media_format, media_paths, text_path
 from module.forum_topics import prepare_topic
 from module.download_stat import begin_bot_attachment, update_download_status
 from module.language import _t
@@ -482,17 +482,22 @@ async def download_media(
         rust = client if isinstance(client, RustUserClient) else None
         if rust is None and (not node.bot or node.bot is not client or node.client is not client):
             raise ValueError("bot_attachment_required")
-        if rust:
-            await prepare_topic(client, app, node, message, reserve=True)
         media_id = rust.identify(client, message, media_types) if rust else None
         if media_id is None:
-            if isinstance(client, RustUserClient):
+            if rust:
+                if app.enable_download_txt and message.text and not message.media:
+                    await prepare_topic(client, app, node, message, reserve=True)
                 return DownloadStatus.SkipDownload, None
             message = await fetch_message(client, message)
         for _type in media_types:
             _media = getattr(message, _type, None)
             if _media is None:
                 continue
+            if rust:
+                # Filter on the original file before claiming a durable topic name.
+                if not _can_download(_type, file_formats, media_format(_media, _type), _media):
+                    return DownloadStatus.SkipDownload, None
+                await prepare_topic(client, app, node, message, reserve=True)
             file_name, temp_file_name, file_format = await _get_media_meta(
                 node.chat_id, message, _media, _type
             )
@@ -504,7 +509,7 @@ async def download_media(
             if app.hide_file_name:
                 ui_file_name = f"****{os.path.splitext(file_name)[-1]}"
 
-            if _can_download(_type, file_formats, file_format, _media):
+            if rust or _can_download(_type, file_formats, file_format, _media):
                 if media_id is not None:
                     # The wheel owns verification, publication and the retry budget.
                     # Never start a second download after a Rust error.

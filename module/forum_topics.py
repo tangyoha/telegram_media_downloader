@@ -59,7 +59,14 @@ def folder_name(topic, title, mode):
         r"(?i)CON|PRN|AUX|NUL|(?:COM|LPT)[0-9¹²³]", base.split(".")[0].rstrip()
     ):
         base = "_" + base
-    return base if mode == "name" else f"{base} ({topic})"
+    # Earlier ID-only downloads did not leave a journal row. Keep those
+    # paths available to their own topics even when the directory is offline.
+    if mode == "name" and (
+        not re.fullmatch(r"topic_[1-9][0-9]{0,9}", base.casefold())
+        or base.casefold() == fallback.casefold()
+    ):
+        return base
+    return f"{base} ({topic})"
 
 
 class ForumTopics:
@@ -92,8 +99,6 @@ class ForumTopics:
             cache.popitem(last=False)
 
     def folder(self, chat, topic, title, mode, *, reserve):
-        if mode == "id":
-            return f"Topic_{topic}"
         if not self.current() or self.journal is None:
             if reserve:
                 raise ValueError("topic_folder_unavailable")
@@ -115,7 +120,19 @@ class ForumTopics:
                         folder TEXT NOT NULL, normalized TEXT NOT NULL,
                         PRIMARY KEY(owner,chat,topic,mode),
                         UNIQUE(owner,chat,mode,normalized))""")
+                    db.execute("""CREATE INDEX IF NOT EXISTS forum_folder_owners
+                                  ON forum_folders(owner,chat,normalized,topic)""")
                     self.ready = True
+
+                def taken(name):
+                    # Different modes of one topic may share a path. Check
+                    # other topics under the same transaction as the insert.
+                    return db.execute(
+                        """SELECT 1 FROM forum_folders
+                           WHERE owner=? AND chat=? AND normalized=? AND topic<>?""",
+                        (self.owner, chat, name.casefold(), topic),
+                    ).fetchone()
+
                 row = db.execute(
                     "SELECT folder FROM forum_folders WHERE owner=? AND chat=? AND topic=? AND mode=?",
                     (self.owner, *key),
@@ -126,19 +143,16 @@ class ForumTopics:
                         not preferred
                         or preferred.rstrip(". ") != preferred
                         or validate_title(preferred) != preferred
+                        or taken(preferred)
                     ):
                         raise sqlite3.DatabaseError("invalid_topic_folder")
                 else:
-                    suffix = 0
-                    base = preferred
-                    while db.execute(
-                        "SELECT 1 FROM forum_folders WHERE owner=? AND chat=? AND mode=? AND normalized=?",
-                        (self.owner, chat, mode, preferred.casefold()),
-                    ).fetchone():
+                    marker = f" ({topic})"
+                    base = preferred if preferred.endswith(marker) else preferred + marker
+                    suffix = 1 if base == preferred else 0
+                    while taken(preferred):
                         suffix += 1
-                        preferred = f"{base} ({topic})" + (
-                            f"_{suffix}" if suffix > 1 else ""
-                        )
+                        preferred = base if suffix == 1 else f"{base}_{suffix}"
                     if not reserve:
                         self._put(self.previews, (key, title), preferred, 256)
                         return preferred
@@ -170,6 +184,11 @@ class ForumTopics:
 
     async def page(self, chat, query="", offset=0, *, topic=None):
         """Expose numeric offsets only for cursors returned by this account."""
+        # Bare numbers are also valid titles. Look up the exact ID separately
+        # from Telegram's text search and keep the latter's cursor unchanged.
+        exact = None
+        if not offset and re.fullmatch(r"[0-9]+", query) and 0 < int(query) < 2**31:
+            exact = await self.page(chat, topic=int(query))
         async with self.lock:
             if not self.current():
                 raise ValueError("user_session_closed")
@@ -179,6 +198,7 @@ class ForumTopics:
             if cached and cached[0] > monotonic():
                 return cached[1]
             cursor = None
+            included_id = None
             if offset:
                 # Accept only the token returned by a still-live predecessor.
                 prev = next(
@@ -191,7 +211,7 @@ class ForumTopics:
                 )
                 if not prev or prev[0] <= monotonic() or not prev[2]:
                     raise ValueError("invalid_offset")
-                cursor = prev[2]
+                cursor, included_id = prev[2:]
             else:
                 # Later pages can outlive page zero after a refresh or eviction.
                 # Their numeric offsets belong to the previous Telegram order.
@@ -236,6 +256,18 @@ class ForumTopics:
                 ][:100]
             if not self.current():
                 raise ValueError("user_session_closed")
+            if exact:
+                limited |= exact["limited"]
+                if exact["topics"]:
+                    included_id = exact["topics"][0]["id"]
+            if included_id:
+                if offset:
+                    rows = [row for row in rows if row[0] != included_id]
+                else:
+                    # Prefer a fresh title from this search to a cached ID reply.
+                    titles = dict(rows)
+                    name = titles.pop(included_id, exact["topics"][0]["name"])
+                    rows = [(included_id, name), *titles.items()]
             expiry = monotonic() + (60 if limited else 300)
             for tid, title in rows:
                 self._put(self.names, (chat, tid), (expiry, title))
@@ -245,7 +277,7 @@ class ForumTopics:
                 offset=next(self.offsets) if next_cursor else 0,
                 limited=limited,
             )
-            self._put(self.pages, key, (expiry, result, next_cursor), 64)
+            self._put(self.pages, key, (expiry, result, next_cursor, included_id), 64)
             return result
 
     async def resolve(self, chat, topic):
@@ -300,13 +332,13 @@ async def prepare_topic(client, app, node, message, *, reserve=False):
     mode = message.archive["mode"]
     # Avoid Telegram metadata RPCs for untracked downloads that need no title.
     track = getattr(getattr(node, "web_job", None), "ledger", None)
-    if not track and (not grouped or mode == "id"):
-        if grouped:
-            message.topic_folder = f"Topic_{topic}"
+    if not track and not grouped:
         return
     store = catalog(client)
-    message.topic_name = await store.resolve(chat, topic)
+    title = ""
+    if track or mode != "id":
+        title = message.topic_name = await store.resolve(chat, topic)
     if grouped:
         message.topic_folder = store.folder(
-            chat, topic, message.topic_name, message.archive["mode"], reserve=reserve
+            chat, topic, title, mode, reserve=reserve
         )

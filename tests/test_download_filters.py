@@ -306,6 +306,54 @@ class WebFilterTests(IpcFixture):
             with self.assertRaises(WebError):
                 await self.tasks.dispatch("topics", body)
 
+    async def test_numeric_topic_search_combines_id_and_paged_titles(self):
+        self.forum()
+        by_id = dict(id=2026, title="May 2026")
+        self.engine.forum_topics.side_effect = [
+            dict(topics=[by_id], next=None),
+            dict(topics=[dict(id=18, title="2026")], next="older"),
+            dict(topics=[by_id, dict(id=20, title="2026 archive")], next=None),
+            dict(topics=[], next=None),
+            dict(topics=[dict(id=18, title="2026")], next=None),
+            dict(topics=[dict(id=7, title="2147483648")], next=None),
+        ]
+
+        async def search(query, offset=0):
+            return await self.tasks.dispatch(
+                "topics", dict(peer="source", query=query, offset=offset)
+            )
+
+        exact = await search("#2026")
+        self.assertEqual(exact["topics"], [dict(id=2026, name="May 2026")])
+        self.assertEqual(self.engine.forum_topics.await_args.kwargs["ids"], [2026])
+        first = await search("2026")
+        self.assertEqual([t["id"] for t in first["topics"]], [2026, 18])
+        self.assertEqual(self.engine.forum_topics.await_args.kwargs["query"], "2026")
+        with self.assertRaises(WebError):
+            await search("#2026", first["offset"])
+        second = await search("2026", first["offset"])
+        self.assertEqual([t["id"] for t in second["topics"]], [20])
+        self.assertEqual(self.engine.forum_topics.await_args.kwargs["cursor"], "older")
+        self.assertEqual(await search("#2026"), exact)
+        self.assertEqual((await search("26"))["topics"], [dict(id=18, name="2026")])
+        self.assertEqual((await search("2147483648"))["topics"][0]["id"], 7)
+        with self.assertRaises(WebError):
+            await search("#2147483648")
+
+    async def test_numeric_search_prefers_updated_titles_and_survives_id_failure(self):
+        self.forum()
+        self.engine.forum_topics.side_effect = [
+            dict(topics=[dict(id=7, title="Prior title")], next=None),
+            dict(topics=[dict(id=7, title="Class 7")], next=None),
+            TimeoutError(),
+            dict(topics=[dict(id=8, title="2099")], next=None),
+        ]
+        page = await self.tasks.dispatch("topics", dict(peer="source", query="7"))
+        self.assertEqual(page["topics"], [dict(id=7, name="Class 7")])
+        page = await self.tasks.dispatch("topics", dict(peer="source", query="2099"))
+        self.assertEqual(page["topics"], [dict(id=8, name="2099")])
+        self.assertTrue(page["limited"])
+
     async def test_refreshed_topic_list_discards_only_its_older_pages(self):
         self.forum()
         self.engine.forum_topics.side_effect = [
@@ -358,12 +406,52 @@ class WebFilterTests(IpcFixture):
             )
             self.assertEqual(self.engine.forum_topics.await_count, 3)
 
+    async def test_global_filters_never_claim_topic_folders(self):
+        self.forum()
+        self.engine.forum_topics.return_value = dict(
+            topics=[dict(id=tid, title="Forest") for tid in (42, 18)], next=None
+        )
+        self.engine.content = [
+            forum_row(101, 42),
+            forum_row(102, 42, kind="audio"),
+            forum_row(103, 42, kind=None, text="text"),
+            forum_row(104, 18),
+        ]
+        self.app.media_types = ["video"]
+        self.app.file_formats["video"] = ["avi"]
+        self.app.enable_download_txt = False
+        archive = dict(mode="name", order=["topic"])
+        db = self.client.journal.db
+        catalog(self.client).folder(SRC, 42, "Forest", "name", reserve=False)
+        db.execute("""CREATE TRIGGER block_folder BEFORE INSERT ON forum_folders
+                      BEGIN SELECT RAISE(ABORT, 'write failed'); END""")
+        for mid in (101, 102, 103):
+            job = await self.produce(msg=mid, archive=archive)
+            await self.drain()
+            self.assertEqual(job.snapshot()["results"]["filtered"], 1)
+        self.engine.download.assert_not_awaited()
+        db.execute("DROP TRIGGER block_folder")
+        job = await self.produce(msg=101, archive=archive)
+        await self.drain()
+        self.assertEqual(self.tasks.ledger.lookup(job.history, 101)["reason"], "format")
+        self.assertEqual(db.execute("SELECT * FROM forum_folders").fetchall(), [])
+        self.app.file_formats["video"] = ["all"]
+        job = await self.produce(msg=104, archive=archive)
+        await self.drain()
+        self.assertEqual(self.tasks.ledger.lookup(job.history, 104)["path"], "Forest/104.mp4")
+
+    def legacy_folder(self, topic, folder, mode="name"):
+        # Existing journals can contain any title, even another topic's ID path.
+        store = catalog(self.client)
+        store.folder(SRC, 1, "General", "name", reserve=False)
+        self.client.journal.db.execute(
+            "INSERT INTO forum_folders VALUES(?,?,?,?,?,?)",
+            (store.owner, SRC, topic, mode, folder, folder.casefold()),
+        )
+
     async def test_folder_failure_stops_text_and_media_until_retry(self):
         self.forum()
-        store = catalog(self.client)
-        self.assertEqual(
-            store.folder(SRC, 5, "Topic_42", "name", reserve=True), "Topic_42"
-        )
+        self.legacy_folder(5, "Topic_42")
         self.engine.content = [
             forum_row(101, 42, kind=None, text="text"),
             forum_row(102, 42),
@@ -521,8 +609,8 @@ class WebFilterTests(IpcFixture):
 
     async def test_read_only_journal_never_reserves_a_conflicting_topic_fallback(self):
         self.forum()
+        self.legacy_folder(5, "Topic_42")
         cache = catalog(self.client)
-        cache.folder(SRC, 5, "Topic_42", "name", reserve=True)
         db = self.client.journal.db
         db.execute("PRAGMA query_only = ON")
         try:
@@ -534,6 +622,54 @@ class WebFilterTests(IpcFixture):
         finally:
             db.execute("PRAGMA query_only = OFF")
         self.assertEqual(cache.folder(SRC, 42, "Books", "name", reserve=True), "Books")
+
+    async def test_topic_folders_disambiguate_across_modes_and_restart(self):
+        self.forum()
+        self.legacy_folder(5, "Topic_42")
+        self.engine.content = [forum_row(101, 42)]
+        job = await self.produce(msg=101, archive=dict(mode="id", order=["topic"]))
+        await self.drain()
+        item = self.tasks.ledger.lookup(job.history, 101)
+        self.assertEqual(item["path"], "Topic_42 (42)/101.mp4")
+        self.assertTrue((Path(self.app.save_path) / item["path"]).is_file())
+        self.client.topic_catalog = None
+
+        def assign(tid, title, mode):
+            return catalog(self.client).folder(SRC, tid, title, mode, reserve=True)
+
+        self.assertEqual(assign(5, "renamed", "name"), "Topic_42")
+        self.assertEqual(assign(42, "", "id"), "Topic_42 (42)")
+        # Earlier ID-only runs never recorded a mapping.
+        self.assertEqual(assign(6, "topic_7", "name"), "topic_7 (6)")
+        self.assertEqual(assign(7, "", "id"), "Topic_7")
+        self.assertEqual(assign(7, "Topic_7", "name"), "Topic_7")
+        self.assertEqual(assign(8, "forest (18)", "name"), "forest (18)")
+        self.assertEqual(assign(18, "Forest", "both"), "Forest (18)_2")
+        self.assertEqual(assign(19, "Books", "both"), "Books (19)")
+        self.assertEqual(assign(20, "Books (19)", "name"), "Books (19) (20)")
+
+    async def test_conflicting_legacy_records_cannot_mix_more_files(self):
+        self.forum()
+        self.legacy_folder(5, "Forest (42)")
+        self.legacy_folder(42, "forest (42)", "both")
+        cache = catalog(self.client)
+        for tid, mode in [(5, "name"), (42, "both")]:
+            with self.assertRaisesRegex(ValueError, "topic_folder_unavailable"):
+                cache.folder(SRC, tid, "Renamed", mode, reserve=True)
+
+    async def test_id_only_without_web_history_checks_mappings_without_title_rpc(self):
+        from types import SimpleNamespace
+
+        from module.forum_topics import prepare_topic
+        from module.user_message import UserMessage
+
+        self.forum()
+        self.legacy_folder(5, "Topic_42")
+        node = SimpleNamespace(archive=dict(mode="id", order=["topic"]))
+        message = UserMessage(forum_row(101, 42))
+        await prepare_topic(self.client, self.app, node, message, reserve=True)
+        self.assertEqual(message.topic_folder, "Topic_42 (42)")
+        self.engine.forum_topics.assert_not_awaited()
 
     async def test_names_survive_restart_and_fallback(self):
         self.forum()
