@@ -112,8 +112,10 @@ export function settingsText(t) {
       )
     )
       return t('validate.exists');
-    if (![row.from, row.to, row.limit].every((x) => /^\d{0,10}$/.test(x) && +x < 2147483648))
-      return t('validate.range');
+    // The checkpoint after the final possible message is persisted only by the scanner.
+    const atEnd = row.from === '2147483648' && original?.id === row.id && original.from === row.from;
+    const inRange = (x) => /^\d{0,10}$/.test(x) && +x < 2147483648;
+    if ((!atEnd && !inRange(row.from)) || !inRange(row.to) || !inRange(row.limit)) return t('validate.range');
     if (
       +row.to > 0 &&
       +row.from > +row.to &&

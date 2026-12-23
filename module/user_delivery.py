@@ -398,12 +398,7 @@ async def run_upload_history(client, app, node, rule, download, save_text):
                 yield item
 
     async def scan():
-        async for row in client.history(
-            node.source_id,
-            cursor=rule.last_read_message_id,
-            end=node.end_offset_id,
-            limit=node.limit,
-        ):
+        async for row in rule.scan_history(client, node):
             if not app.need_skip_message(rule, row.id):
                 yield row
 

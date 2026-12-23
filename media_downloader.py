@@ -715,10 +715,7 @@ async def download_chat_task(
             save_msg_to_file,
         )
     begin_history(node, source, chat_download_config.download_filter, "channel")
-    messages_iter = client.history(
-        node.source_id or node.chat_id, limit=node.limit, end=node.end_offset_id,
-        cursor=chat_download_config.last_read_message_id,ascending=True,
-    )
+    messages_iter = chat_download_config.scan_history(client, node)
 
     chat_download_config.node = node
 

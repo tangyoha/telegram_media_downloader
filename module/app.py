@@ -380,6 +380,10 @@ class LimitCall:
 class ChatDownloadConfig:
     """Chat Message Download Status"""
 
+    # The inclusive cursor one past the last possible Telegram message is a
+    # local checkpoint only. Never submit this value as a 32-bit IPC ID.
+    HISTORY_END = 2**31
+
     def __init__(self):
         self.ids_to_retry_dict: dict = {}
 
@@ -394,6 +398,19 @@ class ChatDownloadConfig:
         self.need_check: bool = False
         self.upload_telegram_chat_id: Union[int, str] = None
         self.node: TaskNode = TaskNode(0)
+
+    async def scan_history(self, client, node: TaskNode):
+        """Stop at the terminal checkpoint without suppressing pending retries."""
+        if self.last_read_message_id == self.HISTORY_END:
+            return
+        async for row in client.history(
+            node.source_id or node.chat_id,
+            cursor=self.last_read_message_id,
+            end=node.end_offset_id,
+            limit=node.limit,
+            ascending=True,
+        ):
+            yield row
 
 
 def get_config(config, key, default=None, val_type=str, verbose=True):
@@ -785,9 +802,13 @@ class Application:
                 item.get("download_filter"), "download_filter"
             )
             self.chat_download_config[runtime_peer(item["chat_id"])] = value
-            if any(
-                type(i) is not int or not 0 <= i < 2**31
-                for i in (value.last_read_message_id, value.end_message_id, value.limit)
+            if (
+                type(value.last_read_message_id) is not int
+                or not 0 <= value.last_read_message_id <= value.HISTORY_END
+                or any(
+                    type(i) is not int or not 0 <= i < 2**31
+                    for i in (value.end_message_id, value.limit)
+                )
             ):
                 raise ConfigError("Invalid history range or limit")
 
