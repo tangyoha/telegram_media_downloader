@@ -134,22 +134,36 @@ def receipt(app, node, message, status, filename=None, size=0):
         record(node, message, "failed", "failed")
 
 
+async def single_caption(client, app, node, message, expression):
+    """Use a verified sibling for filtering and naming, never a prior task's cache."""
+    message.download_caption = message.caption
+    if (
+        message.media_group_id
+        and not message.caption
+        and (
+            "caption" in getattr(app, "file_name_prefix", ())
+            or re.search(r"\bcaption\b", re.sub(r"'[^']*'", "", expression or ""))
+        )
+        and eligible(node, message)
+    ):
+        from module.user_delivery import album_context
+
+        provider = await album_context(client, node, [message], local_download=True)
+        if provider:
+            message.download_caption = provider.caption
+    return message.download_caption
+
+
 async def single_allowed(client, app, node, message, expression):
     """Apply an explicit Web rule with the same album caption as a channel scan."""
     await prepare_topic(client, app, node, message)
+    if isinstance(message, UserMessage):
+        await single_caption(client, app, node, message, expression)
     if not expression:
         return True
     if not isinstance(message, UserMessage) or not eligible(node, message):
         rejected(node, message, "unsupported")
         return False
-    provider = message
-    if message.media_group_id and not message.caption:
-        from module.user_delivery import album_context
-
-        provider = (
-            await album_context(client, node, [message], local_download=True) or message
-        )
-    message.download_caption = provider.caption
     metadata = MetaData()
     set_meta_data(metadata, message, message.download_caption)
     engine = app.download_filter

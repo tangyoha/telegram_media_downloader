@@ -368,6 +368,10 @@ class WebDownloads:
                     logger.warning("Ignored invalid local Web download record")
                     self._delete(token)
                     continue
+                # Older requests omitted the default archive. Validate the old
+                # digest before merging them with explicit history retries.
+                if "archive" not in spec:
+                    spec["archive"] = archive_spec(self.app)
                 fingerprint = task_fingerprint(spec)
                 if not self.local or saved != policy:
                     blocked = "recovery_changed"
@@ -399,10 +403,10 @@ class WebDownloads:
                     else:
                         capacity -= 1
                 self.db.execute(
-                    """UPDATE web_downloads SET fingerprint=?,paused=?,global_pause=0,
+                    """UPDATE web_downloads SET spec=?,fingerprint=?,paused=?,global_pause=0,
                        blocked=?,tries=? WHERE owner=? AND token=?""",
-                    (fingerprint, int(pending.paused), pending.blocked, pending.tries,
-                     self.owner, pending.token),
+                    (json.dumps(pending.spec, sort_keys=True), fingerprint,
+                     int(pending.paused), pending.blocked, pending.tries, self.owner, pending.token),
                 )
             keys = self.db.execute(
                 "SELECT request_key,token FROM web_download_keys WHERE owner=? ORDER BY rowid",

@@ -10,8 +10,8 @@ from pathlib import Path
 
 from loguru import logger
 
-from module.app import ChatDownloadConfig, TaskNode, TaskType
-from module.download_results import begin_history, single_allowed
+from module.app import ChatDownloadConfig, DownloadStatus, TaskNode, TaskType
+from module.download_results import begin_history, receipt, single_allowed
 from module.task_history import TaskHistory
 from module.web_history import history_request, topic_request
 from module.forum_topics import archive_spec, valid_archive
@@ -453,6 +453,7 @@ class TaskRegistry:
     async def _produce(self, job):
         spec = job.request
         n = job.node
+        verified = None
         try:
             n.source_topic_id = spec.get("topic")
             await n.wait_resume()
@@ -491,9 +492,12 @@ class TaskRegistry:
                 if job.pending:
                     job.pending.pin_source(src.id, message)
                 begin_history(n, src, job.expression, "one")
+                verified = message
                 if not await single_allowed(self.client, self.app, n, message, job.expression):
                     n.is_running = True
                     job.finish_download()
+                    return
+                if n.is_stop_transmission or self.closing or not self.app.is_running:
                     return
                 if not await self.enqueue(message, n):
                     transfers = getattr(self.app, "web_transfers", None)
@@ -537,6 +541,12 @@ class TaskRegistry:
         except Exception as exc:
             if n.is_stop_transmission or self.closing or not self.app.is_running:
                 return
+            # Only settle a verified single that never reached a consumer.
+            if verified is not None and not (
+                n.total_task or n.total_download_task or n.filtered_before_queue
+            ):
+                n.total_task += 1
+                receipt(self.app, n, verified, DownloadStatus.FailedDownload)
             n.scan_failed(exc.code if isinstance(exc, WebError) else user_problem(exc))
             if (
                 job.recovered
@@ -644,8 +654,8 @@ class TaskRegistry:
         if "archive" in body and not valid_archive(archive):
             raise WebError("invalid_task")
         spec = self._spec(request)
-        if archive:
-            spec["archive"] = archive
+        if spec["kind"] == "download":
+            spec["archive"] = archive or archive_spec(self.app)
         if expression:
             spec["filter"] = expression
         key = digest(body["key"])

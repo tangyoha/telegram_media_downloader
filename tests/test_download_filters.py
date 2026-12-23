@@ -1,5 +1,6 @@
 """Exercise real Web producers, queue accounting, filters and SQLite together offline."""
 
+import asyncio
 import json
 from types import SimpleNamespace
 from uuid import uuid4
@@ -7,11 +8,12 @@ from unittest.mock import AsyncMock, patch
 from pathlib import Path
 
 from module.config_yaml import ConfigError
-from module.forum_topics import catalog, folder_name
+from module.forum_topics import archive_spec, catalog, folder_name
 from tests.test_topics import forum_row
 
 import media_downloader as md
 from module.web_history import _link
+from module.web_downloads import digest
 from module.web_login import WebError
 from module.web_settings import apply_patch, _view
 from module.web_tasks import TaskRegistry
@@ -194,6 +196,151 @@ class WebFilterTests(IpcFixture):
         await self.drain()
         self.assertEqual(retry.snapshot()["results"]["saved"], 1)
         self.assertEqual(await self.tasks.dispatch("history", request), response)
+
+    async def test_history_retry_reuses_active_download_with_default_archive(self):
+        self.app.file_path_prefix = ["topic", "media_type"]
+        self.app.topic_folder_format = "id"
+        previous = await self.produce(msg=8, filter="id > 8")
+        body = dict(kind="download", peer=SRC, key=uuid4().hex, msg=8)
+        current = self.tasks._create(body)
+        await self.tasks.jobs[current["id"]].runner
+        retry = dict(
+            action="retry", history=previous.history, confirm=True, ids=[8], key=uuid4().hex
+        )
+        expected = dict(ids=[current["id"]], failed=[])
+        self.assertEqual(await self.tasks.dispatch("history", retry), expected)
+        self.assertEqual(self.tasks._create(dict(body, archive=archive_spec(self.app))), current)
+        other = dict(body, archive=dict(order=["media_type"], mode="id"))
+        with self.assertRaisesRegex(WebError, "idempotency_conflict"):
+            self.tasks._create(other)
+        separate = self.tasks._create(dict(other, key=uuid4().hex))
+        self.assertNotEqual(separate, current)
+        await self.tasks.jobs[separate["id"]].runner
+        self.assertEqual(len(self.tasks._active()), 2)
+        self.assertEqual(md.queue.qsize(), 2)
+
+    async def test_legacy_archive_aliases_restore_once_with_both_keys(self):
+        db = self.client.journal.db
+        archive = archive_spec(self.app)
+        bodies = [
+            dict(kind="download", peer=SRC, key=uuid4().hex, msg=8),
+            dict(kind="download", peer=SRC, key=uuid4().hex, msg=8, archive=archive),
+        ]
+        for i, body in enumerate(bodies):
+            job = self.tasks.jobs[self.tasks._create(dict(body, msg=10 + i))["id"]]
+            spec = dict(body, end=8)
+            del spec["key"]
+            db.execute(
+                "UPDATE web_downloads SET spec=?,fingerprint=?,paused=? WHERE token=?",
+                (json.dumps(spec), digest(dict(spec, peer=str(SRC))), i, job.pending.token),
+            )
+        for _ in range(2):
+            await self.tasks.close()
+            self.tasks = TaskRegistry(
+                self.app, self.client, md.add_download_task, md.download_chat_task
+            )
+            self.addAsyncCleanup(self.tasks.close)
+            await self.tasks.start()
+            (restored,) = self.tasks.jobs.values()
+            self.assertEqual(restored.state, "paused")
+            for body in bodies:
+                self.assertEqual(self.tasks._create(body), {"id": restored.id})
+
+    async def test_unfiltered_album_retry_uses_the_previewed_caption(self):
+        self.app.file_name_prefix = ["message_id", "caption"]
+        self.engine.content = [
+            row(8, group_id="45", text="album/title"), row(9, group_id="45", text="")
+        ]
+        previous = await self.produce(range="channel", confirm=True, filter="id == 8")
+        await self.drain()
+        store = self.tasks.ledger
+        preview = store.lookup(previous.history, 9)["path"]
+        self.assertEqual(Path(preview).name, "9 - album_title.mp4")
+        self.app.caption_name_dict.clear()
+        result = await self.tasks.dispatch(
+            "history",
+            dict(action="retry", history=previous.history, confirm=True, ids=[9], key=uuid4().hex),
+        )
+        retry = self.tasks.jobs[result["ids"][0]]
+        await retry.runner
+        await self.drain()
+        self.assertEqual(store.lookup(retry.history, 9)["path"], preview)
+        self.assertTrue((Path(self.app.save_path) / preview).is_file())
+        self.engine.album.assert_awaited_once_with(SRC, 9)
+
+    async def test_album_without_caption_ignores_cached_caption(self):
+        self.app.file_name_prefix = ["message_id", "caption"]
+        self.app.set_caption_name("source", "45", "old")
+        self.engine.content = [row(8, group_id="45", text="")]
+        job = await self.produce(msg=8)
+        await self.drain()
+        path = self.tasks.ledger.lookup(job.history, 8)["path"]
+        self.assertEqual(Path(path).name, "8.mp4")
+        self.engine.album.assert_awaited_once()
+
+    async def test_no_album_lookup_if_filter_and_naming_do_not_use_caption(self):
+        self.engine.content = [row(8, group_id="45", text="")]
+        await self.produce(msg=8, filter="file_size < 1MB && file_name != 'caption'")
+        await self.drain()
+        self.engine.album.assert_not_awaited()
+
+    async def test_changed_album_before_enqueue_has_one_retryable_failure(self):
+        self.engine.content = [row(8, group_id="45", text="")]
+        self.engine.album.side_effect = None
+        self.engine.album.return_value = [dict(self.engine.content[0], edit_date=1)]
+        body = dict(kind="download", peer=SRC, key=uuid4().hex, msg=8, filter="caption != 'ad'")
+        job = self.tasks.jobs[self.tasks._create(body)["id"]]
+        await job.runner
+        self.assertEqual(job.error, "source_changed")
+        self.assertTrue(md.queue.empty())
+        run = self.tasks.ledger.get(job.history)
+        self.assertEqual((run["msg"], run["results"]["failed"]), (8, 1))
+        self.assertEqual((job.snapshot()["files"], job.snapshot()["failed"]), (1, 1))
+        self.assertEqual(job.node.total_download_task, 1)
+        self.assertIsNone(job.pending)
+        result = await self.tasks.dispatch(
+            "history",
+            dict(action="retry", history=job.history, confirm=True, ids=[8], key=uuid4().hex),
+        )
+        retry = self.tasks.jobs[result["ids"][0]]
+        await retry.runner
+        await self.drain()
+        self.assertEqual(retry.snapshot()["results"]["saved"], 1)
+
+    async def test_accepted_message_is_only_settled_by_the_consumer(self):
+        async def after_enqueue(message, node):
+            await md.add_download_task(message, node)
+            raise RuntimeError("producer error")
+
+        self.tasks.enqueue = after_enqueue
+        body = dict(kind="download", peer=SRC, key=uuid4().hex, msg=8)
+        job = self.tasks.jobs[self.tasks._create(body)["id"]]
+        await job.runner
+        self.assertEqual(job.snapshot()["results"]["failed"], 0)
+        await self.drain()
+        self.assertEqual(job.node.total_task, 1)
+        self.assertEqual(job.node.total_download_task, 1)
+        self.assertEqual(job.snapshot()["results"]["saved"], 1)
+
+    async def test_stop_and_cancel_before_enqueue_do_not_record_failures(self):
+        async def stop(message, node):
+            node.stop_transmission()
+            raise ValueError("source_changed")
+
+        body = dict(kind="download", peer=SRC, key=uuid4().hex, msg=8)
+        self.tasks.enqueue = stop
+        stopped = self.tasks.jobs[self.tasks._create(body)["id"]]
+        await stopped.runner
+        self.assertEqual(stopped.state, "stopped")
+        self.tasks.enqueue = AsyncMock(side_effect=asyncio.CancelledError)
+        cancelled = self.tasks.jobs[
+            self.tasks._create(dict(body, key=uuid4().hex, filter="id == 8"))["id"]
+        ]
+        with self.assertRaises(asyncio.CancelledError):
+            await cancelled.runner
+        for job in (stopped, cancelled):
+            self.assertEqual(job.snapshot()["results"]["failed"], 0)
+            self.assertEqual(job.snapshot()["failed"], 0)
 
     async def test_single_rule_survives_restart(self):
         expression = "file_size < 1MB"
