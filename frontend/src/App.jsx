@@ -9,9 +9,10 @@ import { ProxyDialog, cleanProxy } from './Proxy';
 import Auth, { Unlock } from './Auth';
 import { useQrLogin } from './useQrLogin';
 import Tasks from './Tasks';
-import { validate, hasDiff } from './settingsModel';
-import { kindName } from './jobs';
-import { api, describe } from './api';
+import { hasDiff } from './settingsModel';
+import { taskKinds } from './jobs';
+import { api } from './api';
+import { LanguageProvider, useI18n } from './I18n';
 import './ui.css';
 import './settings-base.css';
 import './theme.css';
@@ -22,19 +23,27 @@ import './tasks.css';
 import './mobile.css';
 import './interactions.css';
 import './live.css';
+import './language.css';
 const appRoot = document.getElementById('app');
 const first = appRoot.dataset.start || 'login';
 const parseRoute = () => {
   const [page, child] = location.hash.slice(1).split('/');
   if (page === 'login') return { page };
   if (page === 'settings') return { page, child: pages.some(([p]) => p === child) ? child : 'account' };
-  if (page === 'tasks') return { page, child: Object.hasOwn(kindName, child) ? child : 'all' };
+  if (page === 'tasks') return { page, child: taskKinds.includes(child) ? child : 'all' };
   if (first === 'login') return { page: first };
   return { page: first, child: first === 'settings' ? 'account' : 'all' };
 };
 const initial = parseRoute();
 const path = (r) => '#' + r.page + (r.child ? '/' + r.child : '');
 function App() {
+  const {
+    t,
+    describe,
+    jobs: { kindLabels },
+    settingsText: { validate },
+  } = useI18n();
+
   const [route, routeTo] = useState(initial),
     [state, updateState] = useState(null),
     [config, setConfig] = useState(null),
@@ -59,11 +68,12 @@ function App() {
     signed = state?.phase === 'connected',
     identity = state?.account,
     dirty = settings && hasDiff(draft, settings),
-    feedback = describe(error);
+    feedback = describe(error),
+    noticeText = toast ? t(toast.key, { kind: kindLabels[toast.kind], channel: toast.channel }) : '';
   const qr = useQrLogin({
     state,
     busy,
-    feedback,
+    hasError: !!error,
     perform,
     updateState,
     enabled:
@@ -296,7 +306,7 @@ function App() {
       const saved = await api('settings', { revision: config.revision, patch });
       load(saved);
       if (!signed && ['proxy', 'appId', 'apiHash'].some((key) => key in patch)) qr.allow();
-      notify(saved.restart ? '已保存，请重启下载器以应用更改' : '设置已保存');
+      notify({ key: saved.restart ? 'notice.restart' : 'notice.saved' });
     });
   }
   async function save() {
@@ -307,7 +317,10 @@ function App() {
     if (hasDiff(edited.proxy, settings.proxy)) edited.proxy = cleanProxy(edited.proxy);
     const patch = Object.fromEntries(
       Object.entries(edited).filter(
-        ([k, v]) => hasDiff(settings[k], v) && (!['apiHash', 'botToken', 'webSecret'].includes(k) || v),
+        ([k, v]) =>
+          !['limits', 'prefetchLimit', 'connectionLimit', 'autoSchedule'].includes(k) &&
+          hasDiff(settings[k], v) &&
+          (!['apiHash', 'botToken', 'webSecret'].includes(k) || v),
       ),
     );
     return commit(patch);
@@ -344,14 +357,16 @@ function App() {
     if (state && route.page === 'login' && !quick && !exit) showError('');
   }, [state?.phase, state?.attempt, state?.step, state?.error]);
   useEffect(() => {
-    document.title =
-      (!config
-        ? '管理页'
-        : route.page === 'login'
-          ? '登录'
-          : route.page === 'tasks'
-            ? '任务进度'
-            : '设置') + ' · Telegram Media Downloader';
+    const page = !config
+      ? 'nav.console'
+      : route.page === 'login'
+        ? 'nav.signIn'
+        : route.page === 'tasks'
+          ? 'nav.progress'
+          : 'nav.settings';
+    document.title = t(page) + ' · Telegram Media Downloader';
+  }, [route.page, !!config, t]);
+  useEffect(() => {
     window.scrollTo(0, 0);
     if (route.page !== 'login') document.querySelector('main h1')?.focus({ preventScroll: true });
   }, [route.page, route.child, !!config]);
@@ -417,15 +432,9 @@ function App() {
               ready={queue.ready}
               selection={queue.selection}
               dispatch={queue.dispatch}
-              {...{ settings, busy, notify, toast }}
+              {...{ settings, busy, notify, noticeText }}
               feedback={exit ? '' : feedback}
-              syncMessage={
-                disconnected
-                  ? queue.delayed
-                    ? '操作已确认，等待同步'
-                    : '暂时无法连接下载器，正在重试…'
-                  : ''
-              }
+              syncMessage={disconnected ? (queue.delayed ? t('notice.sync') : t('notice.reconnect')) : ''}
               clearError={() => showError('')}
               goSettings={(k) => go('settings', k)}
             />
@@ -457,9 +466,9 @@ function App() {
       )}
       {leave && (
         <Confirm
-          title="保存本次更改？"
+          title={t('leave.title')}
           close={() => leaving(null)}
-          label="保存并离开"
+          label={t('leave.save')}
           extra={
             <button
               className="btn plain"
@@ -469,7 +478,7 @@ function App() {
                 applyNav(leave);
               }}
             >
-              放弃更改
+              {t('common.discard')}
             </button>
           }
           confirm={async () => {
@@ -477,13 +486,13 @@ function App() {
             if (await save()) applyNav(leave);
           }}
         >
-          设置中还有未保存的更改。保存后会更新 config.yaml。
+          {t('leave.help')}
         </Confirm>
       )}
       {exit && (
         <Confirm
-          title="锁定管理页？"
-          label="锁定"
+          title={t('lock.title')}
+          label={t('lock.action')}
           disabled={busy}
           close={() => {
             if (working.current) return;
@@ -492,22 +501,23 @@ function App() {
           }}
           confirm={logoutDone}
         >
-          当前浏览器将需要重新解锁。{dirty ? '未保存的设置将丢失。' : ''}后台下载和已经保存的 Telegram
-          登录不受影响。
+          {t('lock.help')} {dirty && t('lock.unsaved')}
           {feedback && <span className="form-error">{feedback}</span>}
         </Confirm>
       )}
       {disconnected && (
         <div className="network-notice" role="alert">
-          {queue.delayed ? '操作已确认，等待同步' : '暂时无法连接下载器，正在重试…'}
+          {queue.delayed ? t('notice.sync') : t('notice.reconnect')}
         </div>
       )}
-      <Feedback notice={toast} notify={notify} resume={queue.resume} />
+      <Feedback notice={toast} text={noticeText} notify={notify} resume={queue.resume} />
     </>
   );
 }
 createRoot(appRoot).render(
   <Tooltip.Provider delay={430} closeDelay={0} timeout={300}>
-    <App />
+    <LanguageProvider>
+      <App />
+    </LanguageProvider>
   </Tooltip.Provider>,
 );

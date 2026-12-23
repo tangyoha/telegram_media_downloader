@@ -141,6 +141,10 @@ def _view(doc):
     view = dict(
         lang=app.language.name,
         aligoAvailable=aligo_available(),
+        # The Web UI formats these read-only limits in the browser's language.
+        # Keep the original display string for older clients.
+        prefetchLimit=app.max_download_task,
+        connectionLimit=app.max_concurrent_transmissions,
         limits=(
             f"同时下载 1 个文件，每个任务最多预取 {app.max_download_task} 个文件，"
             f"连接上限 {app.max_concurrent_transmissions}"

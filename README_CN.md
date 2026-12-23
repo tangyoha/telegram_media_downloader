@@ -41,6 +41,10 @@
 
 ![Web 任务列表与下载详情，使用示例数据](./screenshot/task-queue.png)
 
+**Web 新版预览（v3.0.0 之后的版本）** 任务队列铺满窗口。桌面端的列表和右侧详情各自滚动，顶部工具栏始终可见。
+
+Web 界面默认跟随浏览器语言，支持简体中文、英语、俄语和乌克兰语。登录前后都能在右上角切换语言。选择只保存在当前浏览器，选「跟随浏览器」即可恢复自动识别。
+
 | 你想做什么 | 从哪里开始 |
 | --- | --- |
 | 下载一条消息，查看进度，暂停或继续 | 打开 Web，在「新建任务」中粘贴消息链接 |
@@ -241,7 +245,7 @@ proxy:
 | `date_format`、`enable_download_txt` | 设置[日期格式](https://docs.python.org/zh-cn/3/library/datetime.html#strftime-and-strptime-format-codes)，按需另存消息文字 |
 | `telegram_forward_mode`、`forward_limit` | 复制 `copy` 或原样转发 `forward`，默认每分钟上限为 33 次 |
 | `web_host`、`web_port`、`hide_file_name` | 配置管理页监听地址、端口和文件名显示 |
-| `language`、`log_level` | 程序语言支持 `EN`、`ZH`、`RU`、`UA`，可单独设置日志级别 |
+| `language`、`log_level` | 下载器和 Bot 消息支持 `EN`、`ZH`、`RU`、`UA`，与 Web 界面语言独立。日志级别可单独设置 |
 
 网盘配置放在 `upload_drive` 下。开启 `enable_upload_file`，设置 `remote_dir` 和 `upload_adapter`。可选 [rclone](https://github.com/tangyoha/telegram_media_downloader/wiki/Rclone)（检查 `rclone_path`）或另装 `aligo`。`before_upload_file_zip` 在独立临时目录压缩文件。`after_upload_file_delete` 默认关闭，开启后仅在确认上传成功时清理。rclone 遇到无法核对的同名文件会保留本地副本。
 

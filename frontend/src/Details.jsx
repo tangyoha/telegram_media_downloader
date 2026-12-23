@@ -1,20 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { X, Trash2, Square, ChevronDown, ArrowDown, Clock3, ChevronRight } from 'lucide-react';
 import { IconButton, Confirm, ErrorLine } from './Controls';
-import {
-  actionFor,
-  actions,
-  title,
-  sourceLabels,
-  percent,
-  pair,
-  speed,
-  bytes,
-  remaining,
-  deliveryLabel,
-} from './jobs';
-import { pendingVerification, when } from './jobs';
-import { describe } from './api';
+import { actionFor, pendingVerification } from './jobs';
+import { useI18n } from './I18n';
 import { FileArt, Track, Status, actionIcon } from './Parts';
 function Row({ k, children }) {
   return (
@@ -36,6 +24,12 @@ export default function Details({
   busy,
   clearError,
 }) {
+  const {
+    t,
+    describe,
+    jobs: { actions, title, sourceLabels, percent, pair, speed, bytes, remaining, deliveryLabel, when },
+  } = useI18n();
+
   const [confirm, ask] = useState(null);
   const file = j.kind === 'download',
     listen = j.kind === 'listen',
@@ -43,8 +37,9 @@ export default function Details({
     active = j.state === 'active';
   const action = actionFor(j),
     Action = actionIcon[action];
-  const remove = j.actions.includes('remove'),
-    danger = remove ? '移除记录' : listen ? '停止监听' : '停止任务';
+  const remove = j.actions.includes('remove');
+  const actionLabel = (action) =>
+    action === 'remove' ? t('details.remove') : listen ? t('details.stopListener') : t('details.stop');
   const destructive = remove ? 'remove' : j.actions.includes('stop') ? 'stop' : null;
   const valid =
     confirm && confirm.id === j.id && confirm.action === destructive && confirm.version === j.version;
@@ -75,12 +70,12 @@ export default function Details({
     }
   }, [mobile, close]);
   const content = (
-    <section className="details" aria-label="已选任务">
+    <section className="details" aria-label={t('details.selected')}>
       <header>
-        <h2 tabIndex={-1}>任务详情</h2>
-        <IconButton label="关闭详情" icon={X} onClick={close} />
+        <h2 tabIndex={-1}>{t('details.title')}</h2>
+        <IconButton label={t('details.close')} icon={X} onClick={close} />
       </header>
-      <div className="detail-scroll" data-base-ui-swipe-ignore="">
+      <div className="detail-scroll" data-base-ui-swipe-ignore="" tabIndex={0}>
         <div className="detail-id">
           <FileArt job={j} />
           <div>
@@ -93,7 +88,7 @@ export default function Details({
             <ErrorLine>{(!confirm && !mobile && feedback) || describe(j.error)}</ErrorLine>
             {checkProxy && !feedback && (
               <button className="link-btn" onClick={proxy}>
-                检查代理设置
+                {t('details.proxy')}
                 <ChevronRight size={15} />
               </button>
             )}
@@ -101,9 +96,9 @@ export default function Details({
         )}
         <div className="detail-meter">
           <div className="detail-numbers">
-            <strong>{file ? pair(j) : '已转发 ' + j.done + ' 条'}</strong>
+            <strong>{file ? pair(j) : t('tasks.forwarded', { n: j.done })}</strong>
             {showProgress && <b>{percent(j)}</b>}
-            {!file && j.skipped > 0 && <span>跳过 {j.skipped} 条</span>}
+            {!file && j.skipped > 0 && <span>{t('tasks.skipped', { n: j.skipped })}</span>}
           </div>
           {showProgress && <Track job={j} />}
           {file && active && (
@@ -115,55 +110,59 @@ export default function Details({
               {j.rate > 0 && j.total > j.done && (
                 <span>
                   <Clock3 size={14} />
-                  剩余 {remaining(j)}
+                  {t('eta.left', { time: remaining(j) })}
                 </span>
               )}
             </div>
           )}
-          {file && j.state === 'waiting' && <p>等待下载器开始处理。</p>}
-          {file && pending && <p>已保留任务记录。继续时会先核验磁盘上的分片，再显示进度。</p>}
-          {file && held && !['done', 'stopped', 'failure'].includes(j.state) && (
-            <p>下载队列已暂停，恢复队列后才会下载。</p>
-          )}
+          {file && j.state === 'waiting' && <p>{t('details.wait')}</p>}
+          {file && pending && <p>{t('details.verify')}</p>}
+          {file && held && !['done', 'stopped', 'failure'].includes(j.state) && <p>{t('tasks.held')}</p>}
           {!file && (
             <p>
-              {listen && active && !j.error ? '等待新消息 · ' : ''}
-              {j.last != null ? '上次活动 ' + when(j.last) : '尚无活动记录'}
+              {listen && active && !j.error ? t('listener.ready') + ' · ' : ''}
+              {j.last != null ? t('details.last', { time: when(j.last) }) : t('details.idle')}
             </p>
           )}
         </div>
         <dl className="keyvals">
-          <Row k="任务来源">{sourceLabels[j.from]}</Row>
-          <Row k="来源频道">{j.channel}</Row>
+          <Row k={t('tasks.source')}>{sourceLabels[j.from]}</Row>
+          <Row k={t('details.source')}>{j.channel}</Row>
           {!listen && j.msg > 0 && (
-            <Row k="消息 ID">
+            <Row k={t('details.message')}>
               #{j.msg}
               {j.end && j.msg !== j.end ? ' – #' + j.end : ''}
             </Row>
           )}
           {file ? (
-            <Row k="已验证">{pending ? '待核验' : j.verified ? bytes(j.verified) : '—'}</Row>
+            <Row k={t('details.verified')}>
+              {pending ? t('tasks.unverified') : j.verified ? bytes(j.verified) : '—'}
+            </Row>
           ) : (
             <>
-              <Row k="目标频道">{j.dest}</Row>
-              <Row k="投递方式">{deliveryLabel(j)}</Row>
-              {listen && <Row k="最近检查">{j.cursor != null ? '#' + j.cursor : '等待新消息'}</Row>}
+              <Row k={t('details.target')}>{j.dest}</Row>
+              <Row k={t('details.delivery')}>{deliveryLabel(j)}</Row>
+              {listen && (
+                <Row k={t('details.checked')}>
+                  {j.cursor != null ? '#' + j.cursor : t('listener.ready')}
+                </Row>
+              )}
             </>
           )}
         </dl>
         <details className="diagnostic" open={j.state === 'failure' || undefined}>
           <summary>
-            更多信息
+            {t('details.more')}
             <ChevronDown size={16} />
           </summary>
           <dl className="keyvals">
             {file && (
-              <Row k="已完成文件">
+              <Row k={t('details.files')}>
                 {j.completed} / {j.files}
               </Row>
             )}
-            <Row k="任务重试">{j.tries} 次</Row>
-            <Row k="跳过 / 失败">
+            <Row k={t('details.retries')}>{t('details.retryCount', { n: j.tries })}</Row>
+            <Row k={t('details.skipped')}>
               {j.skipped} / {j.failed}
             </Row>
           </dl>
@@ -176,14 +175,14 @@ export default function Details({
             disabled={!ready}
             onClick={() => {
               clearError();
-              ask({ id: j.id, version: j.version, action: destructive, label: danger });
+              ask({ id: j.id, version: j.version, action: destructive });
             }}
           >
             {remove ? <Trash2 size={16} /> : <Square size={15} />}
-            {danger}
+            {actionLabel(destructive)}
           </button>
         ) : (
-          <span className="owner-token">{sourceLabels[j.from]} 任务</span>
+          <span className="owner-token">{t('details.owner', { source: sourceLabels[j.from] })}</span>
         )}
         {action ? (
           <button className="btn primary" disabled={!ready} onClick={() => change(j, action)}>
@@ -192,14 +191,20 @@ export default function Details({
           </button>
         ) : (
           <button className="btn plain" onClick={close}>
-            关闭
+            {t('common.close')}
           </button>
         )}
       </footer>
       {confirm && (
         <Confirm
-          title={confirm.label + '？'}
-          label={confirm.label}
+          title={
+            confirm.action === 'remove'
+              ? t('details.confirmRemove')
+              : listen
+                ? t('details.confirmStopListener')
+                : t('details.confirmStop')
+          }
+          label={actionLabel(confirm.action)}
           danger
           disabled={!ready || !valid}
           close={() => {
@@ -216,14 +221,12 @@ export default function Details({
           }}
         >
           {confirm.action === 'remove'
-            ? '仅从当前列表移除记录，已保存的文件会保留。'
+            ? t('details.keepFiles')
             : listen
-              ? '将移除这条监听规则。已经转发的消息会保留。'
-              : '已完成的内容会保留，未开始的部分将取消。'}
+              ? t('details.keepSent')
+              : t('details.keepDone')}
           <ErrorLine>
-            {!valid
-              ? '任务状态已改变，请关闭后重新确认。'
-              : feedback || (!ready && !busy && '正在等待任务同步。')}
+            {!valid ? t('details.changed') : feedback || (!ready && !busy && t('details.sync'))}
           </ErrorLine>
         </Confirm>
       )}
