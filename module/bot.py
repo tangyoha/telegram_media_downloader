@@ -17,7 +17,7 @@ from loguru import logger
 from pyrogram import types
 from pyrogram.handlers import CallbackQueryHandler, MessageHandler
 from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup
-from module.config_yaml import config_yaml
+from module.config_yaml import config_yaml, peer_key
 
 import utils
 from module.app import (
@@ -32,7 +32,7 @@ from module.filter import Filter
 from module.language import Language, _t
 from module.state_files import atomic_yaml
 from module.user_client import RustUserClient, delivery_feedback, operator_can_access, user_problem
-from module.user_delivery import batches, forward_batch
+from module.user_delivery import album_context, batches, forward_batch
 from module.user_listeners import ListenerStore
 from module.topic_scope import batch_link, resolve_topic, scope_label
 from module.pyrogram_extension import (
@@ -41,7 +41,7 @@ from module.pyrogram_extension import (
     retry,
     set_meta_data,
 )
-from utils.format import replace_date_time
+from utils.format import replace_date_time, validate_title
 from utils.meta_data import MetaData
 
 # pylint: disable = C0301, R0902
@@ -140,6 +140,25 @@ class DownloadBot:
                 self.producers.discard(task)
 
         return MessageHandler(guarded, filters=pyrogram.filters.private & filters)
+
+    def download_rule(self, source, link_peer=None, command_filter=None):
+        """Combine limits for this request without borrowing a history cursor."""
+        filters = [self.app.bot_download_filter]
+        if source is not None:
+            peers = {
+                peer_key(peer)
+                for peer in (source.id, source.username, link_peer)
+                if peer is not None
+            }
+            filters.extend(
+                rule.download_filter
+                for peer, rule in self.app.chat_download_config.items()
+                if peer_key(peer) in peers
+            )
+        filters.append(command_filter)
+        rule = ChatDownloadConfig()
+        rule.download_filter = " && ".join(f"({expr})" for expr in filters if expr)
+        return rule
 
     async def may_read(self, chat, caller):
         if caller in self.allowed_user_ids and operator_can_access(
@@ -728,14 +747,51 @@ async def add_filter(client: pyrogram.Client, message: pyrogram.types.Message):
     )
 
 
+async def _direct_metadata(download_bot, message, rule, *, from_link):
+    """Match history filters without changing the message used for transfer."""
+    caption = getattr(message, "caption", None)
+    if (
+        from_link and not caption and message.media_group_id
+        and "caption" in rule.download_filter
+    ):
+        sibling = await album_context(
+            download_bot.client, TaskNode(message.chat.id), [message], local_download=True
+        )
+        if sibling:
+            caption = sibling.caption
+    metadata = MetaData()
+    set_meta_data(metadata, message, validate_title(caption) if caption else None)
+    if not from_link and getattr(message, "forward_from_chat", None):
+        # Telegram assigns a new ID and date to the copy in the Bot's inbox.
+        metadata.message_id = getattr(message, "forward_from_message_id", None)
+        metadata.message_date = getattr(message, "forward_date", None)
+    return metadata
+
+
 async def direct_download(
     download_bot: DownloadBot,
     chat_id: Union[str, int],
     message: pyrogram.types.Message,
     download_message: pyrogram.types.Message,
     client: pyrogram.Client = None,
+    *,
+    source=None,
+    link_peer=None,
 ):
     """Direct Download"""
+
+    rule = download_bot.download_rule(source, link_peer)
+    if rule.download_filter:
+        metadata = await _direct_metadata(
+            download_bot, download_message, rule, from_link=link_peer is not None
+        )
+        if not download_bot.app.exec_filter(rule, metadata):
+            await download_bot.bot.send_message(
+                message.from_user.id,
+                _t("Skipped by download filter"),
+                reply_to_message_id=message.id,
+            )
+            return
 
     replay_message = "Direct download..."
     last_reply_message = await download_bot.bot.send_message(
@@ -749,14 +805,14 @@ async def direct_download(
         replay_message=replay_message,
         limit=1,
         bot=download_bot.bot,
-        task_id=_bot.gen_task_id(),
+        task_id=download_bot.gen_task_id(),
     )
 
     node.client = client
 
-    _bot.add_task_node(node)
+    download_bot.add_task_node(node)
 
-    await _bot.add_download_task(
+    await download_bot.add_download_task(
         download_message,
         node,
     )
@@ -779,7 +835,10 @@ async def download_forward_media(
     """
 
     if message.media and getattr(message, message.media.value):
-        await direct_download(_bot, message.from_user.id, message, message, client)
+        await direct_download(
+            _bot, message.from_user.id, message, message, client,
+            source=getattr(message, "forward_from_chat", None),
+        )
         return
 
     await client.send_message(
@@ -832,7 +891,10 @@ async def download_from_link(client: pyrogram.Client, message: pyrogram.types.Me
                 _bot.client.get_messages, args=(entity.id, message_id)
             )
             if download_message:
-                await direct_download(_bot, entity.id, message, download_message)
+                await direct_download(
+                    _bot, entity.id, message, download_message,
+                    source=entity, link_peer=chat_id,
+                )
             else:
                 await client.send_message(
                     message.from_user.id,
@@ -905,9 +967,10 @@ async def download_from_bot(client: pyrogram.Client, message: pyrogram.types.Mes
                 return
             source_topic = await resolve_topic(_bot.client, entity, source)
             reply_message = f"from {entity.title} · {_t('Source topic')} {scope_label(source_topic)}\n"
-            chat_download_config = ChatDownloadConfig()
+            chat_download_config = _bot.download_rule(
+                entity, source.group_id, download_filter
+            )
             chat_download_config.last_read_message_id = start_offset_id
-            chat_download_config.download_filter = download_filter
             reply_message += (
                 f"download message id = {start_offset_id} - {end_offset_id} !"
             )

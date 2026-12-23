@@ -1,4 +1,4 @@
-# Rclone cloud uploads · 3.0.1
+# Rclone cloud uploads · 3.0.2
 
 [中文](https://github.com/tangyoha/telegram_media_downloader/wiki/如何使用Rclone上传网盘) · [Docker setup](https://github.com/tangyoha/telegram_media_downloader/wiki/Docker-English) · [Previous guide](https://github.com/tangyoha/telegram_media_downloader/wiki/Rclone/_history)
 

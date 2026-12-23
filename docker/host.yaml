@@ -2,7 +2,7 @@
 # docker compose --project-directory . -f docker/host.yaml on every command.
 services:
   telegram_media_downloader:
-    image: tangyoha/telegram_media_downloader:3.0.1
+    image: tangyoha/telegram_media_downloader:3.0.2
     build:
       context: .
       args:

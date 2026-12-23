@@ -26,6 +26,7 @@ from module.download_stat import begin_bot_attachment, update_download_status
 from module.language import _t
 from module.pyrogram_extension import (
     fetch_message,
+    filename_extension,
     get_extension,
     record_download_status,
     report_bot_download_status,
@@ -145,6 +146,7 @@ _FORMAT_ALIASES = {
     ("audio", "mpeg"): "mp3",
     ("audio", "mp4"): "m4a",
     ("audio", "x-wav"): "wav",
+    ("text", "plain"): "txt",
     ("video", "quicktime"): "mov",
     ("video", "x-matroska"): "mkv",
     ("video", "x-msvideo"): "avi",
@@ -164,8 +166,7 @@ def _can_download(
     allowed = {item.strip().lower().lstrip(".") for item in file_formats[_type]}
     if "all" in allowed:
         return True
-    name = getattr(media, "file_name", None)
-    extension = os.path.splitext(name)[1][1:].lower() if isinstance(name, str) else ""
+    extension = filename_extension(media)
     if extension and extension in allowed:
         return True
     subtype = (file_format or "").split(";", 1)[0].strip().lower()
@@ -965,6 +966,7 @@ def main():
     ready = False
     web = None
     terminate = False
+    sigterm_installed = False
 
     def request_stop():
         nonlocal terminate
@@ -980,15 +982,6 @@ def main():
             app.pre_run(prepare_cloud=False)
             web = init_web(app)
             first_run.announce(app, desktop=_DESKTOP)
-            if (
-                os.name == "posix"
-                and threading.current_thread() is threading.main_thread()
-            ):
-                app.loop.add_signal_handler(signal.SIGTERM, request_stop)
-            _run_tracked(web.controller.connect(client), control_tasks)
-            if terminate:
-                raise asyncio.CancelledError
-            app.pre_run()
         else:
             app.pre_run()
             try:
@@ -996,6 +989,17 @@ def main():
             except LoginRequired:
                 client.first_login()
                 _run_tracked(start_server(client), control_tasks)
+
+        # Docker stops both batch and Web jobs with SIGTERM. Keep the normal
+        # signal disposition during synchronous first login (loop not running).
+        if os.name == "posix" and threading.current_thread() is threading.main_thread():
+            app.loop.add_signal_handler(signal.SIGTERM, request_stop)
+            sigterm_installed = True
+        if web:
+            _run_tracked(web.controller.connect(client), control_tasks)
+            if terminate:
+                raise asyncio.CancelledError
+            app.pre_run()
         logger.success(_t("Successfully started (Press Ctrl+C to stop)"))
 
         if app.max_download_task < 1:
@@ -1035,12 +1039,9 @@ def main():
         app.is_running = False
         if transfers is not None:
             transfers.close()
+        if sigterm_installed:
+            app.loop.remove_signal_handler(signal.SIGTERM)
         if web:
-            if (
-                os.name == "posix"
-                and threading.current_thread() is threading.main_thread()
-            ):
-                app.loop.remove_signal_handler(signal.SIGTERM)
             try:
                 web.close()
             except (Exception, asyncio.CancelledError) as exc:

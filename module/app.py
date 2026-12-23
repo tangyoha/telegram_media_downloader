@@ -442,6 +442,7 @@ class Application:
         self.app_data_file: str = app_data_file
         self.application_name: str = application_name
         self.download_filter = Filter()
+        self.bot_download_filter = ""
         self.is_running = True
 
         self.total_download_task = 0
@@ -513,6 +514,16 @@ class Application:
         self.executor = ThreadPoolExecutor(
             min(32, (os.cpu_count() or 0) + 4), thread_name_prefix="multi_task"
         )
+
+    def _checked_filter(self, expression, name):
+        if expression is None:
+            return ""
+        if not isinstance(expression, str):
+            raise ConfigError(f"Invalid {name}")
+        expression = replace_date_time(expression)
+        if expression and not self.download_filter.validate_rule(expression)[0]:
+            raise ConfigError(f"Invalid {name}")
+        return expression
 
     # pylint: disable = R0915
     def assign_config(self, _config: dict) -> bool:
@@ -739,6 +750,9 @@ class Application:
             except ValueError:
                 pass
 
+        self.bot_download_filter = self._checked_filter(
+            _config.get("bot_download_filter"), "bot_download_filter"
+        )
         rows = chat_rules(_config)
         self.chat_download_config.clear()
         for item in rows:
@@ -747,20 +761,15 @@ class Application:
             value.end_message_id = item.get("end_message_id", 0)
             value.limit = item.get("limit", 0)
             value.upload_telegram_chat_id = runtime_peer(item.get("upload_telegram_chat_id"))
-            value.download_filter = item.get("download_filter", "")
+            value.download_filter = self._checked_filter(
+                item.get("download_filter"), "download_filter"
+            )
             self.chat_download_config[runtime_peer(item["chat_id"])] = value
             if any(
                 type(i) is not int or not 0 <= i < 2**31
                 for i in (value.last_read_message_id, value.end_message_id, value.limit)
             ):
                 raise ConfigError("Invalid history range or limit")
-            if value.download_filter is not None:
-                if not isinstance(value.download_filter, str):
-                    raise ConfigError("Invalid download_filter")
-            value.download_filter = replace_date_time(value.download_filter)
-            if value.download_filter:
-                if not self.download_filter.validate_rule(value.download_filter)[0]:
-                    raise ConfigError("Invalid download_filter")
 
         # Keep progress from either legacy location until data.yaml has been
         # successfully written. Do not mutate the caller's raw YAML on failure.
