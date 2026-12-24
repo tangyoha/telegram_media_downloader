@@ -41,7 +41,7 @@ from module.user_client import LoginRequired, RustUserClient, delivery_feedback,
 from module.user_message import UserMessage
 from module.topic_scope import eligible
 from module.web import init_web
-from module.web_transfers import WebTransfers, wait_for_bot_limit, wait_for_transfer
+from module.web_transfers import WebTransfers, bot_download, wait_for_bot_limit, wait_for_transfer
 from utils.log import LogFilter
 from utils.meta import print_meta
 from utils.meta_data import MetaData
@@ -62,6 +62,7 @@ app = Application(CONFIG_NAME, DATA_FILE_NAME, APPLICATION_NAME)
 
 queue: asyncio.Queue = asyncio.Queue(maxsize=100)
 RETRY_TIME_OUT = 3
+BOT_FLOOD_WAITS = (pyrogram.errors.FloodWait, pyrogram.errors.FloodPremiumWait)
 
 logging.getLogger("pyrogram.session.session").addFilter(LogFilter())
 logging.getLogger("pyrogram.client").addFilter(LogFilter())
@@ -422,7 +423,17 @@ async def _fetch_attachment(
     client: pyrogram.Client, message: pyrogram.types.Message, node: TaskNode
 ) -> pyrogram.types.Message | None:
     """Apply the queued identity and rule on every Bot file reference refresh."""
-    fresh = await fetch_message(client, message)
+    for _ in range(3):
+        await wait_for_transfer(node)
+        if node.is_stop_transmission:
+            return None
+        try:
+            fresh = await fetch_message(client, message)
+            break
+        except BOT_FLOOD_WAITS as wait_err:
+            await wait_for_bot_limit(node, wait_err.value)
+    else:
+        return None
     if node.attachment_check and not node.attachment_check(fresh):
         logger.warning("Bot attachment changed or no longer matches the download rule")
         return None
@@ -576,12 +587,13 @@ async def download_media(
             staging.mkdir(parents=True, exist_ok=True)
             with tempfile.TemporaryDirectory(dir=staging, prefix=".tmd-") as folder:
                 partial = Path(folder) / "attachment.bin"
-                downloaded = await client.download_media(
-                    message,
-                    file_name=str(partial),
-                    progress=update_download_status,
-                    progress_args=(message_id, ui_file_name, task_start_time, node, client),
-                )
+                with bot_download(node):
+                    downloaded = await client.download_media(
+                        message,
+                        file_name=str(partial),
+                        progress=update_download_status,
+                        progress_args=(message_id, ui_file_name, task_start_time, node, client),
+                    )
                 # Pyrogram can return None on stop, or finish without a callback.
                 if node.is_stop_transmission:
                     return DownloadStatus.FailedDownload, None
@@ -620,7 +632,7 @@ async def download_media(
                     f"Message[{message.id}]: "
                     f"{_t('file reference expired for 3 retries, download skipped.')}"
                 )
-        except pyrogram.errors.exceptions.flood_420.FloodWait as wait_err:
+        except BOT_FLOOD_WAITS as wait_err:
             logger.warning("Message[{}]: FlowWait {}", message.id, wait_err.value)
             await wait_for_bot_limit(node, wait_err.value)
         except TypeError:

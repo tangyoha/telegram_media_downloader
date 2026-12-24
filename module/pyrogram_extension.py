@@ -291,18 +291,24 @@ async def _report_bot_status(
 
 
 async def fetch_message(client: pyrogram.Client, message: pyrogram.types.Message):
-    """
-    This function retrieves a message from a specified chat using the Pyrogram library.
-     Args:
-        client (pyrogram.Client): A client instance created using Pyrogram.
-        message (pyrogram.types.Message): A message instance returned from Pyrogram.
-     Returns:
-        pyrogram.types.Message: A message object retrieved from the specified chat.
-    """
-    return await client.get_messages(
-        chat_id=message.chat.id,
-        message_ids=message.id,
-    )
+    """Fetch just the attachment, leaving FloodWait handling to the file queue."""
+    get_messages = client.get_messages
+    sdk = getattr(get_messages, "__self__", client)
+    if not isinstance(sdk, pyrogram.Client):
+        return await get_messages(chat_id=message.chat.id, message_ids=message.id)
+
+    # Pyrogram's get_messages hardcodes sleep_threshold=-1, including for
+    # replies. Use the same RPC with a per-request threshold and no reply walk.
+    raw = pyrogram.raw
+    peer = await sdk.resolve_peer(message.chat.id)
+    ids = [raw.types.InputMessageID(id=message.id)]
+    if isinstance(peer, raw.types.InputPeerChannel):
+        query = raw.functions.channels.GetMessages(channel=peer, id=ids)
+    else:
+        query = raw.functions.messages.GetMessages(id=ids)
+    result = await sdk.invoke(query, sleep_threshold=0)
+    messages = await pyrogram.utils.parse_messages(sdk, result, replies=0)
+    return messages[0] if messages else None
 
 
 async def retry(func: Callable, args: tuple = (), max_attempts=3, wait_second=15):

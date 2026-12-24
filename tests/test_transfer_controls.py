@@ -11,6 +11,9 @@ from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
 import media_downloader as md
+from pyrogram.file_id import FileType
+from pyrogram.session import Session
+
 from module import bot, cloud_drive
 from module.app import TaskNode
 from module.forum_topics import catalog
@@ -219,6 +222,108 @@ class TransferControls(IpcFixture):
         if self.bot.download_media.await_count == 1:
             raise md.pyrogram.errors.exceptions.bad_request_400.BadRequest()
         return await self.receive(msg, **kwargs)
+
+    def attach_sdk_download(self, invoke: Any) -> Any:
+        """Run Pyrogram's real file semaphore, progress callback and cleanup."""
+        sdk = md.pyrogram.Client("offline", in_memory=True)
+        file_id = NS(
+            file_type=FileType.DOCUMENT, media_id=42, access_hash=42,
+            file_reference=b"x", thumbnail_size="", dc_id=1,
+        )
+
+        async def download(msg: NS, *, file_name: str, progress: Any, progress_args: tuple) -> str:
+            path = Path(file_name)
+            return await sdk.handle_download((
+                file_id, str(path.parent), path.name, False, msg.document.file_size,
+                progress, progress_args,
+            ))
+
+        self.enterContext(patch("pyrogram.client.get_session", return_value=NS(invoke=invoke)))
+        self.bot.download_media = AsyncMock(side_effect=download)
+        return sdk
+
+    async def test_paused_sdk_semaphore_blocks_only_same_bot_until_resume(self) -> None:
+        queue = self.start_transfers()
+        first, second = self.attachment(), self.attachment(uid="next")
+        second.id += 1
+        self.bot.get_messages = AsyncMock(side_effect=[first, second])
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        async def invoke(*args: Any, **kwargs: Any) -> Any:
+            entered.set()
+            await release.wait()
+            return md.pyrogram.raw.types.upload.File(type=None, mtime=0, bytes=b"test")
+
+        sdk = self.attach_sdk_download(invoke)
+        await bot.download_forward_media(self.bot, first)
+        await asyncio.wait_for(entered.wait(), 2)
+        node = self.owner.task_node[1]
+        self.control(node.web_job, "pause")
+        await bot.download_forward_media(self.bot, second)
+        release.set()
+        web = await self.web_download(8)
+        for _ in range(20):
+            await checkpoint()
+        self.assertEqual(web.state, "done")
+        self.assertTrue(sdk.get_file_semaphore.locked())
+        self.bot.download_media.assert_awaited_once()
+        self.control(node.web_job, "resume")
+        await asyncio.wait_for(queue.join(), 2)
+        self.assertFalse(sdk.get_file_semaphore.locked())
+        self.assertEqual(node.success_download_task, 1)
+        self.assertEqual(self.owner.task_node[2].success_download_task, 1)
+
+    async def test_sdk_metadata_flood_parks_and_preserves_limit_after_stop(self) -> None:
+        queue = self.start_transfers()
+        sdk = md.pyrogram.Client("offline", in_memory=True, sleep_threshold=91)
+        sdk.is_connected = True
+        sdk.resolve_peer = AsyncMock(return_value=md.pyrogram.raw.types.InputPeerSelf())
+        started, entered = asyncio.Event(), asyncio.Event()
+        started.set()
+
+        async def send(*args: Any, **kwargs: Any) -> None:
+            entered.set()
+            raise md.pyrogram.errors.FloodWait(value=60)
+
+        sdk.session = NS(
+            is_started=started, WAIT_TIMEOUT=10, send=AsyncMock(side_effect=send), client=sdk
+        )
+        sdk.session.invoke = Session.invoke.__get__(sdk.session)
+        self.bot.get_messages = sdk.get_messages
+        await bot.download_forward_media(self.bot, self.attachment())
+        await asyncio.wait_for(entered.wait(), 2)
+        node = self.owner.task_node[1]
+        self.control(node.web_job, "pause")
+        web = await self.web_download(8)
+        for _ in range(20):
+            await checkpoint()
+        self.assertEqual(web.state, "done")
+        self.assertFalse(queue.owns_turn(node))
+        node.stop_transmission()
+        await bot.download_forward_media(self.bot, self.attachment())
+        for _ in range(10):
+            await checkpoint()
+        sdk.session.send.assert_awaited_once()
+        self.assertEqual(sdk.sleep_threshold, 91)
+        self.owner.task_node[2].stop_transmission()
+        await asyncio.wait_for(queue.join(), 2)
+
+    async def test_sdk_premium_wait_keeps_bot_cooldown(self) -> None:
+        queue = self.start_transfers()
+        invoke = AsyncMock(side_effect=md.pyrogram.errors.FloodPremiumWait(value=60))
+        self.attach_sdk_download(invoke)
+        self.bot.get_messages = AsyncMock(return_value=self.attachment())
+        await bot.download_forward_media(self.bot, self.attachment())
+        await bot.download_forward_media(self.bot, self.attachment())
+        web = await self.web_download(8)
+        for _ in range(20):
+            await checkpoint()
+        self.assertEqual(web.state, "done")
+        invoke.assert_awaited_once()
+        self.assertEqual(self.owner.task_node[1].web_job.state, "waiting")
+        for node in self.owner.task_node.values():
+            node.stop_transmission()
+        await asyncio.wait_for(queue.join(), 2)
 
     async def test_stop_flood_wait_frees_web_turn_but_keeps_bot_limit(self) -> None:
         queue = self.start_transfers()

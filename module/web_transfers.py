@@ -7,7 +7,7 @@ SDK retries. An acknowledged pause or a Bot FloodWait can park it mid-transfer.
 import asyncio
 import os
 from collections import deque
-from contextlib import asynccontextmanager, nullcontext
+from contextlib import asynccontextmanager, contextmanager, nullcontext
 from contextvars import Context, ContextVar
 from functools import partial
 
@@ -65,6 +65,23 @@ async def wait_for_bot_limit(node: TaskNode, seconds: float) -> None:
     await wait_for_transfer(node)
 
 
+@contextmanager
+def bot_download(node: TaskNode):
+    """Pyrogram holds its file semaphore even inside a parked progress callback."""
+    active = _current.get()
+    if not active or active[1].node is not node:
+        yield
+        return
+    queue, _ = active
+    key = id(node.client)
+    queue._bot_downloads[key] = node
+    try:
+        yield
+    finally:
+        del queue._bot_downloads[key]
+        queue._changed.set()
+
+
 class WebTransfers:
     """Shared by config, Bot and Web. Slots bound per-task read-ahead only."""
 
@@ -86,6 +103,7 @@ class WebTransfers:
         self._outputs = set()
         self._released = asyncio.Event()
         self._bot_limits: dict[int, asyncio.TimerHandle] = {}
+        self._bot_downloads: dict[int, TaskNode] = {}
 
     def defer_bot(self, client: object, seconds: float) -> None:
         """Block this Bot transport only. User-session links use a different client."""
@@ -217,7 +235,7 @@ class WebTransfers:
         self._admit()
 
     async def park(self, work):
-        """Called by the file itself only after leaving the active SDK call."""
+        """Yield at a safe boundary, including a paused Bot progress callback."""
         if self.closed or not self.running():
             raise asyncio.CancelledError
         work.gate.clear()
@@ -236,7 +254,8 @@ class WebTransfers:
         ):
             return
         for node in tuple(self._ready):
-            if id(node.client) in self._bot_limits:
+            key = id(node.client)
+            if key in self._bot_limits or self._bot_downloads.get(key, node) is not node:
                 continue
             work = self._active.get(node)
             if work and work.blocked & self._outputs:
