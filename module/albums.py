@@ -30,6 +30,7 @@ def observe_delivery(node: TaskNode, book: AlbumJournal, rows: Iterable[UserMess
                 scanned.add(row.id)
     book.merge(groups, scanned)
 
+
 class ManualHistory:
     """Check the requested range against actual reads, keeping the original send order."""
 

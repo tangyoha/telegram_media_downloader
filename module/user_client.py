@@ -4,6 +4,7 @@ import os
 import re
 import sys
 import time
+from collections.abc import Callable, Iterable
 from pathlib import Path
 
 from loguru import logger
@@ -20,6 +21,9 @@ from module.download_stat import (
     record_download_progress,
 )
 from module.user_message import Chat, UserMessage, SUPPORTED
+
+
+ReadObserver = Callable[[list[UserMessage]], None]
 
 
 _MESSAGE_ID_ERRORS = ("message_ids_empty", "message_id_invalid")
@@ -254,40 +258,52 @@ class RustUserClient:
             album and code == "no_album"
         )
 
-    async def _retry_rows(self, chat_id: int, ids: list[int]) -> list[dict | None]:
-        """Isolate invalid IDs while retaining missing retries in the checkpoint."""
+    async def _retry_rows(
+        self, chat_id: int, ids: list[int], observe: ReadObserver | None
+    ) -> list[UserMessage]:
+        """Publish each verified response before another RPC, even during a split."""
         try:
-            return await self.engine.messages(chat_id, ids)
+            rows = await self.engine.messages(chat_id, ids)
         except self._user_error as exc:
             if str(exc).lower() not in _MESSAGE_ID_ERRORS:
                 raise
             if len(ids) == 1:
-                return [None]
+                return []
+        else:
+            messages = [UserMessage(row) for row in rows if row is not None]
+            if any(row.chat.id != chat_id for row in messages):
+                raise ValueError("wrong_peer")
+            if observe is not None:
+                found = [row.id for row in messages]
+                if found != sorted(set(found)) or not set(found).issubset(ids):
+                    raise ValueError("source_changed")
+                observe(messages)
+            return messages
 
         mid = len(ids) // 2
-        left = await self._retry_rows(chat_id, ids[:mid])
-        right = await self._retry_rows(chat_id, ids[mid:])
+        left = await self._retry_rows(chat_id, ids[:mid], observe)
+        right = await self._retry_rows(chat_id, ids[mid:], observe)
         return left + right
 
-    async def get_messages(self, chat_id, message_ids):
-        single = isinstance(message_ids, int)
+    async def get_messages(
+        self, chat_id: str | int, message_ids: int | Iterable[int], *, observe: ReadObserver | None = None
+    ) -> UserMessage | list[UserMessage] | None:
         chat_id = await self._pin(chat_id)
-        identifiers = [message_ids] if single else list(message_ids)
+        if isinstance(message_ids, int):
+            rows = await self.engine.messages(chat_id, [message_ids])
+            if not rows or rows[0] is None:
+                return None
+            message = UserMessage(rows[0])
+            if message.chat.id != chat_id:
+                raise ValueError("wrong_peer")
+            return message
+
+        identifiers = list(message_ids)
         result = []
-        # Match the engine's read window so splitting a rejected batch never
-        # repeats unrelated successful RPCs. Single-message lookups stay strict.
+        # Retain the caller's delivery boundary while admitting smaller SDK reads.
         for pos in range(0, len(identifiers), 32):
             batch = identifiers[pos : pos + 32]
-            rows = (
-                await self.engine.messages(chat_id, batch)
-                if single
-                else await self._retry_rows(chat_id, batch)
-            )
-            result.extend(UserMessage(row) for row in rows if row is not None)
-        if any(row.chat.id != chat_id for row in result):
-            raise ValueError("wrong_peer")
-        if single:
-            return result[0] if result else None
+            result.extend(await self._retry_rows(chat_id, batch, observe))
         return result
 
     async def history(self, chat_id, *, cursor=0, end=0, ascending=True, limit=0):

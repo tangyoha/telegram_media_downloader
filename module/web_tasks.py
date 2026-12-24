@@ -495,7 +495,7 @@ class TaskRegistry:
         return src
 
     async def _resolve_name(self, job: Job, lookup: asyncio.Future) -> None:
-        """Only the registry owns the RPC. A stopped job discards its late result."""
+        """Discard late job results on stop. The client's normal peer binding still applies."""
         try:
             result = await self._source(job.node.chat_id)
         except asyncio.CancelledError:

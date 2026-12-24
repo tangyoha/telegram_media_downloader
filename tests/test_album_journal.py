@@ -14,7 +14,7 @@ from module.user_message import UserMessage
 from module.app import TaskNode
 from module.web_listeners import WebListeners
 from module.web_tasks import TaskRegistry
-from tests.test_user_ipc import DST, OWNER, SRC, IpcFixture, row
+from tests.test_user_ipc import DST, OWNER, SRC, Error, IpcFixture, row
 
 
 class SimulatedExit(BaseException):
@@ -114,6 +114,61 @@ class AlbumJournalTests(IpcFixture):
         self.assertEqual(node.listener_cursor, 7)
         self.assertFalse(self.sent())
         self.assertEqual(self.pending(), [8, 9])
+
+    async def test_unverified_retry_page_never_reaches_the_observer(self) -> None:
+        seen: list[list[UserMessage]] = []
+        first = row(8, group_id="42")
+        for invalid in (row(9, chat=DST), row(40), first):
+            with self.subTest(invalid=invalid["id"]):
+                self.engine.messages.side_effect = [[first, invalid] + [None] * 30]
+                with self.assertRaisesRegex(ValueError, "wrong_peer|source_changed"):
+                    await self.client.get_messages(SRC, range(8, 41), observe=seen.append)
+                self.assertFalse(seen)
+
+    async def test_timeout_after_first_sdk_page_preserves_legacy_album_members(self) -> None:
+        self.rule(last_read_message_id=41, end_message_id=41, upload_telegram_chat_id=DST)
+        ids = list(range(8, 41))
+        self.app.assign_app_data({"chat": [dict(chat_id="source", ids_to_retry=ids)]})
+        self.app.update_config()
+        a, b = [row(i, group_id="42") for i in (8, 9)]
+        self.engine.messages.side_effect = [[a, b] + [None] * 30, TimeoutError()]
+        await self.scan()
+        self.assertEqual(self.pending(), [8, 9])
+        self.assertFalse(self.sent())
+        await self.client.stop()
+        await self.connected()
+        self.app.load_config()
+        self.engine.content = [a]
+        await self.scan()
+        self.assertFalse(self.sent())
+        self.engine.content.append(b)
+        await self.scan()
+        self.assertEqual(self.sent(), [[8, 9]])
+
+    async def test_split_retry_persists_caption_before_the_other_half_times_out(self) -> None:
+        self.rule(last_read_message_id=14, end_message_id=14, download_filter="caption == 'ok' && id == 10")
+        ids = list(range(8, 14))
+        self.app.assign_app_data({"chat": [dict(chat_id="source", ids_to_retry=ids)]})
+        self.app.update_config()
+        a = row(8, group_id="42", text="ok")
+        b = row(10, group_id="42", text="")
+        self.engine.messages.side_effect = [
+            Error("message_id_invalid"), [a, None, b], TimeoutError()
+        ]
+        await self.scan()
+        self.assertTrue(md.queue.empty())
+        await self.client.stop()
+        await self.connected()
+        self.app.load_config()
+        self.engine.content = [b]
+        self.assertIn(10, (await self.scan()).ids_to_retry)
+        self.engine.content.insert(0, a)
+        await md.download_all_chat(self.client)
+        message, node = md.queue.get_nowait()
+        self.assertEqual(message.id, 10)
+        await md.consume_download(self.client, message, node)
+        md.queue.task_done()
+        self.assertTrue(md.queue.empty())
 
     def test_retry_page_write_failure_rolls_back_all_groups(self) -> None:
         book = AlbumJournal(self.client, "config", ("source", SRC, DST))

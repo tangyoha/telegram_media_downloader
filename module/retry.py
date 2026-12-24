@@ -163,13 +163,15 @@ class RetryScan:
         self._waiting = {}
         self._deadlines = []
 
-    async def _lookup(self, requested: list[int]) -> list[UserMessage]:
-        found = await self.client.get_messages(self.source, requested)
-        ids = [row.id for row in found]
-        if ids != sorted(set(ids)) or not set(ids).issubset(requested):
-            raise ValueError("source_changed")
-        self._identify(found)
-        return found
+    async def _lookup(
+        self, requested: list[int], observe: Callable[[list[UserMessage]], None] | None = None
+    ) -> list[UserMessage]:
+        def received(rows: list[UserMessage]) -> None:
+            self._identify(rows)
+            if observe is not None:
+                observe(rows)
+
+        return await self.client.get_messages(self.source, requested, observe=received)
 
     async def rows(
         self, observe: Callable[[list[UserMessage]], None]
@@ -187,8 +189,7 @@ class RetryScan:
             logger.info("{}...", _t("Downloading files failed during last run"))
         for start in range(0, len(older), 128):
             requested = older[start : start + 128]
-            found = await self._lookup(requested)
-            observe(found)
+            found = await self._lookup(requested, observe)
             node.pending_retry_ids.update(set(requested) - {row.id for row in found})
             for row in found:
                 yield row
