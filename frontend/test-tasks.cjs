@@ -279,6 +279,15 @@ module.exports = async function taskEdges({ page, visible, snap, languages }) {
   assert.equal(await blocked.textContent(), '请核对来源和目标');
   await ui('.details .detail-error').filter({ hasText: '恢复原来的来源和目标后重启' }).waitFor();
   assert.equal(await ui('.details .rec-deferred').textContent(), '待重试 3 条');
+  Object.assign(file, { error: 'album_incomplete', missingAlbumIds: [42, 71, 105] });
+  await sync();
+  const message = '相册缺少消息 #42, #71, #105，本组未发送。';
+  await ui('.details .detail-error').filter({ hasText: message }).waitFor();
+  assert.equal(await blocked.textContent(), message);
+  delete file.missingAlbumIds;
+  await sync();
+  await ui('.details .detail-error').filter({ hasText: '相册缺少消息，本组未发送。' }).waitFor();
+  assert.doesNotMatch(await blocked.textContent(), /\{ids\}/);
   file.error = 'configured_peer_changed';
   await sync();
   await ui('.details .detail-error').filter({ hasText: '用户名已指向其他聊天' }).waitFor();

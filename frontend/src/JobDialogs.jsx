@@ -57,19 +57,20 @@ export function NewTask({
   const normalize = (s) => String(s).trim().replace(/^@/, '').toLowerCase();
   const source = parsed?.peer || value;
   const saved = d && source && settings.chats?.find((c) => normalize(c.id) === normalize(source));
-  const topics = useTopics(d ? source : '');
+  const catalog = useTopics(d ? source : '');
   const archive =
     archiveChoice.value && normalize(archiveChoice.peer) === normalize(source)
       ? archiveChoice.value
       : archiveDefaults(settings);
   const topicRule = /\btopic_id\b/.test(filter);
-  const forumId = topics.forum ? topics.chatId : undefined;
+  const forumId = catalog.forum ? catalog.chatId : undefined;
   const topicSource = topicRule ? ruleSource.chatId ?? forumId : parsed?.topic ? forumId : undefined;
+  const stale = !!(topicRule && topicSource && catalog.chatId && topicSource !== catalog.chatId);
+  const topics = stale ? { ...catalog, stale, catalog: [] } : catalog;
   const changedSource =
     topicRule &&
     ruleSource.peer &&
-    (normalize(ruleSource.peer) !== normalize(source) ||
-      (ruleSource.chatId && forumId && ruleSource.chatId !== forumId));
+    (normalize(ruleSource.peer) !== normalize(source) || stale);
   const issue =
     !parsed && !peerOK(value)
       ? d && !whole
@@ -85,7 +86,7 @@ export function NewTask({
               ? t('create.loop')
               : '';
   const send = () => {
-    if (busy || issue) return;
+    if (busy || issue || (d && stale)) return;
     ask(false);
     const body = whole
       ? { kind, peer: value, range: 'channel', confirm: true }
@@ -108,7 +109,7 @@ export function NewTask({
   };
   function submit() {
     mark(true);
-    if (!issue) {
+    if (!issue && !(d && stale)) {
       if (d && !whole) send();
       else ask(true);
     }

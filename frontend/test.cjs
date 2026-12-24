@@ -597,6 +597,18 @@ async function test() {
     assert.equal((await rejected).status(), 409);
     await text('话题来源已更改。请重新输入来源并重新选择话题。');
     await page.locator('.tp-item').filter({ hasText: 'Old topic' }).waitFor();
+    // Retyping the same username must invalidate the first lookup immediately,
+    // including its selected ID even if the new forum has that same ID.
+    const sourceInput = page.locator('dialog input').first();
+    await sourceInput.fill('');
+    await sourceInput.fill('@nature_archive');
+    assert.equal(await page.locator('.tp-compose').count(), 0);
+    await page.getByText('下载话题', { exact: true }).click();
+    const reassigned = page.locator('.tp-row').filter({ hasText: '风光摄影' }).locator('input');
+    await reassigned.waitFor();
+    assert.equal(await reassigned.isChecked(), false);
+    assert.ok(await page.locator('dialog').last().locator('.modal-foot .primary').isDisabled());
+    await page.keyboard.press('Escape');
     await page.keyboard.press('Escape');
     await btn('新建任务');
     await btn('整个频道');

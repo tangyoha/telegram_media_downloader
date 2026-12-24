@@ -28,7 +28,7 @@ export default function Details({
 }) {
   const {
     t,
-    describe,
+    describeJob,
     jobs: {
       actions,
       title,
@@ -134,7 +134,7 @@ export default function Details({
         {!history && <PendingRetry job={j} />}
         {(j.error || (feedback && !confirm && !mobile)) && (
           <div className="detail-error">
-            <ErrorLine>{(!confirm && !mobile && feedback) || describe(j.error)}</ErrorLine>
+            <ErrorLine>{(!confirm && !mobile && feedback) || describeJob(j)}</ErrorLine>
             {checkProxy && !feedback && (
               <button className="link-btn" onClick={proxy}>
                 {t('details.proxy')}

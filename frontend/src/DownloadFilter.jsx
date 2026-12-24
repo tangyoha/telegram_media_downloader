@@ -230,6 +230,7 @@ export function FilterField({
         {dialog === 'long' && <ErrorLine>{t('filter.length')}</ErrorLine>}
         {dialog === 'editor' && (
           <FilterDialog
+            key={topics?.stale ? topics.chatId : undefined}
             value={value}
             apply={replace}
             close={() => show('')}
@@ -519,11 +520,33 @@ export function FilterDialog({
   const builder = useRef(null);
   const templateButton = useRef(null);
   // Keep the original bytes (including legacy syntax) until a visual edit actually occurs.
-  const [editor, setEditor] = useState(() => ({ draft: value, model: parse(value) }));
+  function makeEditor(draft, stale) {
+    const model = parse(draft);
+    // Topic IDs are local to a forum. Require a fresh choice in every
+    // affected row while keeping unrelated filter conditions intact.
+    if (stale && model) {
+      for (const row of model.rows) {
+        if (row.field === 'topic_id') row.value = ['==', '!='].includes(row.op) ? [] : '';
+      }
+    }
+    return { draft, model };
+  }
+  const [editor, setEditor] = useState(() => makeEditor(value, topics.stale));
+  const [source, rememberSource] = useState(topics.chatId);
   const { draft, model } = editor;
   const [visual, setVisual] = useState(!!model);
   const [menu, show] = useState(''),
     [backup, save] = useState(null);
+  // An inner picker can already have handed its selection to this dialog.
+  if (topics.chatId && topics.chatId !== source) {
+    rememberSource(topics.chatId);
+    if (source) {
+      setEditor(makeEditor(draft, true));
+      save(null);
+      show('');
+      setVisual(!!model);
+    }
+  }
   const invalid = visual && model.rows.some(error);
   const length = filterLength(draft);
   const long = length > maxFilterLength;

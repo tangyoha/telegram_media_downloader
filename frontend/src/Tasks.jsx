@@ -29,7 +29,7 @@ const empty = { query: '', source: 'all', status: 'all' };
 function Info({ job: j, restored }) {
   const {
     t,
-    describe,
+    describeJob,
     jobs: { status, pair, deliveryLabel, when, bytes, speed, stateLabels, percent, remaining },
   } = useI18n();
 
@@ -56,9 +56,7 @@ function Info({ job: j, restored }) {
             <CircleAlert size={14} />
             {j.error === 'retry_route_mismatch' || j.error === 'configured_peer_changed'
               ? t('records.checkRoute')
-              : j.error === 'album_incomplete' && j.missingAlbumIds?.length
-                ? t('error.album_incomplete', { ids: j.missingAlbumIds.map((id) => '#' + id).join(', ') })
-                : describe(j.error)}
+              : describeJob(j)}
           </span>
           <span>
             {j.pendingRetry > 0
@@ -184,7 +182,7 @@ function Info({ job: j, restored }) {
 function TaskRow({ job: j, change, blocked, selected, choose }) {
   const {
     t,
-    describe,
+    describeJob,
     jobs: { status, pair, deliveryLabel, title, sourceLabels, speed, kindLabels, progressNote },
   } = useI18n();
 
@@ -195,7 +193,7 @@ function TaskRow({ job: j, change, blocked, selected, choose }) {
     status(j),
     origin,
     isFile ? j.channel + (j.msg ? ' #' + j.msg : '') : deliveryLabel(j),
-    isFile ? describe(j.error) || pair(j) : t('tasks.forwarded', { n: j.done }),
+    isFile ? describeJob(j) || pair(j) : t('tasks.forwarded', { n: j.done }),
     note,
     isFile && j.state === 'active' && !note ? speed(j.rate) : null,
   ]

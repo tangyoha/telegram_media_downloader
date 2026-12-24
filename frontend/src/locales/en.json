@@ -480,6 +480,7 @@
   "error.task_expired": "The task record was removed. Nothing ran again. Check the result before resubmitting.",
   "error.idempotency_conflict": "This request was already submitted. Check the current task.",
   "error.album_incomplete": "Album not sent. Missing messages {ids}.",
+  "error.album_incomplete_no_ids": "Album not sent. Some messages are missing.",
   "error.album_pending": "The album is still uploading. Processing will continue shortly.",
   "error.wrong_secret": "Incorrect web password. Try again.",
   "error.too_many_attempts": "Too many attempts. Try again later.",

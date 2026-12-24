@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Hash,
   Search,
@@ -50,6 +50,8 @@ export function useTopics(source, forum) {
   const peer = source && peerOK(String(source)) && forum !== false ? String(source).trim() : '';
   const [data, set] = useState(null);
   const [attempt, retry] = useState(0);
+  // Clearing and retyping the same username starts a distinct lookup.
+  const lookup = useMemo(() => ({ peer, attempt }), [peer, attempt]);
   useEffect(() => {
     if (!peer) return;
     const controller = new AbortController();
@@ -57,31 +59,37 @@ export function useTopics(source, forum) {
     const timer = setTimeout(async () => {
       try {
         const page = await fetchPage(peer, '', 0, signal);
-        if (!signal.aborted) set({ ...page, peer, attempt, catalog: page.topics });
+        if (!signal.aborted) set({ ...page, lookup, catalog: page.topics });
       } catch {
-        if (!signal.aborted) set({ peer, attempt, failed: true });
+        if (!signal.aborted) set({ lookup, failed: true });
       }
     }, 400);
     return () => {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [peer, attempt]);
+  }, [peer, lookup]);
   const remember = useCallback(
     (items) =>
-      set((old) => (old?.peer === peer ? { ...old, catalog: merge(old.catalog || [], items) } : old)),
-    [peer],
+      set((old) => (old?.lookup === lookup ? { ...old, catalog: merge(old.catalog || [], items) } : old)),
+    [lookup],
   );
   return {
     peer,
     forum,
     remember,
     retry: () => retry((n) => n + 1),
-    ...(peer && data?.peer === peer && data.attempt === attempt ? data : { loading: !!peer }),
+    ...(peer && data?.lookup === lookup ? data : { loading: !!peer }),
   };
 }
 
-export function TopicPicker({ value, topics, apply, close, canClear = false, valid }) {
+export function TopicPicker({ topics, value, ...props }) {
+  const source = topics.chatId ?? topics.peer;
+  const [initial] = useState(source);
+  return <TopicDraft key={source} topics={topics} value={source === initial ? value : []} {...props} />;
+}
+
+function TopicDraft({ value, topics, apply, close, canClear = false, valid }) {
   const { t } = useI18n();
   const [draft, set] = useState(() => topicIds(value));
   const [search, type] = useState('');
@@ -357,7 +365,7 @@ export function TaskTopics({
     );
   if (!topics.forum) return null;
   const rule = topicSelection(filter);
-  const current = rule?.ids || [];
+  const current = topics.stale ? [] : rule?.ids || [];
   const ids = single ? (thread ? [thread] : []) : current;
   const items = ids.length
     ? ids.map((id) => topics.catalog?.find((item) => item.id === +id) || { id: +id })
