@@ -19,7 +19,7 @@
   <a href="https://t.me/TeegramMediaDownload">Telegram Community</a>
 </h3>
 
-> **Topic folders in this fork.** A forum group can use one download task and save files in separate `Topic name_ID` folders. See the [topic edition guide](./README_TOPIC.md) for setup and engine requirements.
+> **Topic-folder fork.** Add one forum group task and save filtered messages in separate topic folders. Read the [English project guide](./README_TOPIC_EN.md) or [中文项目说明](./README_TOPIC.md).
 
 Paste a Telegram message link into the web app to save photos, videos and files. You can also download channel history, send tasks to your own bot or upload files to cloud storage.
 
