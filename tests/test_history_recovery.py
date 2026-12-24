@@ -215,6 +215,46 @@ class PausedAliasTests(_HistoryFixture):
         self.assertTrue(md.queue.empty())
         self.engine.download.assert_awaited_once()
 
+    async def test_concurrent_resume_returns_the_job_that_absorbed_the_link(self) -> None:
+        link, numeric, proceed = await self.resolving_aliases()
+        self.pause(numeric)
+        unrelated = await self.create(peer=DST, msg=8)
+        self.pause(unrelated)
+        await self.resume(numeric)
+        request = dict(id=link.id, action="resume", version=link.snapshot()["version"])
+        waiting = asyncio.create_task(self.tasks.dispatch("control", request))
+        await asyncio.sleep(0)
+        self.assertFalse(waiting.done())
+        proceed.set()
+        result = await asyncio.wait_for(waiting, 2)
+        self.assertEqual(result, {"ok": True, "id": numeric.id})
+        await asyncio.wait_for(asyncio.gather(link.runner, numeric.runner), 2)
+        self.assertNotIn(link.id, self.tasks.jobs)
+        self.assertEqual(unrelated.state, "paused")
+        self.assertIs(await self.create(**self.link), numeric)
+        self.assertEqual(md.queue.qsize(), 1)
+        await md.consume_download(self.client, *md.queue.get_nowait())
+        self.engine.download.assert_awaited_once()
+        self.assertEqual(numeric.state, "done")
+        self.assertIsNone(link.history)
+        # A later command for an ID which no longer exists must still fail.
+        with self.assertRaisesRegex(WebError, "unknown_task"):
+            await self.tasks.dispatch("control", request)
+
+    async def test_resume_receipt_does_not_override_a_pause_after_merge(self) -> None:
+        link, numeric, proceed = await self.resolving_aliases()
+        self.pause(numeric)
+        await self.resume(numeric)
+        waiting = asyncio.create_task(self.resume(link))
+        await asyncio.sleep(0)
+        proceed.set()
+        await asyncio.sleep(0)
+        self.assertNotIn(link.id, self.tasks.jobs)
+        self.pause(numeric)
+        with self.assertRaisesRegex(WebError, "task_changed"):
+            await asyncio.wait_for(waiting, 2)
+        self.assertEqual(numeric.state, "paused")
+
     async def test_distinct_resolved_name_does_not_resume_a_paused_candidate(self) -> None:
         link = await self.create(link="https://t.me/target/8")
         self.pause(link)

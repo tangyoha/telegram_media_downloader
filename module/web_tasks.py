@@ -50,6 +50,7 @@ class Job:
         self.resolved = None
         self.source_ready = asyncio.Event()
         self.source_lookup: asyncio.Future[Chat | None] | None = None
+        self.merged_into: str | None = None
         self.pending = None
         self.ledger = None
         self.history = None
@@ -536,6 +537,8 @@ class TaskRegistry:
             self.downloads.join_unstarted(job.pending, other.pending, resume=wake)
             job.pending = None
         self._replace_job(job, other)
+        # Only callers already holding the retired job can see this receipt.
+        job.merged_into = other.id
         if resume:
             # Let a producer waiting at wait_resume() exit without enqueuing.
             job.node.stop_transmission()
@@ -931,7 +934,8 @@ class TaskRegistry:
             raise WebError("task_changed", 409)
         return job
 
-    async def _prepare_resume(self, data: dict) -> None:
+    async def _prepare_resume(self, data: dict) -> str | None:
+        """Return the surviving ID if the producer merged this request while we waited."""
         job = self.jobs.get(str(data.get("id")))
         if not job or not job.unstarted_name or job.node.source_id is not None:
             return
@@ -949,6 +953,13 @@ class TaskRegistry:
         except Exception as exc:
             raise WebError(user_problem(exc)) from None
         self._require_running()
+        if job.merged_into is not None:
+            # The merge has committed. Acknowledge it without applying another
+            # resume, which could undo a newer pause on the surviving job.
+            survivor = self.jobs.get(job.merged_into)
+            if not survivor or survivor.state not in ("waiting", "active", "done"):
+                raise WebError("task_changed", 409)
+            return survivor.id
         self._control_job(data)
         route = task_fingerprint(dict(job.request, peer=src.id))
         other = self._matching_job(job.fingerprint, route, exclude=job)
@@ -1024,7 +1035,9 @@ class TaskRegistry:
             return self._admit(*await self._prepare(data))
         if op == "control":
             if data.get("action") == "resume":
-                await self._prepare_resume(data)
+                merged = await self._prepare_resume(data)
+                if merged is not None:
+                    return {"ok": True, "id": merged}
             return self.control(data)
         if op != "tasks":
             raise WebError("invalid_request")
