@@ -64,13 +64,18 @@ export function NewTask({
       : archiveDefaults(settings);
   const topicRule = hasTopicRule(filter);
   const forumId = catalog.forum ? catalog.chatId : undefined;
-  const topicSource = topicRule ? ruleSource.chatId ?? forumId : parsed?.topic ? forumId : undefined;
-  const stale = !!(topicRule && topicSource && catalog.chatId && topicSource !== catalog.chatId);
-  const topics = stale ? { ...catalog, stale, catalog: [] } : catalog;
-  const changedSource =
-    topicRule &&
-    ruleSource.peer &&
-    (normalize(ruleSource.peer) !== normalize(source) || stale);
+  const changedPeer = !!ruleSource.peer && normalize(ruleSource.peer) !== normalize(source);
+  // A hand-written rule may precede discovery. Capture the first successful
+  // lookup for its own peer, never a later result for a different source.
+  if (topicRule && !ruleSource.chatId && !changedPeer && forumId) {
+    setRuleSource({ peer: source, chatId: forumId });
+  }
+  const topicSource = topicRule ? ruleSource.chatId : parsed?.topic ? forumId : undefined;
+  const stale = topicRule && (topicSource ? !!catalog.chatId && topicSource !== catalog.chatId : changedPeer);
+  // Without a catalog the editor can still ask for review using the peer
+  // label. Only a verified forum supplies a numeric ID for submission.
+  const topics = stale ? { ...catalog, stale, catalog: [], chatId: catalog.chatId ?? source } : catalog;
+  const changedSource = topicRule && (changedPeer || stale);
   const issue =
     !parsed && !peerOK(value)
       ? d && !whole

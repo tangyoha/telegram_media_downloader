@@ -652,6 +652,43 @@ async function test() {
     await page.keyboard.press('Escape');
     await btn('新建任务');
     await btn('整个频道');
+    // A manual rule is allowed while discovery is offline. Switching peers
+    // must require review even before the first successful lookup.
+    await page.route('**/api/tasks/topics', (route) =>
+      route.fulfill({ status: 503, json: { error: 'not_ready' } }), { times: 3 });
+    const retryTopics = page.locator('.df-create .note .link-btn');
+    await sourceInput.fill('@manual_forum');
+    await retryTopics.waitFor();
+    await btn('添加过滤器');
+    await btn('表达式');
+    await rawRule.fill('topic_id == 42');
+    await applyDialog();
+    await btn('创建任务');
+    await get('button', '开始下载').waitFor();
+    await page.keyboard.press('Escape');
+    await sourceInput.fill('@other_forum');
+    await retryTopics.waitFor();
+    await btn('创建任务');
+    assert.equal(await page.locator('dialog.confirm').count(), 0);
+    await sourceInput.fill('@manual_forum');
+    await retryTopics.waitFor();
+    await page.route('**/api/tasks/topics', (route) =>
+      route.fulfill({ json: { forum: true, chatId: -111, topics: [{ id: 42, name: 'Nature' }] } }),
+      { times: 1 });
+    await retryTopics.click();
+    await page.locator('.tp-item').filter({ hasText: 'Nature' }).waitFor();
+    await sourceInput.fill('');
+    await page.route('**/api/tasks/topics', (route) =>
+      route.fulfill({ json: { forum: true, chatId: -222, topics: [{ id: 42, name: 'Politics' }] } }),
+      { times: 1 });
+    await sourceInput.fill('@manual_forum');
+    await page.getByText('下载话题', { exact: true }).click();
+    const politics = page.locator('.tp-row').filter({ hasText: 'Politics' }).locator('input');
+    assert.equal(await politics.isChecked(), false);
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('Escape');
+    await btn('新建任务');
+    await btn('整个频道');
     // Real forum detection, filter producer and SQLite archive over HTTP.
     await page.locator('dialog input').first().fill('nature_archive');
     await page.getByText('下载话题', { exact: true }).click();
