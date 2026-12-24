@@ -32,7 +32,7 @@
 | Web 设置 | 没有话题目录选项 | 新增话题名_编号、仅编号、仅名称三种方式和目录预览，支持四种界面语言 |
 | 话题标题 | 原版引擎没有本功能所需的标题查询接口 | 增加配套引擎补丁，取不到标题时保留编号回退目录 |
 
-改动范围包括下载和目录记忆、设置界面和四种语言文案、构建后的网页资源、Telegram 话题标题引擎补丁、Windows x64 构建脚本及回归测试。
+改动范围包括下载和目录记忆、设置界面和四种语言文案、构建后的网页资源、Telegram 话题标题引擎补丁、Windows x64 构建脚本及回归测试。主要文件有 media_downloader.py、module/topic_folders.py、module/user_client.py、frontend/src/Settings.jsx、frontend/src/settingsModel.js、frontend/src/locales/、module/static/app/app.js、tools/topic-engine.patch、tools/build_topic_windows.py 和 tests/test_topic_folders.py。
 
 **验证结果**为 325 项 Python 测试通过、1 项因平台文件锁条件跳过，另有 212 个子测试通过。三种话题命名预览和四种界面语言的检查通过。有限的 Windows 论坛群试用中，已观察到 7 个有下载输出的话题目录。
 

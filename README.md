@@ -32,7 +32,7 @@ This fork is based on upstream master at commit [761c8b8](https://github.com/tan
 | Web settings | Has no topic-folder selector | Adds name_ID, ID-only and name-only modes with previews in four languages |
 | Topic title lookup | The original engine does not provide the needed title query | Adds a matching engine patch and keeps a numbered folder-name fallback |
 
-The main changes are in the downloader and folder persistence code, the Settings page and four locale files, the generated Web bundle, the paired Telegram engine patch, the Windows x64 build script and regression tests.
+The main changes are in the downloader and folder persistence code, the Settings page and four locale files, the generated Web bundle, the paired Telegram engine patch, the Windows x64 build script and regression tests. Key files are media_downloader.py, module/topic_folders.py, module/user_client.py, frontend/src/Settings.jsx, frontend/src/settingsModel.js, frontend/src/locales/, module/static/app/app.js, tools/topic-engine.patch, tools/build_topic_windows.py and tests/test_topic_folders.py.
 
 **Verification** includes 325 Python tests passed, 1 platform-specific test skipped and 212 passing subtests. Topic-path previews passed for all three naming modes and four interface languages. A limited Windows forum-group trial observed downloaded output in seven topic folders.
 
