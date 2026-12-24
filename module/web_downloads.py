@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import sqlite3
+from collections.abc import Iterable
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -247,15 +248,51 @@ class WebDownloads:
         with self._write():
             self._add_keys(token, [(key, fingerprint)])
 
-    def join_unstarted(self, pending, target):
-        """Move all keys, including evicted ones, before discarding an unstarted alias."""
+    def _move_alias(self, pending: PendingDownload, target: PendingDownload) -> None:
+        """Move even evicted keys with the fingerprint of their original request."""
+        self.db.execute(
+            """UPDATE web_download_keys SET token=?,request_fp=COALESCE(request_fp,?)
+               WHERE owner=? AND token=?""",
+            (target.token, task_fingerprint(pending.spec), self.owner, pending.token),
+        )
+        self._delete(pending.token)
+
+    def join_unstarted(
+        self, pending: PendingDownload, target: PendingDownload, *, resume: bool = False
+    ) -> None:
+        """Commit the alias and any explicit resume before waking either producer."""
         with self._write():
+            self._move_alias(pending, target)
+            if resume:
+                self._set_pause(False, (), token=target.token)
+
+    def _merge_restored(
+        self, first: PendingDownload, second: PendingDownload
+    ) -> PendingDownload:
+        """Keep the best verified record. A missing pin is not a conflicting pin."""
+        def evidence(item: PendingDownload) -> tuple[bool, bool, bool]:
+            return item.source is not None, item.output is not None, item.last_progress is not None
+
+        if evidence(second) > evidence(first):
+            first, second = second, first
+        first.paused |= second.paused
+        first.tries = max(first.tries, second.tries)
+        if second.blocked == "recovery_changed" or any(
+            old is not None and new is not None and old != new
+            for old, new in ((first.source, second.source), (first.output, second.output))
+        ):
+            first.blocked = "recovery_changed"
+        elif not first.blocked:
+            first.blocked = second.blocked
+        if not first.last_progress and second.last_progress:
+            first.last_progress = second.last_progress
             self.db.execute(
-                """UPDATE web_download_keys SET token=?,request_fp=COALESCE(request_fp,?)
-                   WHERE owner=? AND token=?""",
-                (target.token, task_fingerprint(pending.spec), self.owner, pending.token),
+                "INSERT OR REPLACE INTO web_download_progress(owner,token,done,total) "
+                "VALUES(?,?,?,?)",
+                (self.owner, first.token, *first.last_progress),
             )
-            self._delete(pending.token)
+        self._move_alias(second, first)
+        return first
 
     def create(self, spec, tries, keys=(), replace=None):
         if not self.local and not replace:
@@ -315,36 +352,43 @@ class WebDownloads:
             if changed.rowcount != 1:
                 raise WebError("task_changed", 409)
 
-    def set_pause(self, paused, snapshots, *, token=None):
+    def set_pause(
+        self, paused: bool, snapshots: Iterable[tuple[int, int, int]], *, token: int | None = None
+    ) -> None:
         """Commit the control and its display snapshot together, before pausing the worker."""
         with self._write():
-            if token is None:
-                self.db.execute(
-                    "UPDATE web_downloads SET global_pause=? WHERE owner=? AND blocked IS NULL",
-                    (int(paused), self.owner),
-                )
-            else:
-                result = self.db.execute(
-                    "UPDATE web_downloads SET paused=? WHERE owner=? AND token=?",
-                    (int(paused), self.owner, token),
-                )
-                if result.rowcount != 1:
-                    raise WebError("task_changed", 409)
-            if paused:
-                self.db.executemany(
-                    "INSERT OR REPLACE INTO web_download_progress(owner,token,done,total) "
-                    "VALUES(?,?,?,?)",
-                    ((self.owner, key, done, total) for key, done, total in snapshots
-                     if _valid_progress(done, total)),
-                )
-            else:
-                # Resuming one pause must not release the other.
-                self.db.execute(
-                    """DELETE FROM web_download_progress WHERE owner=? AND token IN (
-                        SELECT token FROM web_downloads
-                        WHERE owner=? AND paused=0 AND global_pause=0)""",
-                    (self.owner, self.owner),
-                )
+            self._set_pause(paused, snapshots, token=token)
+
+    def _set_pause(
+        self, paused: bool, snapshots: Iterable[tuple[int, int, int]], *, token: int | None
+    ) -> None:
+        if token is None:
+            self.db.execute(
+                "UPDATE web_downloads SET global_pause=? WHERE owner=? AND blocked IS NULL",
+                (int(paused), self.owner),
+            )
+        else:
+            result = self.db.execute(
+                "UPDATE web_downloads SET paused=? WHERE owner=? AND token=?",
+                (int(paused), self.owner, token),
+            )
+            if result.rowcount != 1:
+                raise WebError("task_changed", 409)
+        if paused:
+            self.db.executemany(
+                "INSERT OR REPLACE INTO web_download_progress(owner,token,done,total) "
+                "VALUES(?,?,?,?)",
+                ((self.owner, key, done, total) for key, done, total in snapshots
+                 if _valid_progress(done, total)),
+            )
+        else:
+            # Resuming one pause must not release the other.
+            self.db.execute(
+                """DELETE FROM web_download_progress WHERE owner=? AND token IN (
+                    SELECT token FROM web_downloads
+                    WHERE owner=? AND paused=0 AND global_pause=0)""",
+                (self.owner, self.owner),
+            )
 
     def _delete(self, token):
         self.db.execute(
@@ -425,26 +469,13 @@ class WebDownloads:
                 )
                 # Older workers could persist several spellings of one route.
                 # Coalesce before starting producers or updating the unique index.
-                previous = restored.get(route)
-                if previous:
-                    previous.paused |= bool(paused or held)
-                    previous.tries = max(previous.tries, tries)
-                    if (previous.source, previous.output) != (source, output):
-                        previous.blocked = "recovery_changed"
-                    elif blocked == "recovery_changed" or not previous.blocked:
-                        previous.blocked = blocked
-                    self.db.execute(
-                        """UPDATE web_download_keys SET token=?,request_fp=COALESCE(request_fp,?)
-                           WHERE owner=? AND token=?""",
-                        (previous.token, fingerprint, self.owner, token),
-                    )
-                    self._delete(token)
-                    continue
-                restored[route] = PendingDownload(
+                pending = PendingDownload(
                     self, token, spec, tries, bool(paused or held), source, output, blocked,
                     (done, total) if (paused or held) and _valid_progress(done, total) else None,
                     resolved_peer,
                 )
+                previous = restored.get(route)
+                restored[route] = self._merge_restored(previous, pending) if previous else pending
 
             for pending in restored.values():
                 fingerprint = task_fingerprint(pending.spec)

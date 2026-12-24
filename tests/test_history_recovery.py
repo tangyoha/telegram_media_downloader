@@ -2,17 +2,22 @@
 
 import asyncio
 from pathlib import Path
+from typing import Any
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
+from tmd_grammers import DownloadCancelled, Journal
+
 import media_downloader as md
+from module.download_stat import get_download_state, set_download_state
 from module.web_login import WebError
-from module.web_tasks import TaskRegistry
+from module.web_tasks import Job, TaskRegistry
+from module.web_transfers import WebTransfers
 from tests.test_user_ipc import DST, SRC, IpcFixture, row
 
 
-class HistoryRecoveryTests(IpcFixture):
-    async def asyncSetUp(self):
+class _HistoryFixture(IpcFixture):
+    async def asyncSetUp(self) -> None:
         await super().asyncSetUp()
         await self.connected()
         self.open()
@@ -24,14 +29,14 @@ class HistoryRecoveryTests(IpcFixture):
         )
         self.link = dict(link="https://t.me/source/8", key=uuid4().hex)
 
-    def open(self):
+    def open(self) -> None:
         self.tasks = TaskRegistry(
             self.app, self.client, md.add_download_task, md.download_chat_task
         )
         self.app.task_registry = self.tasks
         self.addAsyncCleanup(self.tasks.close)
 
-    async def restart(self):
+    async def restart(self) -> Job:
         await self.tasks.close()
         md.queue = asyncio.Queue(10)
         self.open()
@@ -39,18 +44,258 @@ class HistoryRecoveryTests(IpcFixture):
         (job,) = self.tasks.jobs.values()
         return job
 
-    async def create(self, **fields):
+    async def create(self, **fields: Any) -> Job:
         response = await self.tasks.dispatch(
             "create", {"key": uuid4().hex, "kind": "download", **fields}
         )
         return self.tasks.jobs[response["id"]]
 
-    def pause(self, job):
+    def pause(self, job: Job) -> None:
         self.tasks.control(dict(id=job.id, action="pause", version=job.snapshot()["version"]))
 
-    async def retry_history(self, **fields):
+    async def retry_history(self, **fields: Any) -> dict:
         return await self.tasks.dispatch("history", dict(self.retry, **fields))
 
+
+class PausedAliasTests(_HistoryFixture):
+    async def asyncSetUp(self) -> None:
+        self.enterContext(patch("tests.test_user_ipc.Log", Journal))
+        self.addCleanup(set_download_state, get_download_state())
+        await super().asyncSetUp()
+
+    async def paused_aliases(self) -> tuple[Job, Job]:
+        resolving, proceed = asyncio.Event(), asyncio.Event()
+        transferring, pause = asyncio.Event(), asyncio.Event()
+
+        async def resolve(key: str | int, **kwargs: Any) -> dict:
+            if key == "source":
+                resolving.set()
+                await proceed.wait()
+            return self.engine.resolve(key, **kwargs)
+
+        async def transfer(*args: Any, **kwargs: Any) -> Any:
+            if transferring.is_set():
+                return await self.engine.save(*args, **kwargs)
+            kwargs["progress"](2, 4)
+            transferring.set()
+            await pause.wait()
+            self.assertTrue(kwargs["cancelled"]())
+            raise DownloadCancelled("cancelled")
+
+        self.engine.resolve_chat.side_effect = resolve
+        self.engine.download.side_effect = transfer
+        self.queue = self.app.web_transfers = WebTransfers(
+            1, lambda message, node: md.consume_download(self.client, message, node)
+        )
+        self.worker = asyncio.create_task(self.queue.run())
+        self.addAsyncCleanup(self.close_worker)
+        async with asyncio.timeout(2):
+            link = await self.create(**self.link)
+            await resolving.wait()
+            self.pause(link)
+            numeric = self.tasks.jobs[(await self.retry_history())["ids"][0]]
+            await numeric.runner
+            await transferring.wait()
+            self.pause(numeric)
+            pause.set()
+            proceed.set()
+            await asyncio.sleep(0)
+        self.assertEqual(link.resolved, numeric.resolved)
+        self.assertIsNone(link.pending.source)
+        self.assertIsNotNone(numeric.pending.source)
+        self.assertIsNotNone(numeric.pending.output)
+        self.assertEqual(list(numeric.pause_snapshot()), [(numeric.pending.token, 2, 4)])
+        return link, numeric
+
+    async def close_worker(self) -> None:
+        self.queue.close()
+        self.worker.cancel()
+        await asyncio.gather(self.worker, return_exceptions=True)
+        self.app.web_transfers = None
+
+    async def resume(self, job: Job) -> dict:
+        return await self.tasks.dispatch(
+            "control", dict(action="resume", id=job.id, version=job.snapshot()["version"])
+        )
+
+    async def test_restart_keeps_verified_alias_and_paused_progress(self) -> None:
+        _, numeric = await self.paused_aliases()
+        await self.close_worker()
+        self.engine.resolve_chat.reset_mock()
+        for _ in range(2):
+            recovered = await self.restart()
+            self.assertEqual(recovered.state, "paused")
+            self.assertEqual(recovered.pending.source, numeric.pending.source)
+            self.assertEqual(recovered.pending.output, numeric.pending.output)
+            self.assertEqual(recovered.pending.resolved_peer, SRC)
+            self.assertEqual(recovered.pending.last_progress, (2, 4))
+            self.assertTrue(recovered.snapshot()["restoredProgress"])
+            self.tasks.requests.clear()
+            self.assertIs(await self.create(**self.link), recovered)
+            for key in (self.retry["key"], uuid4().hex):
+                self.assertEqual(await self.retry_history(key=key), dict(ids=[recovered.id], failed=[]))
+            with self.assertRaisesRegex(WebError, "idempotency_conflict"):
+                await self.create(peer=SRC, msg=8, key=self.link["key"])
+        self.engine.resolve_chat.assert_not_awaited()
+        self.assertTrue(md.queue.empty())
+
+    async def test_resume_link_wakes_the_existing_transfer_and_returns_its_id(self) -> None:
+        link, numeric = await self.paused_aliases()
+        result = await self.resume(link)
+        await asyncio.wait_for(link.runner, 2)
+        self.assertIn(numeric.state, ("active", "waiting", "done"))
+        self.assertEqual(result["id"], numeric.id)
+        self.assertNotIn(link.id, self.tasks.jobs)
+        self.assertIs(await self.create(**self.link), numeric)
+        await asyncio.wait_for(self.queue.join(), 2)
+        self.assertEqual(numeric.state, "done")
+        self.assertEqual(numeric.node.success_download_task, 1)
+        self.assertEqual(self.engine.download.await_count, 2)
+
+    async def test_resume_before_source_read_joins_without_waiting_for_transfer(self) -> None:
+        link = await self.create(**self.link)
+        self.pause(link)
+        numeric = self.tasks.jobs[(await self.retry_history())["ids"][0]]
+        await numeric.runner
+        self.pause(numeric)
+        self.engine.resolve_chat.reset_mock()
+        result = await asyncio.wait_for(self.resume(link), 2)
+        await asyncio.wait_for(link.runner, 2)
+        self.assertEqual(result["id"], numeric.id)
+        self.assertEqual(numeric.state, "waiting")
+        self.engine.resolve_chat.assert_awaited_once()
+        self.assertEqual(md.queue.qsize(), 1)
+
+    async def test_resuming_verified_alias_retires_the_paused_duplicate(self) -> None:
+        link, numeric = await self.paused_aliases()
+        await self.resume(numeric)
+        self.assertNotIn(link.id, self.tasks.jobs)
+        await asyncio.wait_for(link.runner, 2)
+        self.assertIs(await self.create(**self.link), numeric)
+        await asyncio.wait_for(self.queue.join(), 2)
+        self.assertEqual(numeric.state, "done")
+        self.assertEqual(numeric.node.success_download_task, 1)
+
+    async def test_distinct_resolved_name_does_not_resume_a_paused_candidate(self) -> None:
+        link = await self.create(link="https://t.me/target/8")
+        self.pause(link)
+        numeric = self.tasks.jobs[(await self.retry_history())["ids"][0]]
+        await numeric.runner
+        self.pause(numeric)
+        self.engine.resolve_chat.reset_mock()
+        self.engine.content = [row(8, chat=DST)]
+        await self.resume(link)
+        await asyncio.wait_for(link.runner, 2)
+        self.engine.resolve_chat.assert_awaited_once()
+        self.assertEqual(link.node.source_id, DST)
+        self.assertEqual(numeric.state, "paused")
+        self.assertEqual(md.queue.qsize(), 2)
+
+    async def test_pending_resume_does_not_override_a_newer_pause(self) -> None:
+        resolving, proceed = asyncio.Event(), asyncio.Event()
+
+        async def resolve(key: str | int, **kwargs: Any) -> dict:
+            if key == "source":
+                resolving.set()
+                await proceed.wait()
+            return self.engine.resolve(key, **kwargs)
+
+        self.engine.resolve_chat.side_effect = resolve
+        link = await self.create(**self.link)
+        await asyncio.wait_for(resolving.wait(), 2)
+        self.pause(link)
+        numeric = self.tasks.jobs[(await self.retry_history())["ids"][0]]
+        await numeric.runner
+        self.pause(numeric)
+        self.engine.resolve_chat.reset_mock()
+        cancelled = asyncio.create_task(self.resume(link))
+        await asyncio.sleep(0)
+        cancelled.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await cancelled
+        self.assertEqual([link.state, numeric.state], ["paused", "paused"])
+        pending = asyncio.create_task(self.resume(link))
+        await asyncio.sleep(0)
+        await self.resume(numeric)
+        self.pause(numeric)
+        proceed.set()
+        with self.assertRaisesRegex(WebError, "task_changed"):
+            await asyncio.wait_for(pending, 2)
+        self.assertEqual(numeric.state, "paused")
+        self.engine.resolve_chat.assert_not_awaited()
+        self.assertEqual(md.queue.qsize(), 1)
+
+    async def test_alias_resume_respects_global_pause_and_unrelated_job(self) -> None:
+        link, numeric = await self.paused_aliases()
+        unrelated = await self.create(peer=DST, msg=9)
+        self.pause(unrelated)
+        self.tasks.control({"action": "pause_downloads"})
+        self.assertEqual((await self.resume(link))["id"], numeric.id)
+        await asyncio.wait_for(link.runner, 2)
+        self.assertEqual(numeric.state, "waiting")
+        self.assertEqual(unrelated.state, "paused")
+        self.assertEqual(self.client.journal.db.execute(
+            "SELECT paused,global_pause,done,total FROM web_downloads "
+            "LEFT JOIN web_download_progress USING(owner,token) ORDER BY token"
+        ).fetchall(), [(0, 1, 2, 4), (1, 1, None, None)])
+        self.tasks.control({"action": "resume_downloads"})
+        await asyncio.wait_for(self.queue.join(), 2)
+        self.assertEqual(numeric.state, "done")
+        self.assertEqual(unrelated.state, "paused")
+
+    async def test_failed_alias_merge_leaves_both_paused(self) -> None:
+        link, numeric = await self.paused_aliases()
+        db = self.client.journal.db
+        db.execute("""CREATE TRIGGER fail_alias BEFORE UPDATE OF paused ON web_downloads
+                      BEGIN SELECT RAISE(ABORT, 'no space'); END""")
+        with self.assertRaisesRegex(WebError, "recovery_storage"):
+            await self.resume(link)
+        self.assertEqual([link.state, numeric.state], ["paused", "paused"])
+        self.assertEqual(db.execute("SELECT paused FROM web_downloads").fetchall(), [(1,), (1,)])
+        self.assertEqual(db.execute("SELECT done,total FROM web_download_progress").fetchall(), [(2, 4)])
+        self.tasks.requests.clear()
+        self.assertIs(await self.create(**self.link), link)
+        self.assertEqual(await self.retry_history(), dict(ids=[numeric.id], failed=[]))
+
+    async def test_restart_combines_partial_pins_and_pause_in_either_order(self) -> None:
+        link = await self.create(**self.link)
+        await link.runner
+        self.pause(link)
+        alias = self.tasks.downloads.create(dict(link.request, peer=SRC), 3)
+        alias.pin_source(SRC, await self.client.get_messages(SRC, 8))
+        alias.pin_output(self.root / "video.mp4")
+        self.tasks.downloads.set_pause(True, [(link.pending.token, 2, 4)], token=link.pending.token)
+        for _ in range(2):
+            recovered = await self.restart()
+            self.assertEqual(recovered.state, "paused")
+            self.assertEqual(recovered.tries, 3)
+            self.assertEqual(recovered.pending.output, alias.output)
+            self.assertEqual(recovered.pending.last_progress, (2, 4))
+        self.tasks.downloads.create(link.request, 0)
+        self.assertEqual((await self.restart()).pending.output, alias.output)
+
+    async def test_conflicting_source_or_output_still_blocks_recovery(self) -> None:
+        for field in ("source", "output"):
+            with self.subTest(field=field):
+                link = await self.create(**self.link)
+                await link.runner
+                link.pin_output(self.root / "video.mp4")
+                self.pause(link)
+                alias = self.tasks.downloads.create(dict(link.request, peer=SRC), 0)
+                alias.pin_source(SRC, await self.client.get_messages(SRC, 8))
+                alias.pin_output(self.root / "video.mp4")
+                self.tasks.downloads.update(alias.token, **{field: b"x" * 32})
+                for _ in range(2):
+                    recovered = await self.restart()
+                    self.assertEqual(recovered.error, "recovery_changed")
+                    self.assertEqual(await self.retry_history(), dict(ids=[], failed=[8]))
+                    self.assertTrue(md.queue.empty())
+                self.tasks.control(dict(
+                    id=recovered.id, version=recovered.snapshot()["version"], action="remove"
+                ))
+
+
+class HistoryRecoveryTests(_HistoryFixture):
     async def test_pending_message_read_cannot_bypass_recovery_with_a_fresh_key(self):
         entered = asyncio.Event()
 
