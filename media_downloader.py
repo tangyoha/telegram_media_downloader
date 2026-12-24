@@ -428,11 +428,19 @@ async def _fetch_attachment(
         if node.is_stop_transmission:
             return None
         try:
-            fresh = await fetch_message(client, message)
+            with bot_download(node):
+                fresh = await fetch_message(client, message)
             break
         except BOT_FLOOD_WAITS as wait_err:
             await wait_for_bot_limit(node, wait_err.value)
+        except Exception:
+            # A late RPC failure must not turn a stopped refresh into a failed file.
+            if node.is_stop_transmission:
+                return None
+            raise
     else:
+        return None
+    if node.is_stop_transmission:
         return None
     if node.attachment_check and not node.attachment_check(fresh):
         logger.warning("Bot attachment changed or no longer matches the download rule")

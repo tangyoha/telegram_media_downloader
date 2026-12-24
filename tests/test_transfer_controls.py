@@ -3,11 +3,12 @@
 import asyncio
 import threading
 from collections.abc import AsyncIterator
+from functools import partial
 from pathlib import Path
 from shutil import copyfile
 from types import SimpleNamespace as NS
 from typing import Any
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 from uuid import uuid4
 
 import media_downloader as md
@@ -273,23 +274,102 @@ class TransferControls(IpcFixture):
         self.assertEqual(node.success_download_task, 1)
         self.assertEqual(self.owner.task_node[2].success_download_task, 1)
 
-    async def test_sdk_metadata_flood_parks_and_preserves_limit_after_stop(self) -> None:
-        queue = self.start_transfers()
+    def attach_sdk_metadata(self, send: Any) -> Any:
         sdk = md.pyrogram.Client("offline", in_memory=True, sleep_threshold=91)
         sdk.is_connected = True
         sdk.resolve_peer = AsyncMock(return_value=md.pyrogram.raw.types.InputPeerSelf())
-        started, entered = asyncio.Event(), asyncio.Event()
+        sdk.fetch_peers = AsyncMock()
+        started = asyncio.Event()
         started.set()
-
-        async def send(*args: Any, **kwargs: Any) -> None:
-            entered.set()
-            raise md.pyrogram.errors.FloodWait(value=60)
-
         sdk.session = NS(
             is_started=started, WAIT_TIMEOUT=10, send=AsyncMock(side_effect=send), client=sdk
         )
         sdk.session.invoke = Session.invoke.__get__(sdk.session)
         self.bot.get_messages = sdk.get_messages
+        return sdk
+
+    async def check_stopped_metadata(
+        self, error: Exception | None = None, *, refresh: bool = False
+    ) -> None:
+        queue = self.start_transfers()
+        request = 2 if refresh else 1
+        entered = asyncio.Event()
+        web_started, finish_web = asyncio.Event(), asyncio.Event()
+        reply = asyncio.get_running_loop().create_future()
+
+        async def send(*args: Any, **kwargs: Any) -> None:
+            if sdk.session.send.await_count == request:
+                entered.set()
+                await reply
+
+        async def save(*args: Any, **kwargs: Any) -> NS:
+            web_started.set()
+            await finish_web.wait()
+            return await self.engine.save(*args, **kwargs)
+
+        sdk = self.attach_sdk_metadata(send)
+        sdk.invoke = partial(sdk.invoke, retries=0)
+        self.engine.download.side_effect = save
+        self.enterContext(patch.object(md, "RETRY_TIME_OUT", 0))
+        self.enterContext(
+            patch("pyrogram.utils.parse_messages", return_value=[self.attachment()])
+        )
+        self.bot.download_media = AsyncMock(
+            side_effect=self.receive_after_expiry if refresh else self.receive
+        )
+        await bot.download_forward_media(self.bot, self.attachment())
+        await asyncio.wait_for(entered.wait(), 2)
+        node = self.owner.task_node[1]
+        attempt = next(iter(node.web_job.progress.values()))
+        node.attachment_check = Mock(wraps=node.attachment_check)
+        node.stop_transmission()
+        self.assertFalse(queue.owns_turn(node))
+        await bot.download_forward_media(self.bot, self.attachment())
+        web = await self.web_download(8)
+        await asyncio.wait_for(web_started.wait(), 2)
+        self.assertFalse(reply.done())
+        self.assertEqual(sdk.session.send.await_count, request)
+        if error is not None:
+            reply.set_exception(error)
+        else:
+            reply.set_result(None)
+        for _ in range(10):
+            await checkpoint()
+        self.assertTrue(queue.owns_turn(web.node))
+        self.assertEqual(attempt.status, "cancelled")
+        finish_web.set()
+        second = self.owner.task_node[2]
+        if isinstance(error, md.pyrogram.errors.FloodWait):
+            for _ in range(20):
+                await checkpoint()
+            self.assertEqual(web.state, "done")
+            self.assertEqual(sdk.session.send.await_count, request)
+            second.stop_transmission()
+        await asyncio.wait_for(queue.join(), 2)
+        self.assertEqual((node.web_job.state, web.state), ("stopped", "done"))
+        node.attachment_check.assert_not_called()
+        if not second.is_stop_transmission:
+            self.assertEqual(second.success_download_task, 1)
+            self.assertEqual(self.bot.download_media.await_count, request)
+
+    async def test_stop_during_sdk_metadata_discards_late_reply(self) -> None:
+        await self.check_stopped_metadata()
+
+    async def test_stop_during_sdk_metadata_refresh_timeout(self) -> None:
+        await self.check_stopped_metadata(TimeoutError(), refresh=True)
+
+    async def test_stop_during_sdk_metadata_preserves_late_flood_wait(self) -> None:
+        await self.check_stopped_metadata(md.pyrogram.errors.FloodWait(value=60))
+
+    async def test_sdk_metadata_flood_parks_and_preserves_limit_after_stop(self) -> None:
+        queue = self.start_transfers()
+        entered = asyncio.Event()
+
+        async def send(*args: Any, **kwargs: Any) -> None:
+            entered.set()
+            raise md.pyrogram.errors.FloodWait(value=60)
+
+        sdk = self.attach_sdk_metadata(send)
         await bot.download_forward_media(self.bot, self.attachment())
         await asyncio.wait_for(entered.wait(), 2)
         node = self.owner.task_node[1]

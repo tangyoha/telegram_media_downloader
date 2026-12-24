@@ -67,7 +67,7 @@ async def wait_for_bot_limit(node: TaskNode, seconds: float) -> None:
 
 @contextmanager
 def bot_download(node: TaskNode):
-    """Pyrogram holds its file semaphore even inside a parked progress callback."""
+    """Reserve the Bot until its metadata request or file transfer returns."""
     active = _current.get()
     if not active or active[1].node is not node:
         yield
