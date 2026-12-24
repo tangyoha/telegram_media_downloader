@@ -98,7 +98,7 @@ class Browser:
         )
 
 
-def exercise(root, cmd, proxy):
+def exercise(root, cmd, proxy, *, windows_profile=None):
     with socket.socket() as local:
         local.bind(("127.0.0.1", 0))
         port = local.getsockname()[1]
@@ -204,6 +204,11 @@ def exercise(root, cmd, proxy):
                 )
             b.call("/api/logout", {})
             b.call("/api/settings", expected=401)
+            if os.name == "nt" and windows_profile:
+                profiles = root / ".telegram_media_downloader"
+                assert (profiles / windows_profile / "client.lock").is_file()
+                assert {p.name for p in profiles.iterdir()} == {windows_profile}
+                print(f"Verified isolated Windows profile: {windows_profile}", flush=True)
             raw = cfg.read_bytes()
             for k in [
                 b"max_download_task",
@@ -234,6 +239,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--exe", type=Path)
     ap.add_argument("--script", type=Path)
+    ap.add_argument("--windows-profile", choices=("default", "topic-edition"))
     args = ap.parse_args()
     cmd = (
         [str(args.exe.resolve())]
@@ -255,7 +261,7 @@ def main():
         thread = threading.Thread(target=sink.serve_forever, daemon=True)
         thread.start()
         try:
-            exercise(Path(tmp), cmd, sink)
+            exercise(Path(tmp), cmd, sink, windows_profile=args.windows_profile)
         finally:
             sink.shutdown()
             thread.join(timeout=3)

@@ -54,12 +54,15 @@ function Section({ title, action, info, children }) {
     </section>
   );
 }
+const topicModes = ['topic', 'topic_id', 'topic_title'];
+
 function Order({ options, selected, set, group }) {
   const {
     t,
     settingsText: { prefixNames },
   } = useI18n();
 
+  const topic = group === 'path' && selected.find((id) => topicModes.includes(id));
   function move(i, d) {
     const a = [...selected];
     a.splice(i + d, 0, a.splice(i, 1)[0]);
@@ -91,6 +94,17 @@ function Order({ options, selected, set, group }) {
           />
         </div>
       ))}
+      {topic && (
+        <>
+          <Combo
+            label={t('naming.topicMode')}
+            value={topic}
+            options={topicModes.map((value) => ({ value, label: prefixNames[value] }))}
+            onChange={(value) => set(selected.map((id) => (id === topic ? value : id)))}
+          />
+          <p className="note">{t('naming.topicHint')}</p>
+        </>
+      )}
       {!selected.length && <p className="note">{t('naming.root')}</p>}
       {options.some((o) => !selected.includes(o)) && (
         <div className="add-options">
@@ -411,9 +425,15 @@ function SettingsBody({ page, s, update, hasError, signed, login, logout, identi
         <Section title={t('naming.folders')}>
           <Order
             group="path"
-            options={['chat_title', 'media_datetime', 'media_type']}
+            options={['chat_title', 'media_datetime', 'media_type', ...(s.dir.some((k) => topicModes.includes(k)) ? [] : ['topic'])]}
             selected={s.dir}
-            set={(dir) => update({ dir })}
+            set={(dir) => {
+              if (dir.length > s.dir.length && dir.at(-1) === 'topic' && dir.includes('chat_title')) {
+                dir.pop();
+                dir.splice(dir.indexOf('chat_title') + 1, 0, 'topic');
+              }
+              update({ dir });
+            }}
           />
           {s.dir.includes('media_datetime') && (
             <Combo

@@ -19,6 +19,8 @@
   <a href="https://t.me/TeegramMediaDownload">电报讨论群</a>
 </h3>
 
+> **本分支支持按话题分目录。** 一个论坛群只需添加一次任务，程序可按 `话题名_编号` 自动分类保存。开启方法和引擎要求见[话题版说明](./README_TOPIC.md)。
+
 把 Telegram 消息链接粘贴到网页，就能将照片、视频和文件保存到本机。也可以批量下载频道历史、用自己的 Bot 接收任务，或将文件上传到网盘。
 
 **[Windows](#windows) · [Docker](#docker) · [Linux 和 macOS](#linux-和-macos) · [源码](#源码运行) · [第一次下载](#第一次下载) · [升级到 3.0](https://github.com/tangyoha/telegram_media_downloader/wiki/Upgrade-3.0) · [中文教程](https://github.com/tangyoha/telegram_media_downloader/wiki/Home)**

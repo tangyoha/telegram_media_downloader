@@ -418,10 +418,14 @@ async def run_upload_history(client, app, node, rule, download, save_text):
                 if await stopped():
                     return
                 state = DownloadStatus.SkipDownload
+                start = None
                 if row.media:
                     start = partial(
                         download, client, row, app.media_types, app.file_formats, node
                     )
+                elif row.text and app.enable_download_txt:
+                    start = partial(save_text, app, node.chat_id, row, client=client, node=node)
+                if start is not None:
                     result = (
                         await transfers.submit(node, start)
                         if transfers is not None
@@ -430,8 +434,6 @@ async def run_upload_history(client, app, node, rule, download, save_text):
                     if result is None or await stopped():
                         return
                     state, _ = result
-                elif row.text and app.enable_download_txt:
-                    state, _ = await save_text(app, node.chat_id, row)
                 if state not in (
                     DownloadStatus.SuccessDownload,
                     DownloadStatus.SkipDownload,

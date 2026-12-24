@@ -19,6 +19,8 @@
   <a href="https://t.me/TeegramMediaDownload">Telegram Community</a>
 </h3>
 
+> **Topic folders in this fork.** A forum group can use one download task and save files in separate `Topic name_ID` folders. See the [topic edition guide](./README_TOPIC.md) for setup and engine requirements.
+
 Paste a Telegram message link into the web app to save photos, videos and files. You can also download channel history, send tasks to your own bot or upload files to cloud storage.
 
 **[Windows](#windows) · [Docker](#docker) · [Linux and macOS](#linux-and-macos) · [Source](#from-source) · [First download](#first-download) · [Upgrade to 3.0](https://github.com/tangyoha/telegram_media_downloader/wiki/Upgrade-3.0-EN) · [Guides](https://github.com/tangyoha/telegram_media_downloader/wiki/Home)**

@@ -7,6 +7,7 @@ from pathlib import PurePosixPath, PureWindowsPath
 
 from ruamel.yaml.comments import CommentedSeq
 
+from module.topic_folders import TOPIC_PREFIXES
 from module.app import Application
 from module.cloud_drive import aligo_available
 from module.config_yaml import (
@@ -483,11 +484,13 @@ def apply_patch(doc, changes, *, effective=None):
         require(type(patch["keep"]) is bool)
         doc["after_upload_telegram_delete"] = not patch["keep"]
     if "dir" in patch:
-        doc["file_path_prefix"] = unique_strings(
+        folders = unique_strings(
             patch["dir"],
-            ("chat_title", "media_datetime", "media_type"),
+            ("chat_title", "media_datetime", "media_type", *TOPIC_PREFIXES),
             allow_empty=True,
         )
+        require(sum(k in TOPIC_PREFIXES for k in folders) <= 1)
+        doc["file_path_prefix"] = folders
     if "name" in patch:
         doc["file_name_prefix"] = unique_strings(
             patch["name"],

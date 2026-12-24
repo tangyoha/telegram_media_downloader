@@ -9,6 +9,7 @@ from pathlib import Path
 from loguru import logger
 
 from module.app import DownloadStatus
+from module.topic_folders import TopicFolders
 from module.mounted_yaml import RecoveryError
 from module.language import DELIVERY_CONFLICT, _t
 from module.config_yaml import ConfigError, local_proxy, runtime_peer
@@ -102,6 +103,7 @@ class RustUserClient:
         Journal, UserClient, UserError, _ = _sdk()
         proxy = engine_proxy(app.proxy)
         self.journal = Journal(Path(app.session_file_path) / "user-v2.db")
+        self.topic_folders = TopicFolders(self.journal)
         try:
             pinned = self.journal.account
             configured = app.telegram_user_id
@@ -232,6 +234,27 @@ class RustUserClient:
             if previous != (chat.id,):
                 raise ValueError("configured_peer_changed")
         return chat
+
+    async def forum_title(self, chat_id: int, topic_id: int) -> str | None:
+        """An unmodified 0.7.0 worker has no forum title API."""
+        from tmd_grammers import UserError
+
+        query = getattr(self.engine, "forum_title", None)
+        if query is None:
+            return None
+        try:
+            result = await query(chat_id, topic_id)
+        except UserError:
+            return None
+        if (
+            isinstance(result, dict)
+            and result.get("chat") == str(chat_id)
+            and type(result.get("topic_id")) is int
+            and result["topic_id"] == topic_id
+            and isinstance(result.get("title"), str)
+        ):
+            return result["title"]
+        return None
 
     async def get_messages(self, chat_id, message_ids):
         single = isinstance(message_ids, int)
