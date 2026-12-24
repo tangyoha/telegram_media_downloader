@@ -3,7 +3,7 @@ import React, { useState, useRef } from 'react';
 import { Download, Forward, Radio, RadioTower, MessageSquareText } from 'lucide-react';
 import { Combo, Modal, Confirm, TextField, ErrorLine } from './Controls';
 import { requestKey } from './api';
-import { isMessageId } from './filterRules';
+import { hasTopicRule, isMessageId } from './filterRules';
 import { parseMessageLink, peerOK } from './settingsModel';
 import { FilterField, summary } from './DownloadFilter';
 import { TaskTopics, useTopics } from './TopicPicker';
@@ -62,7 +62,7 @@ export function NewTask({
     archiveChoice.value && normalize(archiveChoice.peer) === normalize(source)
       ? archiveChoice.value
       : archiveDefaults(settings);
-  const topicRule = /\btopic_id\b/.test(filter);
+  const topicRule = hasTopicRule(filter);
   const forumId = catalog.forum ? catalog.chatId : undefined;
   const topicSource = topicRule ? ruleSource.chatId ?? forumId : parsed?.topic ? forumId : undefined;
   const stale = !!(topicRule && topicSource && catalog.chatId && topicSource !== catalog.chatId);

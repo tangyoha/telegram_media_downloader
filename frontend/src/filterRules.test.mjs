@@ -1,6 +1,22 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { error, parse, presetWithTopics, serialize, test as matches, topicSelection } from './filterRules.js';
+import { error, hasTopicRule, parse, presetWithTopics, serialize, test as matches, topicSelection } from './filterRules.js';
+
+test('topic bindings follow actual fields in visual and raw filters, never literal text', () => {
+  for (const expr of [
+    'topic_id == 42',
+    'topic_id == 42 && (id == 101 || id == 102)',
+    "caption == 'topic_id' && (message_thread_id == 42 || id == 101)",
+    "caption == 'ordinary' || topic_id >= 2 && id < 90",
+  ]) assert.equal(hasTopicRule(expr), true, expr);
+  for (const expr of [
+    "caption == 'topic_id'",
+    "caption == r'(?i).*topic_id.*' && (id == 101 || id == 102)",
+    "file_name == 'message_thread_id' || id == 2 && caption == 'topic_id == 42'",
+    'caption == "topic_id"',
+    'other_topic_id == 42',
+  ]) assert.equal(hasTopicRule(expr), false, expr);
+});
 
 test('selected topics compile to numeric comparisons and survive a template change', () => {
   const preset = parse("media_type == 'audio'").rows;

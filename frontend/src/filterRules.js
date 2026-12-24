@@ -91,6 +91,13 @@ export function serialize(rows, join = 'and') {
   return rows.map(encode).join(logic(join));
 }
 
+// Raw expressions may use nesting or the legacy message_thread_id alias.
+// Match field names outside quoted literals and regular expressions only.
+export function hasTopicRule(expr, model = parse(expr)) {
+  if (model) return model.rows.some((row) => row.field === 'topic_id');
+  return /\b(?:topic_id|message_thread_id)\b/.test(expr.replace(/'[^']*'|"[^"]*"/g, ' '));
+}
+
 // Only the simple AND form is editable from the task shortcut. Leave advanced
 // rules intact and route them through the full filter editor instead.
 export function topicSelection(expr) {

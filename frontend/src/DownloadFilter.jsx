@@ -35,6 +35,7 @@ import {
   error,
   operators,
   presetWithTopics,
+  hasTopicRule,
   topicIds,
   isMessageId,
   media,
@@ -535,6 +536,8 @@ export function FilterDialog({
   const [source, rememberSource] = useState(topics.chatId);
   const { draft, model } = editor;
   const [visual, setVisual] = useState(!!model);
+  const [reviewRaw, requireReview] = useState(!!topics.stale && !model);
+  const [reviewed, setReviewed] = useState(null);
   const [menu, show] = useState(''),
     [backup, save] = useState(null);
   // An inner picker can already have handed its selection to this dialog.
@@ -542,6 +545,8 @@ export function FilterDialog({
     rememberSource(topics.chatId);
     if (source) {
       setEditor(makeEditor(draft, true));
+      requireReview(!model);
+      setReviewed(null);
       save(null);
       show('');
       setVisual(!!model);
@@ -551,7 +556,10 @@ export function FilterDialog({
   const length = filterLength(draft);
   const long = length > maxFilterLength;
   const templates = menu === 'templates';
-  const canApply = !invalid && !long;
+  // Raw rules cannot be safely rewritten. Confirm the exact draft for the
+  // new forum, including after a reset, or remove its topic references.
+  const review = reviewRaw && hasTopicRule(draft, model);
+  const canApply = !invalid && !long && (!review || reviewed === editor);
   function change(text) {
     setEditor({ draft: text, model: parse(text) });
   }
@@ -737,6 +745,13 @@ export function FilterDialog({
           </label>
           <p className="note">{t(model ? 'filter.codeHint' : 'filter.raw')}</p>
         </div>
+      )}
+      {review && (
+        <Tick
+          label={t('picker.confirmSource', { id: topics.chatId })}
+          value={reviewed === editor}
+          onChange={(checked) => setReviewed(checked ? editor : null)}
+        />
       )}
       {long && <ErrorLine>{t('filter.length')}</ErrorLine>}
       {!templates && !!model?.rows.length && canApply && <Samples model={model} />}

@@ -755,6 +755,7 @@
   "picker.off": "未开启",
   "picker.path": "示例目录",
   "picker.review": "来源已更改，请核对过滤器中的话题 ID。",
+  "picker.confirmSource": "我已核对这些话题 ID 适用于新来源 {id}",
   "error.topic_source_changed": "话题来源已更改。请重新输入来源并重新选择话题。",
   "picker.photos": "风光摄影",
   "picker.video": "航拍与延时",

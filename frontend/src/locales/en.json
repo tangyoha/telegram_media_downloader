@@ -755,6 +755,7 @@
   "picker.off": "Off",
   "picker.path": "Example folder",
   "picker.review": "The source changed. Check that the topic IDs still apply.",
+  "picker.confirmSource": "I verified these topic IDs for the new source {id}",
   "error.topic_source_changed": "The topic source has changed. Enter the source again and reselect the topics.",
   "picker.photos": "Landscape photos",
   "picker.video": "Aerial footage",
