@@ -516,6 +516,11 @@ class TaskRegistry:
         other = self._matching_job(job.fingerprint, job.resolved or job.fingerprint, exclude=job)
         if not other or (job.pending and not other.pending):
             return None
+        # A late lookup can retire a paused alias while its transfer runs.
+        # If both are paused, keep both controls until an explicit resume.
+        if not resume and job.node.is_paused:
+            if not job.unstarted_name or other.state not in ("waiting", "active"):
+                return None
         # Either row may receive the resume. Retire only a resolved name
         # without a message pin, never the producer holding the transfer.
         if resume and not job.unstarted_name:
@@ -566,6 +571,8 @@ class TaskRegistry:
                     job.pending.block("recovery_changed")
                 job.resolved = task_fingerprint(dict(spec, peer=src.id))
                 job.source_ready.set()
+                if isinstance(spec["peer"], str) and self._join_unstarted(job):
+                    return
             n.has_protected_content = src.has_protected_content
             job.channel = src.title or src.username or str(src.id)
             await n.wait_resume()
@@ -576,8 +583,6 @@ class TaskRegistry:
                     rule = ChatDownloadConfig()
                     rule.download_filter = job.expression
                     await self.scan(self.client, rule, n, source=src)
-                    return
-                if isinstance(spec["peer"], str) and self._join_unstarted(job):
                     return
                 if job.recovered and job.expression:
                     self._filter(job.expression)

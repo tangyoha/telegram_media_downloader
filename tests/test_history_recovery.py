@@ -200,6 +200,21 @@ class PausedAliasTests(_HistoryFixture):
         self.engine.download.assert_awaited_once()
         self.assertIsNone(self.client.journal.db.execute("SELECT 1 FROM web_downloads").fetchone())
 
+    async def test_paused_link_resolves_after_numeric_resume(self) -> None:
+        link, numeric, proceed = await self.resolving_aliases()
+        self.pause(numeric)
+        await asyncio.wait_for(self.resume(numeric), 2)
+        proceed.set()
+        await asyncio.wait_for(numeric.runner, 2)
+        await md.consume_download(self.client, *md.queue.get_nowait())
+        self.assertNotIn(link.id, self.tasks.jobs)
+        await asyncio.wait_for(link.runner, 2)
+        self.assertIs(await self.create(**self.link), numeric)
+        self.assertIsNone(link.history)
+        self.assertEqual(numeric.state, "done")
+        self.assertTrue(md.queue.empty())
+        self.engine.download.assert_awaited_once()
+
     async def test_distinct_resolved_name_does_not_resume_a_paused_candidate(self) -> None:
         link = await self.create(link="https://t.me/target/8")
         self.pause(link)
