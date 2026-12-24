@@ -217,6 +217,8 @@ class WebListeners:
         def observe_tail(items):
             nonlocal tail
             tail = items
+            if not node.is_stop_transmission:
+                node.listener_albums.remember(items[0].media_group_id, (m.id for m in items))
             # Only an album at the live end of history might still be forming.
             # A non-album between members is a boundary, never a reason to
             # delay all subsequent history. Do not rely on local wall time.

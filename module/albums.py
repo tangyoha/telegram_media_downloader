@@ -24,15 +24,30 @@ class AlbumWindow:
     book: AlbumJournal
     retries: frozenset[int] = frozenset()
 
-    def unread(self, node: TaskNode, rows: list[UserMessage], album: Iterable[UserMessage]) -> set[int]:
+    def observe(
+        self, node: TaskNode, rows: list[UserMessage], album: Iterable[UserMessage], *, inconsistent: bool
+    ) -> set[int]:
+        """Remember observed IDs before any early return and report this fragment’s gaps."""
         seen = {row.id for row in rows}
-        required = self.book.groups.get(rows[0].media_group_id, set())
-        return (required - seen) | {
+        group = rows[0].media_group_id
+        if node.listener_albums is not None:
+            # A non-album message ends this fragment. Remember later siblings
+            # for the next fragment without requiring them in the current one.
+            required = {m.id for m in album if m.id >= self.start and in_source(node, m)}
+            if not node.is_stop_transmission:
+                required = self.book.remember(group, seen | required)
+            return {mid for mid in required - seen if not self.end or mid <= self.end}
+
+        required = self.book.groups.get(group, set())
+        gaps = (required - seen) | {
             m.id for m in album
             if m.id not in seen
             and (m.id in self.retries or (m.id >= self.start and (not self.end or m.id <= self.end)))
             and in_source(node, m)
         }
+        if (inconsistent or gaps) and not node.is_stop_transmission:
+            self.book.remember(group, seen | gaps, scanned=seen)
+        return gaps
 
 
 class MissingAlbumMember(Exception):
@@ -99,17 +114,20 @@ async def _verified_album(
     key = caption_key(source, rows[0])
     if any(m.media_group_id != group or caption_key(source, m) != key for m in rows):
         raise ValueError("invalid_album")
-    if any(
+    # Preserve verified identities even if the direct cross-check below
+    # rejects an inconsistent snapshot. No cursor or receipt is advanced.
+    missing = [m.id for m in rows if m.id not in known]
+    changed = any(
         known[m.id].edit_timestamp != m.edit_timestamp
         or known[m.id].caption != m.caption
         or caption_key(source, known[m.id]) != key
         for m in rows if m.id in known
-    ):
+    )
+    unread = window.observe(
+        node, rows, known.values(), inconsistent=changed or bool(missing)
+    ) if window else set()
+    if changed:
         raise ValueError("source_changed")
-    # Keep every in-scope observation, including when a previously read
-    # member disappears during this very lookup.
-    unread = window.unread(node, rows, known.values()) if window else set()
-    missing = [m.id for m in rows if m.id not in known]
     if missing:
         # A truncated album response alone is not evidence of deletion.
         if verify_missing and fresh:

@@ -223,15 +223,82 @@ class AlbumJournalTests(IpcFixture):
         await md.consume_download(self.client, message, node)
         md.queue.task_done()
 
-    async def test_listener_waits_for_a_known_hole_after_restart(self):
+    async def test_truncated_read_preserves_the_new_sibling_on_restart(self) -> None:
+        self.rule(upload_telegram_chat_id=DST)
+        a, b, c = [row(i, group_id="A") for i in (8, 9, 10)]
+        self.engine.content = [a, b, row(11)]
+        self.engine.album.side_effect = lambda *_: [a, c]
+        await self.scan()
+        self.assertEqual(self.pending(), [8, 9, 10])
+        self.engine.album.side_effect = self.engine.group
+        await self.scan()
+        self.assertEqual(self.sent(), [[11]])
+        self.engine.content.insert(2, c)
+        await self.scan()
+        self.assertEqual(self.sent(), [[11], [8, 9, 10]])
+
+    def web_listener(self) -> tuple[WebListeners, TaskNode]:
         listeners = WebListeners(self.client)
         node = TaskNode(SRC, upload_telegram_chat_id=DST)
-        node.web_origin = "web"
         node.source_id = SRC
         node.listener_mode = "copy"
+        node.web_origin = "web"
         node.upload_user = self.client
         listeners.register(node, 7)
         self.engine.permissions = AsyncMock(return_value=dict(present=True, post=True))
+        return listeners, node
+
+    async def test_bot_tail_survives_a_temporarily_shorter_album(self) -> None:
+        owner = self.attach_bot()
+        node = TaskNode(SRC, from_user_id=OWNER, upload_telegram_chat_id=DST)
+        node.upload_user = self.client
+        owner.listeners.register(node, 7)
+        a, b = [row(i, group_id="A") for i in (8, 9)]
+        self.engine.content = [a, b]
+        with patch("module.albums.time.time", return_value=1670000005):
+            await bot.check_new_messages(self.client, SRC, node)
+        restored = next(owner.listeners.restore(owner))
+        self.engine.content = [a, row(11)]
+        await bot.check_new_messages(self.client, SRC, restored)
+        self.assertEqual(restored.listener_cursor, 7)
+        self.assertFalse(self.sent())
+        self.engine.content.insert(1, b)
+        await bot.check_new_messages(self.client, SRC, restored)
+        self.assertEqual(self.sent(), [[8, 9], [11]])
+
+    async def test_album_gap_can_recover_across_a_later_ordinary_message(self) -> None:
+        listeners, node = self.web_listener()
+        a, b = [row(i, group_id="A") for i in (8, 10)]
+        self.engine.content = [a, row(11)]
+        self.engine.album.side_effect = lambda *_: [a, b]
+        await listeners.poll(node, self.app)
+        self.assertEqual(node.listener_cursor, 7)
+        self.engine.content = [a, row(9), row(11)]
+        restored = next(listeners.restore())
+        await listeners.poll(restored, self.app)
+        self.assertEqual(restored.listener_cursor, 9)
+        self.assertEqual(self.pending(), [10])
+        self.engine.content.insert(2, b)
+        await listeners.poll(restored, self.app)
+        self.assertEqual(self.sent(), [[8], [9], [10], [11]])
+        self.assertEqual(self.pending(), [])
+
+    async def test_tail_wait_retains_all_observed_members(self) -> None:
+        listeners, node = self.web_listener()
+        a, b = [row(i, group_id="A") for i in (8, 9)]
+        self.engine.content = [a, b]
+        await listeners.poll(node, self.app)
+        self.engine.content = [a, row(11)]
+        restored = next(listeners.restore())
+        await listeners.poll(restored, self.app)
+        self.assertEqual(restored.listener_cursor, 7)
+        self.assertEqual(self.sent(), [])
+        self.engine.content.insert(1, b)
+        await listeners.poll(restored, self.app)
+        self.assertEqual(self.sent(), [[8, 9], [11]])
+
+    async def test_listener_waits_for_a_known_hole_after_restart(self):
+        listeners, node = self.web_listener()
         await self.check_listener(
             node, listeners, lambda n: listeners.poll(n, self.app)
         )

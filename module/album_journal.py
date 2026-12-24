@@ -86,5 +86,6 @@ class AlbumJournal:
                 (self.route, cursor),
             )
             self.groups = {
-                key: ids for key, ids in self.groups.items() if max(ids) > cursor
+                key: {mid for mid in ids if mid > cursor}
+                for key, ids in self.groups.items() if max(ids) > cursor
             }
