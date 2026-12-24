@@ -146,6 +146,33 @@ class PausedAliasTests(_HistoryFixture):
         self.assertIsNone(link.history)
         self.assertEqual(md.queue.qsize(), 1)
 
+    async def test_stop_releases_the_resume_that_started_the_lookup(self) -> None:
+        link = await self.create(**self.link)
+        self.pause(link)
+        numeric = self.tasks.jobs[(await self.retry_history())["ids"][0]]
+        await numeric.runner
+        self.pause(numeric)
+        started, release = asyncio.Event(), asyncio.Event()
+
+        async def resolve(key: str | int, **kwargs: Any) -> dict:
+            started.set()
+            await release.wait()
+            return self.engine.resolve(key, **kwargs)
+
+        self.engine.resolve_chat.side_effect = resolve
+        resume = asyncio.create_task(self.resume(link))
+        await asyncio.wait_for(started.wait(), 2)
+        try:
+            await self.tasks.dispatch(
+                "control", dict(id=link.id, action="stop", version=link.snapshot()["version"])
+            )
+            with self.assertRaisesRegex(WebError, "task_changed"):
+                await asyncio.wait_for(resume, 2)
+        finally:
+            release.set()
+        self.assertEqual([link.state, numeric.state], ["stopped", "paused"])
+        self.assertEqual(md.queue.qsize(), 1)
+
     async def test_stop_releases_resume_sharing_the_producer_lookup(self) -> None:
         self.app.cloud_drive_config.enable_upload_file = True
         link, numeric, proceed = await self.resolving_aliases()

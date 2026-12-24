@@ -49,7 +49,7 @@ class Job:
         self.fingerprint = task_fingerprint(request) if request else None
         self.resolved = None
         self.source_ready = asyncio.Event()
-        self.source_lookup: asyncio.Future[Chat | None] | None = None
+        self.source_lookup: asyncio.Future[Chat | WebError | None] | None = None
         self.merged_into: str | None = None
         self.pending = None
         # Cloud uploads share live transfers but have no restart journal entry.
@@ -494,23 +494,37 @@ class TaskRegistry:
             raise ValueError("invalid_delivery_peer")
         return src
 
-    async def _lookup_name(self, job: Job) -> Chat:
-        """Share a name lookup with a resume request, never the producer's file wait."""
-        if job.source_lookup is not None:
-            src = await asyncio.shield(job.source_lookup)
-            if src is None:
-                raise WebError("task_changed", 409)
-            return src
-        lookup = job.source_lookup = asyncio.get_running_loop().create_future()
+    async def _resolve_name(self, job: Job, lookup: asyncio.Future) -> None:
+        """Only the registry owns the RPC. A stopped job discards its late result."""
         try:
-            src = await self._source(job.node.chat_id)
-            if not lookup.done():
-                lookup.set_result(src)
-            return src
-        finally:
+            result = await self._source(job.node.chat_id)
+        except asyncio.CancelledError:
             if not lookup.done():
                 lookup.set_result(None)
-                job.source_lookup = None
+            raise
+        except Exception as exc:
+            if lookup.done():
+                return
+            result = WebError(user_problem(exc))
+            job.source_lookup = None
+        if not lookup.done():
+            lookup.set_result(result)
+
+    async def _lookup_name(self, job: Job, *, producer: bool = False) -> Chat:
+        """All control requests wait on the same interruptible result, including the first."""
+        lookup = job.source_lookup
+        if lookup is None:
+            lookup = job.source_lookup = asyncio.get_running_loop().create_future()
+            if producer:
+                await self._resolve_name(job, lookup)
+            else:
+                self._run(self._resolve_name(job, lookup))
+        src = await asyncio.shield(lookup)
+        if src is None:
+            raise WebError("task_changed", 409)
+        if isinstance(src, WebError):
+            raise src
+        return src
 
     def _replace_job(self, job, replacement):
         for key, (fp, jid) in self.requests.items():
@@ -570,7 +584,7 @@ class TaskRegistry:
                 return
             if src is None:
                 if job.unstarted_name:
-                    src = await self._lookup_name(job)
+                    src = await self._lookup_name(job, producer=True)
                     job.source_lookup = None
                 else:
                     src = await self._source(n.chat_id)
