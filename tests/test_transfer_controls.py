@@ -325,30 +325,45 @@ class TransferControls(IpcFixture):
             node.stop_transmission()
         await asyncio.wait_for(queue.join(), 2)
 
-    async def test_stop_interrupts_sdk_internal_wait_before_next_chunk_request(self) -> None:
+    async def test_stop_frees_web_turn_while_sdk_drains_short_flood_wait(self) -> None:
         queue = self.start_transfers()
+        first, second = self.attachment(), self.attachment(uid="next")
+        second.id += 1
         started, entered = asyncio.Event(), asyncio.Event()
         started.set()
+        requests = []
 
-        async def send(*args: Any, **kwargs: Any) -> None:
-            entered.set()
-            raise md.pyrogram.errors.FloodPremiumWait(value=1)
+        async def send(*args: Any, **kwargs: Any) -> Any:
+            requests.append(asyncio.get_running_loop().time())
+            if len(requests) == 1:
+                entered.set()
+                raise md.pyrogram.errors.FloodPremiumWait(value=1)
+            return md.pyrogram.raw.types.upload.File(type=None, mtime=0, bytes=b"test")
 
         session = NS(is_started=started, WAIT_TIMEOUT=10, send=AsyncMock(side_effect=send))
         sdk = session.client = self.attach_sdk_download(Session.invoke.__get__(session))
-        self.bot.get_messages = AsyncMock(return_value=self.attachment())
-        await bot.download_forward_media(self.bot, self.attachment())
+        self.bot.stop_transmission = sdk.stop_transmission
+        self.bot.get_messages = AsyncMock(side_effect=[first, second])
+        await bot.download_forward_media(self.bot, first)
         await asyncio.wait_for(entered.wait(), 2)
         node = self.owner.task_node[1]
         self.assertTrue(sdk.get_file_semaphore.locked())
         folder = Path(self.bot.download_media.await_args.kwargs["file_name"]).parent
         node.stop_transmission()
+        await bot.download_forward_media(self.bot, second)
         web = await self.web_download(8)
-        await asyncio.wait_for(queue.join(), 2)
-        session.send.assert_awaited_once()
+        for _ in range(20):
+            await checkpoint()
+        self.assertEqual((node.web_job.state, web.state), ("stopped", "done"))
+        self.assertTrue(folder.is_dir())
+        self.assertTrue(sdk.get_file_semaphore.locked())
+        self.bot.get_messages.assert_awaited_once()
+        await asyncio.wait_for(queue.join(), 4)
+        self.assertEqual(len(requests), 3)
+        self.assertGreaterEqual(requests[1] - requests[0], 0.95)
+        self.assertEqual(self.owner.task_node[2].success_download_task, 1)
         self.assertFalse(sdk.get_file_semaphore.locked())
         self.assertFalse(folder.exists())
-        self.assertEqual((node.web_job.state, web.state), ("stopped", "done"))
 
     async def test_stop_flood_wait_frees_web_turn_but_keeps_bot_limit(self) -> None:
         queue = self.start_transfers()

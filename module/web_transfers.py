@@ -66,7 +66,7 @@ async def wait_for_bot_limit(node: TaskNode, seconds: float) -> None:
 
 
 @contextmanager
-def _bot_transport(node: TaskNode):
+def bot_download(node: TaskNode):
     """Pyrogram holds its file semaphore even inside a parked progress callback."""
     active = _current.get()
     if not active or active[1].node is not node:
@@ -80,27 +80,6 @@ def _bot_transport(node: TaskNode):
     finally:
         del queue._bot_downloads[key]
         queue._changed.set()
-
-
-async def bot_download(node: TaskNode, message, **kwargs):
-    """Interrupt SDK-internal sleeps without cancelling the file consumer."""
-    async def receive():
-        await wait_for_transfer(node)
-        if not node.is_stop_transmission:
-            return await node.client.download_media(message, **kwargs)
-
-    with _bot_transport(node):
-        transfer = asyncio.create_task(receive())
-        stopped = asyncio.create_task(node._stopped.wait())
-        try:
-            await asyncio.wait((transfer, stopped), return_when=asyncio.FIRST_COMPLETED)
-            if transfer.done():
-                return transfer.result()
-        finally:
-            # Drain the SDK's open file and semaphore before removing staging.
-            transfer.cancel()
-            stopped.cancel()
-            await asyncio.gather(transfer, stopped, return_exceptions=True)
 
 
 class WebTransfers:
@@ -249,6 +228,10 @@ class WebTransfers:
                     pending.discard()
                 if work:
                     work.gate.set()
+                # Let Pyrogram drain its request and any internal FloodWait.
+                # Other clients can run, but this Bot stays reserved until return.
+                if self._owner is node and self._bot_downloads.get(id(node.client)) is node:
+                    self._owner = None
             elif node.is_paused and work:
                 # The SDK may still be draining. Do not release the owner yet.
                 work.gate.clear()
@@ -260,7 +243,8 @@ class WebTransfers:
         if self.closed or not self.running():
             raise asyncio.CancelledError
         work.gate.clear()
-        self._owner = None
+        if self._owner is work.node:
+            self._owner = None
         self._schedule(work.node)
         self._changed.set()
         await work.gate.wait()
