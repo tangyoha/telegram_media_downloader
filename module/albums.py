@@ -1,6 +1,9 @@
 """Verified album reads shared by user downloads and delivery."""
 
+from __future__ import annotations
+
 import time
+from typing import TYPE_CHECKING, Awaitable, Iterable
 from dataclasses import dataclass, field
 
 from module.topic_scope import caption_key, eligible, in_source
@@ -8,10 +11,34 @@ from module.user_message import UserMessage
 from utils.format import validate_title
 
 
+if TYPE_CHECKING:
+    from module.album_journal import AlbumJournal
+    from module.app import Application, TaskNode
+    from module.user_client import RustUserClient
+
+
+@dataclass(frozen=True)
+class AlbumWindow:
+    start: int
+    end: int
+    book: AlbumJournal
+    retries: frozenset[int] = frozenset()
+
+    def unread(self, node: TaskNode, rows: list[UserMessage], album: Iterable[UserMessage]) -> set[int]:
+        seen = {row.id for row in rows}
+        required = self.book.groups.get(rows[0].media_group_id, set())
+        return (required - seen) | {
+            m.id for m in album
+            if m.id not in seen
+            and (m.id in self.retries or (m.id >= self.start and (not self.end or m.id <= self.end)))
+            and in_source(node, m)
+        }
+
+
 class MissingAlbumMember(Exception):
     """Wait for a missing source row or for an in-range sibling later in the scan."""
 
-    def __init__(self, unread=()):
+    def __init__(self, unread: Iterable[int] = ()) -> None:
         super().__init__()
         self.unread = unread
 
@@ -26,10 +53,10 @@ class _Album:
 class AlbumScan:
     """Bound the cache to recent groups in this scan, including interleaved retries."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         self._groups = {}
 
-    def group(self, node, message):
+    def group(self, node: TaskNode, message: UserMessage) -> _Album:
         source = node.source_id or node.chat_id
         key = (caption_key(source, message), message.media_group_id)
         if key not in self._groups:
@@ -39,10 +66,13 @@ class AlbumScan:
         return self._groups[key]
 
 
-async def _verified_album(client, node, rows, *, verify_missing, cache=None):
+async def _verified_album(
+    client: RustUserClient, node: TaskNode, rows: list[UserMessage], *,
+    verify_missing: bool, cache: _Album | None = None, window: AlbumWindow | None = None,
+) -> Iterable[UserMessage]:
     """Validate every candidate against the read, even when reusing a snapshot."""
 
-    async def read(request, *, album=False):
+    async def read(request: Awaitable[list[UserMessage]], *, album: bool = False) -> list[UserMessage]:
         try:
             return await request
         except Exception as exc:
@@ -53,7 +83,8 @@ async def _verified_album(client, node, rows, *, verify_missing, cache=None):
     source = node.source_id or node.chat_id
     group = rows[0].media_group_id
     known = cache.snapshot if cache else None
-    if known is None:
+    fresh = known is None
+    if fresh:
         album = await read(client.get_media_group(source, rows[0].id), album=True)
         if any(
             not isinstance(m, UserMessage)
@@ -75,40 +106,36 @@ async def _verified_album(client, node, rows, *, verify_missing, cache=None):
         for m in rows if m.id in known
     ):
         raise ValueError("source_changed")
+    # Keep every in-scope observation, including when a previously read
+    # member disappears during this very lookup.
+    unread = window.unread(node, rows, known.values()) if window else set()
     missing = [m.id for m in rows if m.id not in known]
     if missing:
         # A truncated album response alone is not evidence of deletion.
-        if verify_missing and cache is None:
-            found = await read(client.get_messages(source, missing))
+        if verify_missing and fresh:
+            try:
+                found = await read(client.get_messages(source, missing))
+            except MissingAlbumMember as exc:
+                raise MissingAlbumMember(unread) from exc
             if set(missing).difference(m.id for m in found):
-                raise MissingAlbumMember
+                raise MissingAlbumMember(unread)
         raise ValueError("source_changed")
+    if unread:
+        raise MissingAlbumMember(unread)
     if cache:
         cache.snapshot = known
     return known.values()
 
 
 async def album_context(
-    client, node, rows, *, verify_missing=False, check_tail=False, retry_ids=()
-):
-    """A delivery must wait for its scanned members and exclude protected captions."""
+    client: RustUserClient, node: TaskNode, rows: list[UserMessage], *, window: AlbumWindow | None = None
+) -> UserMessage | None:
+    """Only an explicit scan window can create durable missing members."""
     if not rows[0].media_group_id:
         return None
-    album = await _verified_album(client, node, rows, verify_missing=verify_missing)
-    # A sibling identifies a gap, never permission to process it out of turn.
-    if check_tail:
-        seen = {row.id for row in rows}
-        unread = [
-            m.id for m in album
-            # Old retries remain part of the group even beyond a lowered end.
-            if (m.id in retry_ids or (
-                m.id >= node.start_offset_id and (not node.end_offset_id or m.id <= node.end_offset_id)
-            ))
-            and m.id not in seen
-            and in_source(node, m)
-        ]
-        if unread:
-            raise MissingAlbumMember(unread)
+    album = await _verified_album(
+        client, node, rows, verify_missing=window is not None, window=window
+    )
     if node.listener_cursor is not None and node.web_origin != "web":
         # A live album may still be publishing. Web holds the stream tail separately.
         if time.time() - max(m.date.timestamp() for m in album) < 10:
@@ -116,7 +143,9 @@ async def album_context(
     return _provider(node, album, rows[0], local_download=False)
 
 
-def _provider(node, album, message, *, local_download):
+def _provider(
+    node: TaskNode, album: Iterable[UserMessage], message: UserMessage, *, local_download: bool
+) -> UserMessage | None:
     source = node.source_id or node.chat_id
     key = caption_key(source, message)
     allow_protected = local_download and not node.upload_telegram_chat_id
@@ -135,7 +164,10 @@ def _provider(node, album, message, *, local_download):
     )
 
 
-async def resolve_caption(client, app, node, message, expression, *, scan=None):
+async def resolve_caption(
+    client: RustUserClient, app: Application, node: TaskNode, message: UserMessage,
+    expression: str | None, *, scan: AlbumScan | None = None,
+) -> str | None:
     """Resolve raw text for filtering and pin it to the row for later naming."""
     message.download_caption = message.caption
     if not message.media_group_id or not eligible(node, message):

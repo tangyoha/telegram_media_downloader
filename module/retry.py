@@ -1,16 +1,28 @@
 """Configured retry checkpoints and one task's ordered read window."""
 
+from __future__ import annotations
+
 from heapq import heappop, heappush
+from typing import TYPE_CHECKING, AsyncIterator, Awaitable, Callable, Iterable
 
 from loguru import logger
 
-from module.config_yaml import ConfigError, retry_ids
+from module.album_journal import AlbumJournal
+from module.config_yaml import ConfigError, peer_key, retry_ids
 from module.language import _t
 
 
-def load_retry_context(row, ids_to_retry):
+if TYPE_CHECKING:
+    from module.app import ChatDownloadConfig, DownloadStatus, TaskNode
+    from module.user_client import RustUserClient
+    from module.user_message import UserMessage
+
+
+def load_retry_context(
+    row: dict, ids_to_retry: list[int]
+) -> tuple[tuple[int, int | None] | None, dict[str | int, tuple[int, ...]], dict[str, set[int]]]:
     """Check saved identities without expanding the list of retryable messages."""
-    def valid_peer(value):
+    def valid_peer(value: object) -> bool:
         return type(value) is int and 0 < abs(value) < 2**63
 
     route = row.get("retry_route")
@@ -63,7 +75,9 @@ def load_retry_context(row, ids_to_retry):
     return tuple(route) if route else None, albums, waiting
 
 
-def save_retry_context(rule, row, completed):
+def save_retry_context(
+    rule: ChatDownloadConfig, row: dict, completed: tuple[DownloadStatus, ...]
+) -> None:
     """Settle only reported outcomes. Missing and unvisited IDs stay pending."""
     unfinished_ids = set(rule.ids_to_retry)
 
@@ -99,8 +113,11 @@ def save_retry_context(rule, row, completed):
 class RetryScan:
     """One pinned route and cursor, including retries before the history window."""
 
-    def __init__(self, rule, node):
+    def __init__(
+        self, rule: ChatDownloadConfig, node: TaskNode, client: RustUserClient
+    ) -> None:
         self.node = node
+        self.client = client
         self.source = node.source_id or node.chat_id
         self.cursor = rule.last_read_message_id
         self.ids = frozenset(rule.ids_to_retry)
@@ -119,22 +136,29 @@ class RetryScan:
         )
         self._albums = rule.retry_albums
         self._group = {mid: key for key, members in self._albums.items() for mid in members}
-        self._gaps = rule.retry_album_gaps
-        self._group.update((mid, key) for key, ids in self._gaps.items() for mid in ids)
+        self.book = None
+        if node.upload_telegram_chat_id:
+            self.book = AlbumJournal(client, "config", (peer_key(node.chat_id), *route))
+            # Import older checkpoints idempotently. Only the IDs admitted
+            # by the configured task are mirrored back into data.yaml.
+            for album, members in self._albums.items():
+                if isinstance(album, str):
+                    self._require(album, set(members).union(rule.retry_album_gaps.get(album, ())))
+            rule.retry_album_gaps.clear()
         self._legacy = {key for key in self._albums if isinstance(key, int)}
         self._checked_legacy = False
         self._waiting = {}
         self._deadlines = []
 
-    async def _lookup(self, client, requested):
-        found = await client.get_messages(self.source, requested)
+    async def _lookup(self, requested: list[int]) -> list[UserMessage]:
+        found = await self.client.get_messages(self.source, requested)
         ids = [row.id for row in found]
         if ids != sorted(set(ids)) or not set(ids).issubset(requested):
             raise ValueError("source_changed")
         self._identify(found)
         return found
 
-    async def rows(self, client):
+    async def rows(self) -> AsyncIterator[UserMessage]:
         """Older IDs are explicit reads. History alone admits new members."""
         node = self.node
         in_range = {mid for mid in self.ids if not node.end_offset_id or mid <= node.end_offset_id}
@@ -148,7 +172,7 @@ class RetryScan:
             logger.info("{}...", _t("Downloading files failed during last run"))
         for start in range(0, len(older), 128):
             requested = older[start : start + 128]
-            found = await self._lookup(client, requested)
+            found = await self._lookup(requested)
             node.pending_retry_ids.update(set(requested) - {row.id for row in found})
             for row in found:
                 yield row
@@ -157,7 +181,7 @@ class RetryScan:
             return
         unseen = in_range.difference(older)
         count = last = 0
-        async for row in client.history(
+        async for row in self.client.history(
             self.source,
             cursor=self.cursor,
             end=node.end_offset_id,
@@ -180,14 +204,22 @@ class RetryScan:
             node.history_exhausted = True
         node.pending_retry_ids.update(unseen)
 
-    def _remember(self, album, ids):
+    def _require(self, album: str, ids: set[int]) -> set[int]:
+        required = ids.union(self.book.groups.get(album, ()))
+        if any(self._group.get(mid, album) != album for mid in required):
+            raise ValueError("source_changed")
+        self.book.remember(album, required)
+        self._group.update(dict.fromkeys(required, album))
+        return required
+
+    def _remember(self, album: str, ids: Iterable[int]) -> None:
         members = tuple(sorted(set(self._albums.get(album, ())).union(ids)))
         if len(members) > 10:
             raise ValueError("invalid_album")
         self._albums[album] = members
         self._group.update(dict.fromkeys(members, album))
 
-    def _identify(self, rows):
+    def _identify(self, rows: list[UserMessage]) -> None:
         """Bind each anonymous member list once, merging by Telegram group ID."""
         for row in rows:
             key = self._group.get(row.id)
@@ -198,10 +230,13 @@ class RetryScan:
                 self._remember(album, self._albums[key])
                 self._legacy.remove(key)
                 del self._albums[key]
+                self._require(album, set(self._albums[album]))
             elif key != album:
                 raise ValueError("source_changed")
 
-    async def assemble(self, client, fragment, stopped):
+    async def assemble(
+        self, fragment: list[UserMessage], stopped: Callable[[], Awaitable[bool]]
+    ) -> list[UserMessage] | None:
         """Join actual reads across gaps, retry pages and the history boundary."""
         # Once an expected member has been skipped, this scan cannot complete
         # its group. Keep the checkpoint and release the buffered messages.
@@ -228,41 +263,25 @@ class RetryScan:
             for start in range(0, len(later), 128):
                 if await stopped():
                     return None
-                await self._lookup(client, later[start : start + 128])
+                await self._lookup(later[start : start + 128])
         _, waiting = self._waiting.pop(album, (None, []))
         rows = waiting + fragment
         if len(rows) > 10:
             raise ValueError("invalid_album")
         return rows
 
-    def ready(self, rows):
-        album = rows[0].media_group_id
-        if not album:
-            return True
-        ids = {row.id for row in rows}
-        return (
-            not self._legacy and ids.issuperset(self._albums.get(album, ()))
-            and ids.issuperset(self._gaps.get(album, ()))
-        )
+    @property
+    def has_unidentified_albums(self) -> bool:
+        return bool(self._legacy)
 
-    def defer(self, rows, unread=()):
+    def defer(self, rows: list[UserMessage], unread: Iterable[int] = ()) -> None:
         """Keep unscanned siblings separate from admitted retry IDs."""
         album = rows[0].media_group_id
         ids = {row.id for row in rows}
         if album:
-            if any(self._group.get(mid, album) != album for mid in unread):
-                raise ValueError("source_changed")
             known = ids.union(self._albums.get(album, ()), self.ids.intersection(unread))
-            gaps = set(unread).union(self._gaps.get(album, ())) - known
-            if len(known) + len(gaps) > 10 or (gaps and min(gaps) <= min(known)):
-                raise ValueError("source_changed")
+            missing = self._require(album, known.union(unread)) - ids
             self._remember(album, known)
-            if gaps:
-                self._gaps[album] = gaps
-                self._group.update(dict.fromkeys(gaps, album))
-            else:
-                self._gaps.pop(album, None)
-            missing = known.union(gaps) - ids
             # Hold messages only while a later read could complete the group.
             # A sibling seen only in the album snapshot is never a candidate.
             next_id = min(missing, default=None)
@@ -275,7 +294,9 @@ class RetryScan:
                 heappush(self._deadlines, (next_id, album))
         self.node.pending_retry_ids.update(ids)
 
-    def settle(self, rows):
+    def settle(self, rows: list[UserMessage]) -> None:
+        if rows[0].media_group_id:
+            self.book.completed(rows[0].media_group_id)
         for row in rows:
             self.node.pending_retry_ids.discard(row.id)
             self._group.pop(row.id, None)

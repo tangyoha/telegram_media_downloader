@@ -1,5 +1,6 @@
 """Persist only explicit listen rules, under the verified user journal's lease."""
 
+from module.album_journal import AlbumJournal
 from module.app import TaskNode, TaskType
 from module.user_client import operator_can_access
 
@@ -122,6 +123,7 @@ class ListenerStore:
                     (*key, expression, mode, cursor, node.reply_message_id),
                 )
         node.listener_cursor = cursor
+        node.listener_albums = AlbumJournal(self.client, "bot", self.key(node))
         node.listener_mode = mode
         node.source_id = node.chat_id
 
@@ -139,10 +141,12 @@ class ListenerStore:
             )
             if changed.rowcount != 1:
                 raise ValueError("listener_changed")
+            node.listener_albums.discard_through(next_id)
         node.listener_cursor = next_id
 
     def remove(self, node):
         with self.journal.transaction():
+            node.listener_albums.discard_through(2**31)
             self.db.execute(
                 "DELETE FROM listeners WHERE bot=? AND owner=? AND source=? AND target=? AND topic=?",
                 self.key(node),
@@ -194,6 +198,7 @@ class ListenerStore:
             node.upload_user = self.client
             node.source_id = source
             node.listener_cursor = cursor
+            node.listener_albums = AlbumJournal(self.client, "bot", self.key(node))
             node.listener_needs_check = True
             node.listener_mode = mode
             node.listener_blocked = blocked

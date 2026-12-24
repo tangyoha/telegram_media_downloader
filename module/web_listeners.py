@@ -2,6 +2,7 @@
 
 import time
 
+from module.album_journal import AlbumJournal
 from module.app import ChatDownloadConfig, TaskNode, TaskType
 from module.user_client import operator_can_access
 from module.user_listeners import _closes_cycle
@@ -78,6 +79,7 @@ class WebListeners:
                 (*self.key(node), cursor, node.listener_mode),
             )
         node.listener_cursor = cursor
+        node.listener_albums = AlbumJournal(self.client, "web", self.key(node))
 
     def restore(self):
         graph = self.graph()
@@ -94,6 +96,7 @@ class WebListeners:
             node.source_id = src
             node.web_origin = "web"
             node.listener_cursor = cursor
+            node.listener_albums = AlbumJournal(self.client, "web", self.key(node))
             node.listener_mode = mode
             node.upload_user = self.client
             node.is_running = True
@@ -157,6 +160,7 @@ class WebListeners:
 
     def remove(self, node):
         with self.journal.transaction():
+            node.listener_albums.discard_through(2**31)
             self.db.execute(
                 "DELETE FROM web_listeners WHERE owner=? AND source=? AND target=?",
                 self.key(node),
@@ -175,6 +179,7 @@ class WebListeners:
                 != 1
             ):
                 raise ValueError("listener_changed")
+            node.listener_albums.discard_through(mid)
         node.listener_cursor = mid
         node.listener_pending = False
 
@@ -220,7 +225,7 @@ class WebListeners:
             if not node.listener_album or node.listener_album[0] != key:
                 node.listener_album = (key, now)
 
-        async for group in batches(stream, on_album_tail=observe_tail):
+        async for group in batches(stream, on_album_tail=observe_tail, listener=node):
             if tail is group and time.monotonic() - node.listener_album[1] < 10:
                 return
             node.listener_album = None

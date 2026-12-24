@@ -198,6 +198,8 @@ class TaskNode:
         self.reply_to_message = None
         self.source_id = None
         self.listener_cursor = None
+        self.listener_albums = None
+        self.listener_boundary = 0
         self.before_delivery = None
         self.listener_pending = False
         self.listener_polling = False
@@ -383,7 +385,7 @@ class ChatDownloadConfig:
         self.node: TaskNode = TaskNode(0)
 
     def candidates(self, client, node: TaskNode):
-        return RetryScan(self, node).rows(client)
+        return RetryScan(self, node, client).rows()
 
 
 def get_config(config, key, default=None, val_type=str, verbose=True):
@@ -1039,10 +1041,15 @@ class Application:
         if not media_group_id:
             return
 
-        if chat_id in self.caption_name_dict:
-            self.caption_name_dict[chat_id][media_group_id] = caption
-        else:
-            self.caption_name_dict[chat_id] = {media_group_id: caption}
+        # Queued rows carry their own caption. Bound the compatibility
+        # cache for callers that still look up recent groups by chat.
+        cache = self.caption_name_dict
+        if chat_id not in cache and len(cache) >= 64:
+            cache.pop(next(iter(cache)))
+        groups = cache.setdefault(chat_id, {})
+        if media_group_id not in groups and len(groups) >= 64:
+            groups.pop(next(iter(groups)))
+        groups[media_group_id] = caption
 
     def get_caption_name(
         self, chat_id: Union[int, str], media_group_id: Optional[str]

@@ -11,6 +11,7 @@
 !examples/data.example.yaml
 !module/__init__.py
 !module/albums.py
+!module/album_journal.py
 !module/app.py
 !module/bot.py
 !module/cloud_drive.py

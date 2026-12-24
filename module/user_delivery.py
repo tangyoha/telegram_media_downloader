@@ -8,7 +8,7 @@ from pathlib import Path
 
 from loguru import logger
 
-from module.albums import MissingAlbumMember, album_context
+from module.albums import AlbumWindow, MissingAlbumMember, album_context
 from module.forum_topics import prepare_topic
 from module.app import DownloadStatus, ForwardStatus, UploadProgressStat
 from module.pyrogram_extension import set_meta_data
@@ -105,13 +105,15 @@ def render_text(message, app, target, premium, *, limits=None):
     return text, [e for e in entities if e["length"] > 0]
 
 
-async def batches(rows, *, on_album_tail=None):
+async def batches(rows, *, on_album_tail=None, listener=None):
     """Preserve consecutive album members across page boundaries, including gaps."""
     items = []
     async for row in rows:
         if items and (
             not row.media_group_id or row.media_group_id != items[0].media_group_id
         ):
+            if listener is not None:
+                listener.listener_boundary = row.id - 1
             yield items
             items = []
         items.append(row)
@@ -121,6 +123,8 @@ async def batches(rows, *, on_album_tail=None):
             yield items
             items = []
     if items:
+        if listener is not None:
+            listener.listener_boundary = 0
         if on_album_tail:
             on_album_tail(items)
         yield items
@@ -306,21 +310,29 @@ async def send_selected(client, app, node, rows, mode):
                 node.upload_stat_dict.pop(row.id, None)
 
 
-async def select_batch(
-    client, app, node, rows, *, verify_missing=False, check_tail=False, retry_ids=()
-):
+async def select_batch(client, app, node, rows, *, window: AlbumWindow | None = None):
     # Keep all in-scope rows for the listener's incomplete-album check.
     scoped = [row for row in rows if in_source(node, row)]
     if not scoped:
         return []
-    context = await album_context(
-        client, node, scoped, verify_missing=verify_missing, check_tail=check_tail, retry_ids=retry_ids
-    )
+    context = await album_context(client, node, scoped, window=window)
     return selected(app, node, scoped, context)
 
 
 async def forward_batch(client, app, node, rows):
-    items = await select_batch(client, app, node, rows)
+    book = node.listener_albums
+    window = None
+    if book is not None:
+        book.check_listener(rows)
+        window = AlbumWindow(node.listener_cursor + 1, node.listener_boundary, book)
+    try:
+        items = await select_batch(client, app, node, rows, window=window)
+    except MissingAlbumMember as exc:
+        if book is None:
+            raise
+        if not node.is_stop_transmission:
+            book.remember(rows[0].media_group_id, {m.id for m in rows}.union(exc.unread))
+        raise ValueError("album_pending") from exc
     if len(items) < len(rows):
         node.stat_forward(ForwardStatus.SkipForward, len(rows) - len(items))
     if items:
@@ -348,7 +360,8 @@ async def run_upload_history(client, app, node, rule, download, save_text):
         await node.wait_resume()
         return node.is_stop_transmission or not app.is_running
 
-    scan = RetryScan(rule, node)
+    scan = RetryScan(rule, node, client)
+    window = AlbumWindow(scan.cursor, node.end_offset_id, scan.book, scan.ids)
 
     def defer(unread=()):
         scan.defer(rows, unread)
@@ -356,19 +369,17 @@ async def run_upload_history(client, app, node, rule, download, save_text):
             app.set_download_id(node, row.id, DownloadStatus.FailedDownload)
         app.update_config()
 
-    async for fragment in batches(scan.rows(client)):
+    async for fragment in batches(scan.rows()):
         if await stopped():
             return
-        rows = await scan.assemble(client, fragment, stopped)
+        rows = await scan.assemble(fragment, stopped)
         if rows is None or await stopped():
             return
-        if not scan.ready(rows):
+        if rows[0].media_group_id and scan.has_unidentified_albums:
             defer()
             continue
         try:
-            chosen = await select_batch(
-                client, app, node, rows, verify_missing=True, check_tail=True, retry_ids=scan.ids
-            )
+            chosen = await select_batch(client, app, node, rows, window=window)
         except MissingAlbumMember as exc:
             if await stopped():
                 return
@@ -427,10 +438,10 @@ async def run_upload_history(client, app, node, rule, download, save_text):
                 )
             except DeliveryNotStarted:
                 return
-        scan.settle(rows)
         for row in rows:
             app.set_download_id(node, row.id, states[row.id])
         # A restart must never mistake an accepted upload for an ordinary
         # download retry (especially after optional local cleanup).
         app.update_config()
+        scan.settle(rows)
     node.is_running = True

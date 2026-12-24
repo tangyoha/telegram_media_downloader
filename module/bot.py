@@ -1370,7 +1370,7 @@ async def check_new_messages(
         # an empty chat at registration and must include the first item.
         history = client.history(node.source_id, cursor=node.listener_cursor + 1)
         count = 0
-        async for rows in batches(history):
+        async for rows in batches(history, listener=node):
             if node.is_stop_transmission or not _bot.is_running:
                 break
             await forward_batch(client, _bot.app, node, rows)

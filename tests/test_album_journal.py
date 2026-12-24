@@ -1,0 +1,174 @@
+"""Exercise download and delivery windows against a durable, isolated journal."""
+
+from pathlib import Path
+from unittest.mock import AsyncMock
+
+import media_downloader as md
+from module import bot
+from module.app import TaskNode
+from module.web_listeners import WebListeners
+from tests.test_user_ipc import DST, OWNER, SRC, IpcFixture, row
+
+
+class AlbumJournalTests(IpcFixture):
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        await self.connected()
+
+    def sent(self):
+        return [[m["message_id"] for m in c.args[3]] for c in self.engine.deliver.await_args_list]
+
+    async def scan(self):
+        await md.download_all_chat(self.client)
+        self.app.update_config()
+        self.app.load_config()
+        return self.app.chat_download_config["source"]
+
+    async def test_disappearing_read_does_not_hide_a_new_sibling(self):
+        self.rule(upload_telegram_chat_id=DST, limit=2)
+        a, b, c = [row(i, group_id="42") for i in (8, 9, 10)]
+        self.engine.content = [a, b, c, row(11)]
+
+        def lose_second(chat, mid):
+            self.engine.content.remove(b)
+            return [a, c]
+
+        self.engine.album.side_effect = lose_second
+        self.assertEqual((await self.scan()).ids_to_retry, [8, 9])
+        self.assertEqual(self.sent(), [])
+        self.engine.content = [a, b, row(11)]
+        self.engine.album.side_effect = self.engine.group
+        self.assertEqual((await self.scan()).ids_to_retry, [8, 9])
+        self.assertEqual(self.sent(), [[11]])
+        self.engine.content.insert(2, c)
+        self.assertEqual((await self.scan()).ids_to_retry, [])
+        await self.scan()
+        self.assertEqual(self.sent(), [[11], [8, 9, 10]])
+
+    async def test_incomplete_retry_still_learns_new_siblings(self):
+        self.rule(upload_telegram_chat_id=DST)
+        first, second, third = [row(i, group_id="42") for i in (8, 9, 10)]
+        self.app.assign_app_data({"chat": [dict(
+            chat_id="source", ids_to_retry=[8, 9], retry_route=[SRC, DST],
+            retry_albums=[dict(group_id="42", ids=[8, 9])],
+        )]})
+        self.engine.content = [first, row(11)]
+        self.engine.album.side_effect = lambda *_: [first, third]
+        self.assertEqual((await self.scan()).ids_to_retry, [8, 9])
+        self.engine.content = [first, second, row(11)]
+        self.engine.album.side_effect = self.engine.group
+        self.assertEqual((await self.scan()).ids_to_retry, [8, 9])
+        self.assertEqual(self.sent(), [[11]])
+        self.engine.content.insert(2, third)
+        self.assertFalse((await self.scan()).ids_to_retry)
+        self.assertEqual(self.sent(), [[11], [8, 9, 10]])
+
+    async def test_migrates_gaps_only_for_the_matching_route_and_settles_once(self):
+        self.rule(upload_telegram_chat_id=DST)
+        self.app.assign_app_data({"chat": [dict(
+            chat_id="source", ids_to_retry=[8], retry_route=[SRC, DST],
+            retry_albums=[dict(group_id="A", ids=[8])], retry_album_gaps={"A": [10]},
+        )]})
+        self.engine.content = [row(8, group_id="A"), row(11)]
+        for _ in range(2):
+            saved = await self.scan()
+            self.assertEqual(saved.ids_to_retry, [8])
+            self.assertFalse(saved.retry_album_gaps)
+            self.assertEqual(self.pending(), [8, 10])
+        self.engine.content.insert(1, row(10, group_id="A"))
+        await self.scan()
+        self.assertEqual(self.pending(), [])
+        self.assertEqual(self.sent(), [[11], [8, 10]])
+
+    def pending(self) -> list[int]:
+        return [mid for mid, in self.client.journal.db.execute("SELECT mid FROM album_pending ORDER BY mid")]
+
+    def test_caption_cache_has_limits_for_both_groups_and_chats(self):
+        for chat in range(100):
+            for group in range(100):
+                self.app.set_caption_name(chat, str(group), "recent")
+        self.assertLessEqual(len(self.app.caption_name_dict), 64)
+        self.assertLessEqual(max(map(len, self.app.caption_name_dict.values())), 64)
+        self.assertEqual(self.app.get_caption_name(99, "99"), "recent")
+
+    async def test_leading_gap_uses_actual_scan_bounds_and_survives_reopen(self):
+        self.rule(upload_telegram_chat_id=DST)
+        before, first, last = [row(i, group_id="42") for i in (7, 8, 9)]
+        self.engine.content = [last, row(10)]
+        self.engine.album.side_effect = lambda *_: [before, first, last]
+        saved = await self.scan()
+        self.assertEqual(self.sent(), [[10]])
+        self.assertEqual(saved.ids_to_retry, [9])
+        self.assertEqual(saved.last_read_message_id, 11)
+        self.assertNotIn("retry_album_gaps", Path(self.app.app_data_file).read_text("utf-8"))
+        await self.client.stop()
+        await self.connected()
+        self.engine.content = [last, row(11)]
+        await self.scan()
+        self.assertEqual(self.sent(), [[11]])
+        self.engine.content = [before, first, last, row(11)]
+        self.assertFalse((await self.scan()).ids_to_retry)
+        self.assertEqual(self.sent(), [[11], [8, 9]])
+        self.assertFalse(self.app.download_failed)
+
+    async def test_removed_caption_anchor_defers_only_the_unresolved_download(self):
+        rule = self.rule(download_filter="caption == 'ok'")
+        first = row(8, group_id="42", text="no")
+        last = row(10, group_id="42", text="")
+        self.engine.content = [first, last, row(11, text="ok")]
+
+        def lose_first(chat, mid):
+            self.engine.content.remove(first)
+            return [last]
+
+        self.engine.album.side_effect = lose_first
+        await md.download_all_chat(self.client)
+        self.assertFalse(self.app.download_failed)
+        self.assertEqual(rule.node.pending_retry_ids, {10})
+        self.assertEqual(md.queue.qsize(), 1)
+        message, node = md.queue.get_nowait()
+        self.assertEqual(message.id, 11)
+        await md.consume_download(self.client, message, node)
+        md.queue.task_done()
+
+    async def test_listener_waits_for_a_known_hole_after_restart(self):
+        listeners = WebListeners(self.client)
+        node = TaskNode(SRC, upload_telegram_chat_id=DST)
+        node.web_origin = "web"
+        node.source_id = SRC
+        node.listener_mode = "copy"
+        node.upload_user = self.client
+        listeners.register(node, 7)
+        self.engine.permissions = AsyncMock(return_value=dict(present=True, post=True))
+        await self.check_listener(node, listeners, lambda n: listeners.poll(n, self.app))
+
+    async def test_bot_listener_waits_for_a_known_hole_after_restart(self):
+        owner = self.attach_bot()
+        node = TaskNode(SRC, from_user_id=OWNER, upload_telegram_chat_id=DST)
+        node.upload_user = self.client
+        owner.listeners.register(node, 7)
+        await self.check_listener(
+            node, owner.listeners, lambda n: bot.check_new_messages(self.client, SRC, n), owner
+        )
+
+    async def check_listener(self, node, listeners, poll, *args):
+        first, middle, last = [row(i, group_id="42") for i in (8, 9, 10)]
+        self.engine.content = [first, last, row(11)]
+        self.engine.album.side_effect = lambda *_: [first, middle, last]
+        await poll(node)
+        self.assertNotIn([8, 10], self.sent())
+        self.assertEqual(self.pending(), [8, 9, 10])
+        restored = next(listeners.restore(*args))
+        self.engine.content = [row(11)]
+        await poll(restored)
+        self.assertEqual(restored.listener_cursor, 7)
+        self.engine.content = [first, last, row(11)]
+        self.engine.album.side_effect = self.engine.group
+        await poll(restored)
+        self.assertNotIn([8, 10], self.sent())
+        self.engine.content.insert(1, middle)
+        await poll(restored)
+        await poll(next(listeners.restore(*args)))
+        self.assertCountEqual(self.sent(), [[8, 9, 10], [11]])
+        self.assertEqual(restored.listener_cursor, 11)
+        self.assertFalse(self.pending())
