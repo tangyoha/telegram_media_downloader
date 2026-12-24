@@ -917,6 +917,10 @@ class TaskRegistry:
                     action == "pause", job.pause_snapshot(), token=job.pending.token
                 )
             node.pause(action == "pause")
+            if action == "pause":
+                job.source_ready.set()
+            elif not job.resolved:
+                job.source_ready.clear()
         job.version += 1
         return {"ok": True}
 

@@ -16,6 +16,7 @@ from loguru import logger
 
 from module.config_yaml import ConfigError, peer_key
 from module.download_stat import DownloadState, get_download_state
+from module.user_client import configured_peer_pin
 from module.web_login import WebError
 from module.web_settings import peer
 from module.forum_topics import archive_spec, valid_archive
@@ -39,16 +40,19 @@ def _path(name):
     return (os.path.normcase(str(path)), os.path.normcase(str(path.resolve())))
 
 
-def _policy(app):
+def _policy(app, archive=None):
+    # A Web task can already use a newly saved archive while the running
+    # process still has the previous global defaults.
+    order = archive["order"] if archive else getattr(app, "file_path_prefix", None)
     return digest(
         [
             _path(getattr(app, "save_path", ".")),
             # Preserve pre-topic recovery digests for unchanged installations.
-            *([archive_spec(app)["mode"]] if "topic" in getattr(app, "file_path_prefix", ()) else []),
+            *([(archive or archive_spec(app))["mode"]] if order and "topic" in order else []),
+            order,
             *[
                 getattr(app, name, None)
                 for name in (
-                    "file_path_prefix",
                     "file_name_prefix",
                     "file_name_prefix_split",
                     "date_format",
@@ -267,7 +271,7 @@ class WebDownloads:
                        source=NULL,output=NULL,blocked=NULL,resolved_peer=NULL
                        WHERE owner=? AND token=?""",
                     (
-                        _policy(self.app),
+                        _policy(self.app, spec.get("archive")),
                         tries,
                         int(get_download_state() == DownloadState.StopDownload),
                         self.owner,
@@ -290,7 +294,7 @@ class WebDownloads:
                     self.owner,
                     json.dumps(spec, sort_keys=True),
                     task_fingerprint(spec),
-                    _policy(self.app),
+                    _policy(self.app, spec.get("archive")),
                     tries,
                     int(paused),
                 ),
@@ -409,11 +413,19 @@ class WebDownloads:
                 if "archive" not in spec:
                     spec["archive"] = archive_spec(self.app)
                 fingerprint = task_fingerprint(spec)
-                if not self.local or saved != policy:
+                if not self.local or saved not in (policy, _policy(self.app, spec["archive"])):
                     blocked = "recovery_changed"
+                # configured_chat commits this pin before the message read.
+                # It also covers older records without a resolved_peer column.
+                if resolved_peer is None and isinstance(spec["peer"], str):
+                    resolved_peer = configured_peer_pin(self.db, spec["peer"], "source")
+                route = (
+                    task_fingerprint(dict(spec, peer=resolved_peer))
+                    if resolved_peer is not None else fingerprint
+                )
                 # Older workers could persist several spellings of one route.
                 # Coalesce before starting producers or updating the unique index.
-                previous = restored.get(fingerprint)
+                previous = restored.get(route)
                 if previous:
                     previous.paused |= bool(paused or held)
                     previous.tries = max(previous.tries, tries)
@@ -422,18 +434,20 @@ class WebDownloads:
                     elif blocked == "recovery_changed" or not previous.blocked:
                         previous.blocked = blocked
                     self.db.execute(
-                        "UPDATE web_download_keys SET token=? WHERE owner=? AND token=?",
-                        (previous.token, self.owner, token),
+                        """UPDATE web_download_keys SET token=?,request_fp=COALESCE(request_fp,?)
+                           WHERE owner=? AND token=?""",
+                        (previous.token, fingerprint, self.owner, token),
                     )
                     self._delete(token)
                     continue
-                restored[fingerprint] = PendingDownload(
+                restored[route] = PendingDownload(
                     self, token, spec, tries, bool(paused or held), source, output, blocked,
                     (done, total) if (paused or held) and _valid_progress(done, total) else None,
                     resolved_peer,
                 )
 
-            for fingerprint, pending in restored.items():
+            for pending in restored.values():
+                fingerprint = task_fingerprint(pending.spec)
                 if not pending.blocked:
                     if capacity <= 0:
                         pending.blocked = "recovery_limit"

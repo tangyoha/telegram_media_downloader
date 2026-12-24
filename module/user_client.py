@@ -38,6 +38,22 @@ class LoginRequired(StartupError):
     """Only a missing, previously unbound profile can request a terminal login."""
 
 
+def configured_peer_pin(db, key, purpose, *, bind=None):
+    """Read or establish a username binding inside the account journal transaction."""
+    selector = hashlib.sha256(
+        (purpose + "|" + key.lstrip("@").casefold()).encode()
+    ).hexdigest()
+    if bind is not None:
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS peer_pins(selector TEXT PRIMARY KEY, peer INTEGER NOT NULL)"
+        )
+        db.execute("INSERT OR IGNORE INTO peer_pins VALUES(?,?)", (selector, bind))
+    elif not db.execute("SELECT 1 FROM sqlite_master WHERE name='peer_pins'").fetchone():
+        return None
+    row = db.execute("SELECT peer FROM peer_pins WHERE selector=?", (selector,)).fetchone()
+    return row[0] if row else None
+
+
 def operator_can_access(peer_id, caller, owner):
     """Private peers are owner-only. Telegram login messages stay out of Bot flows."""
     return (
@@ -219,21 +235,8 @@ class RustUserClient:
         chat = await self.get_chat(key)
         if type(key) is not str or key.lstrip("-").isdigit():
             return chat
-        selector = hashlib.sha256(
-            (purpose + "|" + key.lstrip("@").casefold()).encode()
-        ).hexdigest()
-        db = self.journal.db
         with self.journal.transaction():
-            db.execute(
-                "CREATE TABLE IF NOT EXISTS peer_pins(selector TEXT PRIMARY KEY, peer INTEGER NOT NULL)"
-            )
-            db.execute(
-                "INSERT OR IGNORE INTO peer_pins VALUES(?,?)", (selector, chat.id)
-            )
-            previous = db.execute(
-                "SELECT peer FROM peer_pins WHERE selector=?", (selector,)
-            ).fetchone()
-            if previous != (chat.id,):
+            if configured_peer_pin(self.journal.db, key, purpose, bind=chat.id) != chat.id:
                 raise ValueError("configured_peer_changed")
         return chat
 

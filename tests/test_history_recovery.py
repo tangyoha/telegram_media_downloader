@@ -51,6 +51,81 @@ class HistoryRecoveryTests(IpcFixture):
     async def retry_history(self, **fields):
         return await self.tasks.dispatch("history", dict(self.retry, **fields))
 
+    async def test_pending_message_read_cannot_bypass_recovery_with_a_fresh_key(self):
+        entered = asyncio.Event()
+
+        async def read(*args):
+            entered.set()
+            await asyncio.Event().wait()
+
+        with patch.object(self.client, "get_messages", side_effect=read):
+            job = await self.create(**self.link)
+            await asyncio.wait_for(entered.wait(), 2)
+            self.assertEqual(await self.retry_history(), dict(ids=[job.id], failed=[]))
+            self.pause(job)
+            self.app.media_types = ["video"]
+            restored = await self.restart()
+        self.assertEqual(restored.error, "recovery_changed")
+        for key in (self.retry["key"], uuid4().hex):
+            self.assertEqual(await self.retry_history(key=key), dict(ids=[], failed=[8]))
+        self.assertTrue(md.queue.empty())
+
+    async def test_pausing_before_resolution_wakes_inflight_retry(self):
+        asyncio.get_running_loop().call_soon(lambda: self.pause(job))
+        job = await self.create(**self.link)
+        async with asyncio.timeout(1):
+            response = await self.retry_history()
+        self.assertEqual(job.state, "paused")
+        self.assertNotIn(job.id, response["ids"])
+        self.assertEqual(len(response["ids"]), 1)
+
+    async def test_upgrade_recovers_pinned_source_without_metadata_lookup(self):
+        job = await self.create(**self.link)
+        await job.runner
+        job.pin_output(self.root / "output.mp4")
+        self.pause(job)
+        self.client.journal.db.execute("UPDATE web_downloads SET resolved_peer=NULL")
+        self.engine.resolve_chat.reset_mock()
+        restored = await self.restart()
+        self.assertEqual(await self.retry_history(), dict(ids=[restored.id], failed=[]))
+        self.engine.resolve_chat.assert_not_awaited()
+        self.assertEqual(restored.pending.source, job.pending.source)
+        self.assertEqual(restored.pending.output, job.pending.output)
+        self.tasks.control(dict(id=restored.id, action="resume", version=restored.snapshot()["version"]))
+        await restored.runner
+        self.engine.resolve_chat.assert_awaited_once()
+        self.assertEqual(md.queue.qsize(), 1)
+
+    async def test_duplicate_blocked_aliases_allow_explicit_retry(self):
+        job = await self.create(**self.link)
+        await job.runner
+        self.tasks.downloads.create(dict(job.request, peer=SRC), 0)
+        self.app.media_types = ["video"]
+        await self.tasks.close()
+        md.queue = asyncio.Queue(10)
+        self.open()
+        await self.tasks.start()
+        blocked = next(iter(self.tasks.jobs.values()))
+        self.assertEqual(blocked.error, "recovery_changed")
+        result = self.tasks.control(
+            dict(id=blocked.id, version=blocked.snapshot()["version"], action="retry")
+        )
+        replacement = self.tasks.jobs[result["id"]]
+        await replacement.runner
+        self.assertEqual(md.queue.qsize(), 1)
+
+    async def test_explicit_new_archive_recovers_after_settings_reload(self):
+        archive = dict(mode="id", order=["topic", "media_type"])
+        job = await self.create(**self.link, archive=archive)
+        self.pause(job)
+        self.app.file_path_prefix = archive["order"]
+        self.app.topic_folder_format = "id"
+        restored = await self.restart()
+        self.assertEqual(restored.state, "paused")
+        self.assertEqual(restored.node.archive, archive)
+        self.app.media_types = ["video"]
+        self.assertEqual((await self.restart()).error, "recovery_changed")
+
     async def test_duplicate_folder_yaml_is_left_untouched_across_restart(self):
         config = Path(self.app.config_file)
         original = b"# keep\nfile_path_prefix: [chat_title, media_type, chat_title]\n"
