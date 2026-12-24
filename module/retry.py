@@ -119,6 +119,7 @@ class RetryScan:
         self.node = node
         self.client = client
         self.source = node.source_id or node.chat_id
+        self.page: dict[int, UserMessage] = {}
         self.cursor = rule.last_read_message_id
         self.ids = frozenset(rule.ids_to_retry)
         route = (self.source, node.upload_telegram_chat_id or None)
@@ -191,8 +192,14 @@ class RetryScan:
             requested = older[start : start + 128]
             found = await self._lookup(requested, observe)
             node.pending_retry_ids.update(set(requested) - {row.id for row in found})
-            for row in found:
-                yield row
+            # Expose all direct reads for snapshot checks before the first
+            # row is evaluated, even if the page required several SDK reads.
+            self.page = {row.id: row for row in found}
+            try:
+                for row in found:
+                    yield row
+            finally:
+                self.page.clear()
         if self._at_end:
             node.history_exhausted = True
             return

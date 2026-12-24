@@ -802,7 +802,8 @@ async def download_chat_task(
         if allowed:
             try:
                 caption = await resolve_caption(
-                    client, app, node, message, chat_download_config.download_filter, scan=scan
+                    client, app, node, message, chat_download_config.download_filter,
+                    scan=scan, page=candidates.page,
                 )
             except MissingAlbumMember:
                 if stopped():

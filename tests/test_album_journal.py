@@ -642,6 +642,37 @@ class AlbumJournalTests(IpcFixture):
         self.assertEqual((await self.scan()).ids_to_retry, [])
         self.assertTrue(md.queue.empty())
 
+    async def check_retry_snapshot(self, fresh: str, stale: str, last: int) -> None:
+        self.rule(last_read_message_id=last + 1, end_message_id=last + 2,
+                  download_filter="caption == 'ok' && id == 8")
+        ids = [8, 10] if last == 10 else list(range(8, last + 1))
+        self.app.assign_app_data({"chat": [dict(chat_id="source", ids_to_retry=ids)]})
+        self.app.update_config()
+        photo = row(8, group_id="42", text="")
+        source = row(last, group_id="42", text=fresh, edit_date=4)
+        self.engine.content = [photo, source]
+        self.engine.album.side_effect = lambda *_: [photo, dict(source, text=stale, edit_date=2)]
+        saved = await self.scan()
+        self.assertTrue(self.app.download_failed)
+        self.assertTrue(md.queue.empty())
+        self.assertEqual(saved.ids_to_retry, ids)
+        db = self.client.journal.db
+        self.assertEqual(list(db.execute("SELECT mid FROM caption_providers")), [(last,)])
+        self.engine.album.side_effect = self.engine.group
+        await md.download_all_chat(self.client)
+        self.assertEqual(md.queue.qsize(), int(fresh == "ok"))
+        if fresh == "ok":
+            message, node = md.queue.get_nowait()
+            self.assertEqual((message.id, message.download_caption), (8, "ok"))
+            await md.consume_download(self.client, message, node)
+            md.queue.task_done()
+
+    async def test_stale_snapshot_cannot_clear_a_later_retry_caption(self) -> None:
+        await self.check_retry_snapshot("ok", "", 10)
+
+    async def test_stale_snapshot_cannot_admit_a_file_before_the_last_retry_row(self) -> None:
+        await self.check_retry_snapshot("no", "ok", 135)
+
     async def test_caption_preview_upgrade_and_edit_rollback_preserve_pending_targets(self) -> None:
         rule = self.rule(last_read_message_id=12, download_filter="caption == 'ok'")
         rule.ids_to_retry = [10, 11]

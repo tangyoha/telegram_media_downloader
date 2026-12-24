@@ -170,6 +170,7 @@ async def _verified_album(
     client: RustUserClient, node: TaskNode, rows: list[UserMessage], *,
     verify_missing: bool, cache: _Album | None = None, window: AlbumWindow | None = None,
     sources: CaptionJournal | None = None,
+    page: dict[int, UserMessage] | None = None,
 ) -> Iterable[UserMessage]:
     """Validate every candidate against the read, even when reusing a snapshot."""
 
@@ -203,11 +204,17 @@ async def _verified_album(
     # Preserve verified identities even if the direct cross-check below
     # rejects an inconsistent snapshot. No cursor or receipt is advanced.
     missing = [m.id for m in rows if m.id not in known]
+    # The snapshot must agree with the entire direct read, including
+    # siblings the consumer has not reached yet. They are not extra targets.
+    checks = {m.id: m for m in rows}
+    if page:
+        checks.update((mid, page[mid]) for mid in known if mid in page)
     changed = any(
-        known[m.id].edit_timestamp != m.edit_timestamp
-        or known[m.id].caption != m.caption
-        or caption_key(source, known[m.id]) != key
-        for m in rows if m.id in known
+        known[mid].media_group_id != m.media_group_id
+        or known[mid].edit_timestamp != m.edit_timestamp
+        or known[mid].caption != m.caption
+        or caption_key(source, known[mid]) != caption_key(source, m)
+        for mid, m in checks.items() if mid in known
     )
     unread = window.observe(node, rows, known.values()) if window else set()
     if changed:
@@ -278,6 +285,7 @@ def _provider(
 async def resolve_caption(
     client: RustUserClient, app: Application, node: TaskNode, message: UserMessage,
     expression: str | None, *, scan: AlbumScan | None = None,
+    page: dict[int, UserMessage] | None = None,
 ) -> str | None:
     """Resolve raw text for filtering and pin it to the row for later naming."""
     message.download_caption = message.caption
@@ -306,7 +314,7 @@ async def resolve_caption(
             # snapshot. The previous row may itself have inherited its text.
             album = await _verified_album(
                 client, node, [message, *group.seen], verify_missing=scan is not None,
-                cache=group, sources=sources,
+                cache=group, sources=sources, page=page,
             )
             group.seen.clear()
         except MissingAlbumMember:
