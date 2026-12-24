@@ -1,0 +1,345 @@
+"""Stop, pause and Bot checks at asynchronous file boundaries."""
+
+import asyncio
+import threading
+from collections.abc import AsyncIterator
+from pathlib import Path
+from shutil import copyfile
+from types import SimpleNamespace as NS
+from typing import Any
+from unittest.mock import AsyncMock, patch
+from uuid import uuid4
+
+import media_downloader as md
+from module import bot, cloud_drive
+from module.app import TaskNode
+from module.forum_topics import catalog
+from module.web_tasks import Job, TaskRegistry
+from module.web_transfers import WebTransfers
+from tests.test_file_turns import checkpoint, schedule
+from tests.test_topics import forum_row
+from tests.test_user_ipc import OWNER, SRC, IpcFixture, settings
+
+
+class TransferControls(IpcFixture):
+    async def asyncSetUp(self) -> None:
+        await super().asyncSetUp()
+        await self.connected()
+        self.app.temp_save_path = str(self.root / "temp")
+        self.owner = self.attach_bot()
+
+    def start_transfers(self) -> WebTransfers:
+        queue = self.app.web_transfers = schedule(
+            self, lambda msg, node: md.consume_download(self.client, msg, node)
+        )
+        self.registry = self.app.task_registry = TaskRegistry(
+            self.app, self.client, md.add_download_task, md.download_chat_task
+        )
+        self.addAsyncCleanup(self.registry.close)
+        return queue
+
+    async def web_download(self, mid: int) -> Job:
+        key = self.registry._create(
+            dict(kind="download", peer=SRC, msg=mid, key=uuid4().hex)
+        )
+        job = self.registry.jobs[key["id"]]
+        await job.runner
+        return job
+
+    def control(self, job: Job, action: str) -> None:
+        self.registry.control(
+            dict(id=job.id, version=job.snapshot()["version"], action=action)
+        )
+
+    async def test_stop_during_verified_upload_retains_source_without_success(
+        self,
+    ) -> None:
+        drive = self.app.cloud_drive_config
+        drive.enable_upload_file = drive.after_upload_file_delete = True
+        drive.remote_dir = str(self.root / "offsite")
+        queue = self.start_transfers()
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        async def upload(
+            config: cloud_drive.CloudDriveConfig,
+            path: Path,
+            folder: str,
+            *args: Any,
+            **kwargs: Any,
+        ) -> cloud_drive._UploadResult:
+            entered.set()
+            await release.wait()
+            Path(folder).mkdir(parents=True)
+            copyfile(path, Path(folder) / path.name)
+            return cloud_drive._UploadResult.INDEPENDENT
+
+        with patch.object(cloud_drive, "_rclone", side_effect=upload) as remote:
+            job = await self.web_download(8)
+            await asyncio.wait_for(entered.wait(), 2)
+            _, source, folder, *_ = remote.await_args.args
+            self.control(job, "stop")
+            self.assertEqual(job.state, "stopped")
+            self.control(job, "remove")
+            release.set()
+            await asyncio.wait_for(queue.join(), 2)
+        self.assertEqual((Path(folder) / source.name).read_bytes(), b"test")
+        self.assertEqual(source.read_bytes(), b"test")
+        self.assertEqual(job.snapshot()["results"]["saved"], 0)
+        self.assertEqual(job.node.upload_success_count, 0)
+        self.assertEqual(drive.total_upload_success_file_count, 0)
+        self.assertFalse(job.node.cloud_drive_upload_stat_dict)
+
+    async def test_cancel_while_compressing_does_not_start_cloud_copy(self) -> None:
+        drive = self.app.cloud_drive_config
+        drive.enable_upload_file = drive.after_upload_file_delete = True
+        drive.before_upload_file_zip = True
+        drive.remote_dir = str(self.root / "offsite")
+        source = Path(self.app.save_path) / "test.txt"
+        source.parent.mkdir(parents=True, exist_ok=True)
+        source.write_bytes(b"test")
+        stopped = threading.Event()
+        compress = cloud_drive._compress
+
+        def stop_during_zip(path: Path, folder: str) -> Path:
+            stopped.set()
+            return compress(path, folder)
+
+        with (
+            patch.object(cloud_drive, "_compress", side_effect=stop_during_zip),
+            patch.object(cloud_drive, "_rclone") as remote,
+        ):
+            result = await self.app.upload_file(str(source), cancelled=stopped.is_set)
+        self.assertFalse(result)
+        remote.assert_not_awaited()
+        self.assertEqual(source.read_bytes(), b"test")
+
+    async def test_pause_during_topic_lookup_parks_text_before_writing(self) -> None:
+        self.app.enable_download_txt = True
+        self.app.file_path_prefix = ["topic"]
+        self.engine.forums.add(SRC)
+        self.engine.content = [forum_row(8, 42, kind=None), forum_row(9, 42)]
+        queue = self.start_transfers()
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        async def resolve(chat: int, topic: int) -> str:
+            if lookup.await_count == 2:
+                entered.set()
+                await release.wait()
+            return "Arts"
+
+        lookup = catalog(self.client).resolve = AsyncMock(side_effect=resolve)
+        first = await self.web_download(8)
+        await asyncio.wait_for(entered.wait(), 2)
+        self.control(first, "pause")
+        second = await self.web_download(9)
+        release.set()
+        for _ in range(20):
+            await checkpoint()
+        self.assertEqual((first.state, second.state), ("paused", "done"))
+        self.assertFalse(queue.owns_turn(first.node))
+        self.assertFalse(list(Path(self.app.save_path).rglob("8.txt")))
+        self.control(first, "resume")
+        await asyncio.wait_for(queue.join(), 2)
+        self.assertEqual(first.state, "done")
+        self.assertEqual(len(list(Path(self.app.save_path).rglob("8.txt"))), 1)
+
+    def attachment(self, *, size: int = 4, uid: str = "original") -> NS:
+        msg = self.command("")
+        msg.from_user.username = "operator"
+        msg.chat = NS(id=OWNER, title="Test")
+        msg.media = NS(value="document")
+        msg.document = NS(
+            file_name="safe.txt",
+            file_size=size,
+            mime_type="text/plain",
+            file_unique_id=uid,
+            file_id="reference",
+        )
+        msg.empty = False
+        msg.date = msg.media_group_id = msg.photo = None
+        msg.caption = "allowed"
+        return msg
+
+    async def receive(self, msg: NS, *, file_name: str, **kwargs: Any) -> str:
+        Path(file_name).write_bytes(b"A" * msg.document.file_size)
+        return file_name
+
+    async def consume_attachment(self) -> TaskNode:
+        msg, node = md.queue.get_nowait()
+        try:
+            await md.consume_download(self.client, msg, node)
+        finally:
+            md.queue.task_done()
+        return node
+
+    async def test_refetch_must_match_original_attachment_and_filter(self) -> None:
+        self.app.assign_config(settings(bot_download_filter="file_size <= 4B"))
+        self.app.temp_save_path = str(self.root / "temp")
+        self.bot.download_media = AsyncMock(side_effect=self.receive)
+        for fresh in (self.attachment(size=8), self.attachment(uid="replacement")):
+            await bot.download_forward_media(self.bot, self.attachment())
+            self.bot.get_messages = AsyncMock(return_value=fresh)
+            node = await self.consume_attachment()
+            self.bot.download_media.assert_not_awaited()
+            self.assertEqual(
+                (node.failed_download_task, node.total_download_byte), (1, 0)
+            )
+
+    async def test_refetch_uses_queued_forward_rule_after_config_change(self) -> None:
+        self.rule(download_filter="id == 8 && caption == 'allowed'")
+        original = self.attachment()
+        original.forward_from_chat = NS(id=SRC, username="source")
+        original.forward_from_message_id = 8
+        await bot.download_forward_media(self.bot, original)
+        self.rule(download_filter="")
+        original.caption = "blocked"
+        self.bot.get_messages = AsyncMock(return_value=original)
+        self.bot.download_media = AsyncMock(side_effect=self.receive)
+        node = await self.consume_attachment()
+        self.bot.download_media.assert_not_awaited()
+        self.assertEqual(node.failed_download_task, 1)
+
+    async def test_expired_reference_rechecks_identity_but_accepts_renewal(
+        self,
+    ) -> None:
+        for uid, expected in (("replacement", 0), ("original", 1)):
+            refreshed = self.attachment(uid=uid)
+            refreshed.document.file_id = "renewed-reference"
+            self.bot.get_messages = AsyncMock(
+                side_effect=[self.attachment(), refreshed]
+            )
+            self.bot.download_media = AsyncMock(side_effect=self.receive_after_expiry)
+            await bot.download_forward_media(self.bot, self.attachment())
+            with patch.object(md, "RETRY_TIME_OUT", 0):
+                node = await self.consume_attachment()
+            self.assertEqual(node.success_download_task, expected)
+            self.assertEqual(self.bot.download_media.await_count, 1 + expected)
+
+    async def receive_after_expiry(self, msg: NS, **kwargs: Any) -> str:
+        if self.bot.download_media.await_count == 1:
+            raise md.pyrogram.errors.exceptions.bad_request_400.BadRequest()
+        return await self.receive(msg, **kwargs)
+
+    async def test_stop_flood_wait_frees_web_turn_but_keeps_bot_limit(self) -> None:
+        queue = self.start_transfers()
+        entered = asyncio.Event()
+
+        async def flood(*args: Any, **kwargs: Any) -> None:
+            entered.set()
+            raise md.pyrogram.errors.exceptions.flood_420.FloodWait(value=60)
+
+        self.bot.download_media = AsyncMock(side_effect=flood)
+        self.bot.get_messages = AsyncMock(return_value=self.attachment())
+        await bot.download_forward_media(self.bot, self.attachment())
+        await asyncio.wait_for(entered.wait(), 2)
+        first = self.owner.task_node[1]
+        first.stop_transmission()
+        await bot.download_forward_media(self.bot, self.attachment())
+        second = self.owner.task_node[2]
+        job = await self.web_download(8)
+        for _ in range(20):
+            await checkpoint()
+        self.assertEqual(job.state, "done")
+        self.assertEqual(first.web_job.state, "stopped")
+        self.assertFalse(queue.owns_turn(first))
+        self.bot.download_media.assert_awaited_once()
+        second.stop_transmission()
+        await asyncio.wait_for(queue.join(), 2)
+
+    async def test_flood_wait_expires_without_another_queue_event(self) -> None:
+        queue = self.start_transfers()
+        times = []
+
+        async def receive(msg: NS, **kwargs: Any) -> str:
+            times.append(asyncio.get_running_loop().time())
+            if len(times) == 1:
+                raise md.pyrogram.errors.exceptions.flood_420.FloodWait(value=1)
+            return await self.receive(msg, **kwargs)
+
+        self.bot.download_media = AsyncMock(side_effect=receive)
+        self.bot.get_messages = AsyncMock(return_value=self.attachment())
+        await bot.download_forward_media(self.bot, self.attachment())
+        await asyncio.wait_for(queue.join(), 4)
+        self.assertEqual(self.owner.task_node[1].success_download_task, 1)
+        self.assertEqual(len(times), 2)
+        self.assertGreaterEqual(times[1] - times[0], 0.95)
+
+    async def test_standalone_consumer_can_stop_during_bot_backoff(self) -> None:
+        entered = asyncio.Event()
+
+        async def flood(*args: Any, **kwargs: Any) -> None:
+            entered.set()
+            raise md.pyrogram.errors.exceptions.flood_420.FloodWait(value=60)
+
+        self.bot.download_media = AsyncMock(side_effect=flood)
+        self.bot.get_messages = AsyncMock(return_value=self.attachment())
+        await bot.download_forward_media(self.bot, self.attachment())
+        worker = asyncio.create_task(self.consume_attachment())
+        await asyncio.wait_for(entered.wait(), 2)
+        self.owner.task_node[1].stop_transmission()
+        await asyncio.wait_for(worker, 2)
+        self.bot.download_media.assert_awaited_once()
+
+    async def poll_once(self) -> None:
+        with (
+            patch("module.bot.asyncio.sleep", side_effect=asyncio.CancelledError),
+            self.assertRaises(asyncio.CancelledError),
+        ):
+            await self.owner.update_reply_message()
+
+    async def test_scan_error_cached_only_after_final_reply_succeeds(self) -> None:
+        async def fail(*args: Any, **kwargs: Any) -> AsyncIterator[dict]:
+            raise RuntimeError("page unavailable")
+            yield
+
+        self.engine.history = fail
+        self.bot.edit_message_text.side_effect = [RuntimeError("temporary"), None]
+        await bot.download_from_bot(
+            self.bot, self.command("/download https://t.me/source 8 10")
+        )
+        await asyncio.gather(*self.owner.producers)
+        node = self.owner.task_node[1]
+        self.assertTrue(node.scan_error)
+        self.assertFalse(node.last_edit_msg)
+        await self.poll_once()
+        self.assertEqual(self.bot.edit_message_text.await_count, 2)
+        self.assertIn(node.scan_error, node.last_edit_msg)
+        self.assertFalse(self.owner.task_node)
+
+    async def test_terminal_edit_retries_are_bounded_without_repeating_work(
+        self,
+    ) -> None:
+        self.bot.edit_message_text.side_effect = RuntimeError("unavailable")
+        node = TaskNode(OWNER, bot=self.bot, reply_message_id=21, task_id=1)
+        node.is_running = True
+        self.owner.add_task_node(node)
+        await self.poll_once()
+        self.assertIn(1, self.owner.task_node)
+        for _ in range(4):
+            await self.poll_once()
+        self.assertFalse(self.owner.task_node)
+        self.assertEqual(self.bot.edit_message_text.await_count, 3)
+        self.assertFalse(node.last_edit_msg)
+
+    async def test_inflight_progress_cannot_overwrite_final_reply(self) -> None:
+        entered, release = asyncio.Event(), asyncio.Event()
+        replies = []
+
+        async def edit(chat: int, mid: int, text: str, **kwargs: Any) -> None:
+            if not entered.is_set():
+                entered.set()
+                await release.wait()
+            replies.append(text)
+
+        self.bot.edit_message_text.side_effect = edit
+        node = TaskNode(OWNER, bot=self.bot, reply_message_id=21, task_id=1)
+        progress = asyncio.create_task(md.report_bot_status(self.bot, node, True))
+        await asyncio.wait_for(entered.wait(), 2)
+        node.scan_error = "source_changed"
+        final = asyncio.create_task(md.report_bot_status(self.bot, node, True))
+        await checkpoint()
+        release.set()
+        await asyncio.wait_for(asyncio.gather(progress, final), 2)
+        self.assertEqual(len(replies), 2)
+        self.assertIn(node.scan_error, replies[-1])
+        self.assertEqual(node.last_edit_msg, replies[-1])

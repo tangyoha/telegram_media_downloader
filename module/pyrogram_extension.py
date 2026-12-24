@@ -158,20 +158,23 @@ def record_download_status(func):
 async def report_bot_status(
     client: pyrogram.Client,
     node: TaskNode,
-    immediate_reply=False,
-):
-    """see _report_bot_status"""
+    immediate_reply: bool = False,
+) -> bool:
+    """Serialize worker and polling edits, returning False on a failed update."""
     try:
-        return await _report_bot_status(client, node, immediate_reply)
+        async with node.reply_lock:
+            await _report_bot_status(client, node, immediate_reply)
+        return True
     except Exception as e:
         logger.debug("Bot status update failed ({})", type(e).__name__)
+        return False
 
 
 async def _report_bot_status(
     client: pyrogram.Client,
     node: TaskNode,
-    immediate_reply=False,
-):
+    immediate_reply: bool = False,
+) -> None:
     """
     Sends a message with the current status of the download bot.
 
@@ -278,13 +281,13 @@ async def _report_bot_status(
         if node.scan_error:
             new_msg_str += f"\n{_t('Error type')} ({node.scan_error})"
         if new_msg_str != node.last_edit_msg:
-            node.last_edit_msg = new_msg_str
             await client.edit_message_text(
                 node.from_user_id,
                 node.reply_message_id,
                 new_msg_str,
                 parse_mode=pyrogram.enums.ParseMode.MARKDOWN,
             )
+            node.last_edit_msg = new_msg_str
 
 
 async def fetch_message(client: pyrogram.Client, message: pyrogram.types.Message):

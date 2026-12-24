@@ -169,6 +169,8 @@ class TaskNode:
         self.pending_retry_ids: set[int] = set()
         self.last_reply_time = time.time()
         self.last_edit_msg: str = ""
+        self.reply_lock = asyncio.Lock()
+        self.final_reply_failures = 0
         self.total_download_byte = 0
         self.forward_msg_detail_str: str = ""
         self.total_forward_task: int = 0
@@ -177,6 +179,7 @@ class TaskNode:
         self.skip_forward_task: int = 0
         self.is_running: bool = False
         self.client = None
+        self.attachment_check: Callable[..., bool] | None = None
         self.upload_user = None
         self.upload_success_count: int = 0
         self.web_job = None
@@ -187,6 +190,7 @@ class TaskNode:
         self.on_pause = None
         self.paused = asyncio.Event()
         self._resume.set()
+        self._stopped = asyncio.Event()
         self.is_stop_transmission = False
         self.download_status: dict = {}
         self._recent_status = OrderedDict()
@@ -222,6 +226,19 @@ class TaskNode:
         while self.is_paused and not self.is_stop_transmission:
             await self._resume.wait()
 
+    async def wait_retry(self, seconds: float) -> None:
+        """Interrupt Bot retry backoff without cancelling the download worker."""
+        if self.is_stop_transmission:
+            return
+        timer = asyncio.create_task(asyncio.sleep(seconds))
+        stop = asyncio.create_task(self._stopped.wait())
+        try:
+            await asyncio.wait((timer, stop), return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            timer.cancel()
+            stop.cancel()
+            await asyncio.gather(timer, stop, return_exceptions=True)
+
     def pause(self, flag):
         self.is_paused = flag
         if flag:
@@ -233,9 +250,10 @@ class TaskNode:
         if self.on_pause:
             self.on_pause(self)
 
-    def stop_transmission(self):
+    def stop_transmission(self) -> None:
         """Stop task"""
         self.is_stop_transmission = True
+        self._stopped.set()
         self.pause(False)
 
     def scan_failed(self, code):
@@ -821,10 +839,12 @@ class Application:
         local_file_path: str,
         progress_callback: Callable = None,
         progress_args: tuple = (),
+        *,
+        cancelled: Callable[[], bool] | None = None,
     ) -> bool:
         return await CloudDrive.upload_file(
             self.cloud_drive_config, self.save_path, local_file_path,
-            progress_callback, progress_args,
+            progress_callback, progress_args, cancelled=cancelled,
         )
 
     def get_file_save_path(

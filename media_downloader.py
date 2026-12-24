@@ -41,7 +41,7 @@ from module.user_client import LoginRequired, RustUserClient, delivery_feedback,
 from module.user_message import UserMessage
 from module.topic_scope import eligible
 from module.web import init_web
-from module.web_transfers import WebTransfers
+from module.web_transfers import WebTransfers, wait_for_bot_limit, wait_for_transfer
 from utils.log import LogFilter
 from utils.meta import print_meta
 from utils.meta_data import MetaData
@@ -367,7 +367,7 @@ async def download_task(
         and not message.media
     ):
         # Reserving a forum folder can await Telegram after the dequeue check.
-        await node.wait_resume()
+        await wait_for_transfer(node)
         if not app.is_running or node.is_stop_transmission:
             return
         download_status, file_name = await save_msg_to_file(
@@ -395,10 +395,20 @@ async def download_task(
         ui_file_name = file_name
         if app.hide_file_name:
             ui_file_name = f"****{os.path.splitext(file_name)[-1]}"
+
+        def cancelled() -> bool:
+            return not app.is_running or node.is_stop_transmission
+
         try:
-            if app.is_running and not node.is_stop_transmission and await app.upload_file(
-                file_name, update_cloud_upload_stat, (node, message.id, ui_file_name)
-            ):
+            if cancelled():
+                return
+            uploaded = await app.upload_file(
+                file_name, update_cloud_upload_stat, (node, message.id, ui_file_name),
+                cancelled=cancelled,
+            )
+            if cancelled():
+                return
+            if uploaded:
                 node.upload_success_count += 1
             else:
                 download_status = DownloadStatus.FailedDownload
@@ -406,6 +416,17 @@ async def download_task(
             node.cloud_drive_upload_stat_dict.pop(message.id, None)
 
     receipt(app, node, message, download_status, file_name, file_size)
+
+
+async def _fetch_attachment(
+    client: pyrogram.Client, message: pyrogram.types.Message, node: TaskNode
+) -> pyrogram.types.Message | None:
+    """Apply the queued identity and rule on every Bot file reference refresh."""
+    fresh = await fetch_message(client, message)
+    if node.attachment_check and not node.attachment_check(fresh):
+        logger.warning("Bot attachment changed or no longer matches the download rule")
+        return None
+    return fresh
 
 
 # pylint: disable = R0915,R0914
@@ -473,7 +494,9 @@ async def download_media(
                 else:
                     message.filter_reason = "type"
                 return DownloadStatus.SkipDownload, None
-            message = await fetch_message(client, message)
+            message = await _fetch_attachment(client, message, node)
+            if message is None:
+                return DownloadStatus.FailedDownload, None
         for _type in media_types:
             _media = getattr(message, _type, None)
             if _media is None:
@@ -542,8 +565,6 @@ async def download_media(
 
     message_id = message.id
 
-    from module.web_transfers import wait_for_transfer
-
     for retry in range(3):
         await wait_for_transfer(node)
         if node.is_stop_transmission:
@@ -586,8 +607,13 @@ async def download_media(
             logger.warning(
                 f"Message[{message.id}]: {_t('file reference expired, refetching')}..."
             )
-            await asyncio.sleep(RETRY_TIME_OUT)
-            message = await fetch_message(client, message)
+            await node.wait_retry(RETRY_TIME_OUT)
+            await wait_for_transfer(node)
+            if node.is_stop_transmission:
+                return DownloadStatus.FailedDownload, None
+            message = await _fetch_attachment(client, message, node)
+            if message is None:
+                return DownloadStatus.FailedDownload, None
             if _check_timeout(retry, message.id):
                 # pylint: disable = C0301
                 logger.error(
@@ -595,16 +621,15 @@ async def download_media(
                     f"{_t('file reference expired for 3 retries, download skipped.')}"
                 )
         except pyrogram.errors.exceptions.flood_420.FloodWait as wait_err:
-            await asyncio.sleep(wait_err.value)
             logger.warning("Message[{}]: FlowWait {}", message.id, wait_err.value)
-            _check_timeout(retry, message.id)
+            await wait_for_bot_limit(node, wait_err.value)
         except TypeError:
             # pylint: disable = C0301
             logger.warning(
                 f"{_t('Timeout Error occurred when downloading Message')}[{message.id}], "
                 f"{_t('retrying after')} {RETRY_TIME_OUT} {_t('seconds')}"
             )
-            await asyncio.sleep(RETRY_TIME_OUT)
+            await node.wait_retry(RETRY_TIME_OUT)
             if _check_timeout(retry, message.id):
                 logger.error(
                     f"Message[{message.id}]: {_t('Timing out after 3 reties, download skipped.')}"
@@ -652,14 +677,14 @@ def _check_config() -> bool:
 async def consume_download(client, message, node):
     """Publish exactly one final result, including text and cloud operations."""
     try:
-        await node.wait_resume()
+        await wait_for_transfer(node)
         if not app.is_running or node.is_stop_transmission:
             return
         await download_task(node.client or client, message, node)
     except Exception as e:
         receipt(app, node, message, DownloadStatus.FailedDownload)
         logger.error("Download task failed ({})", user_problem(e))
-    if app.is_running:
+    if app.is_running and not node.is_stop_transmission:
         await report_bot_status(node.bot, node)
     # Cancellation exits before here. During drain, IPC errors can resemble a
     # regular failure, so settlement also checks the application lifecycle.

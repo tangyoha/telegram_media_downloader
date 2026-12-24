@@ -519,12 +519,17 @@ class CloudDrive:
         local_file_path: str,
         progress_callback: Callable = None,
         progress_args: tuple = (),
+        *,
+        cancelled: Callable[[], bool] | None = None,
     ) -> bool:
+        """Allow in-flight adapters to drain, but never clean up a stopped upload."""
         if not drive_config.enable_upload_file or not drive_config.remote_dir:
             return False
         if drive_config.upload_adapter == "aligo" and drive_config.aligo is None:
             return False
         try:
+            if cancelled and cancelled():
+                return False
             source = Path(local_file_path)
             if source.is_symlink() or not source.is_file():
                 return False
@@ -541,6 +546,8 @@ class CloudDrive:
                 path = source
                 if drive_config.before_upload_file_zip:
                     path = await asyncio.to_thread(_compress, source, temp)
+                    if cancelled and cancelled():
+                        return False
                 if drive_config.upload_adapter == "rclone":
                     result = await _rclone(
                         drive_config,
@@ -559,6 +566,10 @@ class CloudDrive:
                 logger.warning(
                     "Could not verify the cloud copy or source. Original kept."
                 )
+                return False
+            # Stop and shutdown run on this loop. Keep this check, unlink and
+            # success accounting together without an intervening await.
+            if cancelled and cancelled():
                 return False
             if cleanup and drive_config.after_upload_file_delete is True:
                 if result is not _UploadResult.INDEPENDENT:

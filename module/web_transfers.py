@@ -1,18 +1,19 @@
 """One foreground download, round-robin between ready TaskNodes.
 
 All mutations run on the application loop. A turn spans a whole file, including
-SDK retries. Only an acknowledged manual pause can park it mid-transfer.
+SDK retries. An acknowledged pause or a Bot FloodWait can park it mid-transfer.
 """
 
 import asyncio
 import os
 from collections import deque
 from contextlib import asynccontextmanager, nullcontext
-from contextvars import ContextVar
+from contextvars import Context, ContextVar
 from functools import partial
 
 from loguru import logger
 
+from module.app import TaskNode
 from module.download_stat import DownloadState, get_download_state, watch_download_state
 
 
@@ -42,7 +43,7 @@ def current_gate():
     return active[1].gate if active else None
 
 
-async def wait_for_transfer(node):
+async def wait_for_transfer(node: TaskNode) -> None:
     active = _current.get()
     if active and active[1].node is node:
         queue, work = active
@@ -50,6 +51,18 @@ async def wait_for_transfer(node):
             await queue.park(work)
     else:
         await node.wait_resume()
+
+
+async def wait_for_bot_limit(node: TaskNode, seconds: float) -> None:
+    """Keep the Bot's cooldown even if the triggering file is stopped."""
+    active = _current.get()
+    if not active or active[1].node is not node:
+        await node.wait_retry(seconds)
+        return
+    queue, work = active
+    queue.defer_bot(node.client, seconds)
+    work.gate.clear()
+    await wait_for_transfer(node)
 
 
 class WebTransfers:
@@ -72,6 +85,24 @@ class WebTransfers:
         self._idle.set()
         self._outputs = set()
         self._released = asyncio.Event()
+        self._bot_limits: dict[int, asyncio.TimerHandle] = {}
+
+    def defer_bot(self, client: object, seconds: float) -> None:
+        """Block this Bot transport only. User-session links use a different client."""
+        key = id(client)
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + seconds
+        previous = self._bot_limits.get(key)
+        if previous:
+            deadline = max(deadline, previous.when())
+            previous.cancel()
+
+        def release() -> None:
+            self._bot_limits.pop(key, None)
+            self._changed.set()
+
+        # A long cooldown must not retain the stopped file and request context.
+        self._bot_limits[key] = loop.call_at(deadline, release, context=Context())
 
     async def join(self):
         while self._waiting or self._count or self._active:
@@ -205,6 +236,8 @@ class WebTransfers:
         ):
             return
         for node in tuple(self._ready):
+            if id(node.client) in self._bot_limits:
+                continue
             work = self._active.get(node)
             if work and work.blocked & self._outputs:
                 continue
@@ -257,6 +290,9 @@ class WebTransfers:
     def close(self):
         """Stop dispatch before draining the engine. Its callers are cancelled last."""
         self.closed = True
+        for handle in self._bot_limits.values():
+            handle.cancel()
+        self._bot_limits.clear()
         for queue in self._pending.values():
             for work in queue:
                 work.discard()

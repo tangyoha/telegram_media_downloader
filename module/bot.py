@@ -248,7 +248,15 @@ class DownloadBot:
                     value.is_running and not value.is_stop_transmission
                     and not value.listener_blocked and not value.listener_needs_check
                 ):
-                    await report_bot_status(self.bot, value, immediate_reply=finished)
+                    updated = await report_bot_status(
+                        self.bot, value, immediate_reply=finished
+                    )
+                    if finished and not updated:
+                        # Retry on later polls without delaying other tasks.
+                        value.final_reply_failures += 1
+                        if value.final_reply_failures < 3:
+                            continue
+                        logger.warning("Final Bot status unavailable for task {}", key)
                 if finished:
                     self.remove_task_node(key)
             await asyncio.sleep(3)
@@ -750,7 +758,25 @@ async def add_filter(client: pyrogram.Client, message: pyrogram.types.Message):
     )
 
 
-def _direct_metadata(message, *, from_link):
+def _attachment_identity(message: pyrogram.types.Message) -> tuple:
+    """Pin the inbox copy and file, allowing Telegram to renew its file reference."""
+    kind = message.media.value
+    media = getattr(message, kind)
+    return (
+        getattr(getattr(message, "chat", None), "id", None),
+        message.id,
+        message.from_user.id,
+        getattr(getattr(message, "forward_from_chat", None), "id", None),
+        getattr(message, "forward_from_message_id", None),
+        kind,
+        getattr(media, "file_unique_id", None) or getattr(media, "file_id", None),
+        getattr(media, "file_name", None),
+        getattr(media, "file_size", None),
+        getattr(media, "mime_type", None),
+    )
+
+
+def _direct_metadata(message: pyrogram.types.Message, *, from_link: bool) -> MetaData:
     """Match history filters without changing the message used for transfer."""
     metadata = MetaData()
     set_meta_data(metadata, message, message.download_caption if from_link else None)
@@ -844,6 +870,21 @@ async def direct_download(
                 reply_to_message_id=message.id,
             )
             return
+
+    if client is not None:
+        # Keep the request's combined rule, including its visible forward source.
+        identity = _attachment_identity(download_message)
+
+        def check_attachment(fresh: pyrogram.types.Message) -> bool:
+            if not fresh or fresh.empty or not fresh.media:
+                return False
+            if _attachment_identity(fresh) != identity:
+                return False
+            return not rule.download_filter or download_bot.app.exec_filter(
+                rule, _direct_metadata(fresh, from_link=False)
+            )
+
+        node.attachment_check = check_attachment
 
     replay_message = "Direct download..."
     last_reply_message = await download_bot.bot.send_message(
