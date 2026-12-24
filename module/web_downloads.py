@@ -82,6 +82,20 @@ def _valid_request(spec):
     )
 
 
+def _restore_request(raw, fingerprint):
+    if not isinstance(raw, str) or len(raw) > 26000:
+        return None
+    spec = json.loads(raw)
+    if not isinstance(spec, dict) or fingerprint not in (digest(spec), task_fingerprint(spec)):
+        return None
+    # Early Web defaults inherited repeated folder names from hand-written
+    # YAML. Verify the original record before repairing just that legacy shape.
+    archive = spec.get("archive")
+    if isinstance(archive, dict) and isinstance(archive.get("order"), list):
+        archive["order"] = list(dict.fromkeys(archive["order"]))
+    return spec if _valid_request(spec) else None
+
+
 def _valid_progress(done, total):
     return type(done) is int and type(total) is int and 0 < done <= total < 2**63
 
@@ -97,6 +111,7 @@ class PendingDownload:
     output: bytes | None = None
     blocked: str | None = None
     last_progress: tuple[int, int] | None = None
+    resolved_peer: int | None = None
 
     def pin_source(self, chat_id, message):
         media = getattr(message, "media_info", None)
@@ -116,11 +131,12 @@ class PendingDownload:
                 ],
             ]
         )
-        if self.source is None:
-            self.store.update(self.token, source=fingerprint)
-            self.source = fingerprint
-        elif self.source != fingerprint:
+        if self.source not in (None, fingerprint) or self.resolved_peer not in (None, chat_id):
             self.block("recovery_changed")
+        if self.source is None or self.resolved_peer is None:
+            self.store.update(self.token, source=fingerprint, resolved_peer=chat_id)
+            self.source = fingerprint
+            self.resolved_peer = chat_id
 
     def pin_output(self, path):
         fingerprint = digest(_path(path))
@@ -159,6 +175,15 @@ class WebDownloads:
                 PRIMARY KEY(owner, request_key),
                 FOREIGN KEY(owner, token) REFERENCES web_downloads(owner, token)
                 ON DELETE CASCADE)""")
+            # An alias has its own request fingerprint even when two requests
+            # share one producer. Old keys inherit the original job's spec.
+            for table, field, kind in (
+                ("web_downloads", "resolved_peer", "INTEGER"),
+                ("web_download_keys", "request_fp", "BLOB"),
+            ):
+                columns = {r[1] for r in self.db.execute(f"PRAGMA table_info({table})")}
+                if field not in columns:
+                    self.db.execute(f"ALTER TABLE {table} ADD COLUMN {field} {kind}")
 
             # A separate table also works with existing journals without a backfill.
             self.db.execute("""CREATE TABLE IF NOT EXISTS web_download_progress(
@@ -192,8 +217,8 @@ class WebDownloads:
 
     def _add_keys(self, token, keys):
         self.db.executemany(
-            "INSERT INTO web_download_keys(owner,request_key,token) VALUES(?,?,?)",
-            ((self.owner, key, token) for key in keys),
+            "INSERT INTO web_download_keys(owner,request_key,token,request_fp) VALUES(?,?,?,?)",
+            ((self.owner, key, token, fp) for key, fp in keys),
         )
         self.db.execute(
             """DELETE FROM web_download_keys WHERE rowid IN (
@@ -206,17 +231,27 @@ class WebDownloads:
         """Other task kinds may evict a key from memory while it is still durable."""
         try:
             row = self.db.execute(
-                "SELECT token FROM web_download_keys WHERE owner=? AND request_key=?",
+                "SELECT token,request_fp FROM web_download_keys WHERE owner=? AND request_key=?",
                 (self.owner, key),
             ).fetchone()
         except sqlite3.Error as exc:
             logger.error("Web download journal read failed ({})", type(exc).__name__)
             raise WebError("recovery_storage", 503) from None
-        return row[0] if row else None
+        return row
 
-    def add_key(self, token, key):
+    def add_key(self, token, key, fingerprint):
         with self._write():
-            self._add_keys(token, (key,))
+            self._add_keys(token, [(key, fingerprint)])
+
+    def join_unstarted(self, pending, target):
+        """Move all keys, including evicted ones, before discarding an unstarted alias."""
+        with self._write():
+            self.db.execute(
+                """UPDATE web_download_keys SET token=?,request_fp=COALESCE(request_fp,?)
+                   WHERE owner=? AND token=?""",
+                (target.token, task_fingerprint(pending.spec), self.owner, pending.token),
+            )
+            self._delete(pending.token)
 
     def create(self, spec, tries, keys=(), replace=None):
         if not self.local and not replace:
@@ -229,7 +264,8 @@ class WebDownloads:
                 # Retry is new consent for the same request; keep its idempotency keys.
                 result = self.db.execute(
                     """UPDATE web_downloads SET policy=?,tries=?,paused=0,global_pause=?,
-                       source=NULL,output=NULL,blocked=NULL WHERE owner=? AND token=?""",
+                       source=NULL,output=NULL,blocked=NULL,resolved_peer=NULL
+                       WHERE owner=? AND token=?""",
                     (
                         _policy(self.app),
                         tries,
@@ -264,7 +300,7 @@ class WebDownloads:
         return PendingDownload(self, token, spec, tries, False)
 
     def update(self, token, **values):
-        if not values or not values.keys() <= {"source", "output", "blocked"}:
+        if not values or not values.keys() <= {"source", "output", "blocked", "resolved_peer"}:
             raise ValueError("invalid_update")
         columns = ",".join(f"{k}=?" for k in values)
         with self._write():
@@ -322,7 +358,7 @@ class WebDownloads:
         with self._write():
             rows = self.db.execute(
                 """SELECT token,spec,fingerprint,policy,tries,paused,global_pause,
-                          source,output,blocked,done,total FROM web_downloads
+                          source,output,blocked,done,total,resolved_peer FROM web_downloads
                    LEFT JOIN web_download_progress USING(owner,token)
                    WHERE owner=? ORDER BY token""",
                 (self.owner,),
@@ -340,22 +376,22 @@ class WebDownloads:
                 blocked,
                 done,
                 total,
+                resolved_peer,
             ) in rows:
                 try:
-                    spec = (
-                        json.loads(raw)
-                        if isinstance(raw, str) and len(raw) <= 26000
-                        else None
-                    )
+                    spec = _restore_request(raw, fp)
                     valid = (
-                        _valid_request(spec)
-                        and fp in (digest(spec), task_fingerprint(spec))
+                        spec is not None
                         and type(tries) is int
                         and 0 <= tries < 2**31
                         and paused in (0, 1)
                         and held in (0, 1)
                         and blocked in (None, "recovery_changed", "recovery_limit")
                         and (output is None or source is not None)
+                        and (resolved_peer is None or (
+                            type(resolved_peer) is int and source is not None
+                            and (not isinstance(spec["peer"], int) or spec["peer"] == resolved_peer)
+                        ))
                         and all(
                             type(v) is bytes and len(v) == 32
                             for v in (saved, source, output)
@@ -394,6 +430,7 @@ class WebDownloads:
                 restored[fingerprint] = PendingDownload(
                     self, token, spec, tries, bool(paused or held), source, output, blocked,
                     (done, total) if (paused or held) and _valid_progress(done, total) else None,
+                    resolved_peer,
                 )
 
             for fingerprint, pending in restored.items():
@@ -409,7 +446,7 @@ class WebDownloads:
                      int(pending.paused), pending.blocked, pending.tries, self.owner, pending.token),
                 )
             keys = self.db.execute(
-                "SELECT request_key,token FROM web_download_keys WHERE owner=? ORDER BY rowid",
+                "SELECT request_key,token,request_fp FROM web_download_keys WHERE owner=? ORDER BY rowid",
                 (self.owner,),
             ).fetchall()
         return list(restored.values()), keys

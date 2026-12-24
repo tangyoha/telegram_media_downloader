@@ -47,6 +47,8 @@ class Job:
         self.source = source
         self.request = request
         self.fingerprint = task_fingerprint(request) if request else None
+        self.resolved = None
+        self.source_ready = asyncio.Event()
         self.pending = None
         self.ledger = None
         self.history = None
@@ -80,6 +82,11 @@ class Job:
     def history_error(self, exc):
         logger.warning("Download results unavailable ({})", type(exc).__name__)
         self.history = self.ledger = None
+
+    def matches(self, fingerprint, resolved):
+        return self.fingerprint == fingerprint or (
+            resolved is not None and resolved in (self.fingerprint, self.resolved)
+        )
 
     def pin_output(self, path):
         if self.pending:
@@ -373,10 +380,10 @@ class TaskRegistry:
         for pending in records:
             job = self._launch(pending.spec, restored=pending)
             recovered[pending.token] = job
-        for key, token in keys:
+        for key, token, fingerprint in keys:
             if token in recovered:
                 job = recovered[token]
-                self.requests[key] = (job.fingerprint, job.id)
+                self.requests[key] = (fingerprint or job.fingerprint, job.id)
         self._run(self._monitor())
         self._run(self._sample())
 
@@ -451,7 +458,37 @@ class TaskRegistry:
             job.error = code
             self.listeners.block(node)
 
-    async def _produce(self, job):
+    async def _source(self, peer):
+        src = await self.client.configured_chat(peer, "source")
+        if (
+            not operator_can_access(src.id, self.client.me.id, self.client.me.id)
+            or src.is_bot
+        ):
+            raise ValueError("invalid_delivery_peer")
+        return src
+
+    def _replace_job(self, job, replacement):
+        for key, (fp, jid) in self.requests.items():
+            if jid == job.id:
+                self.requests[key] = (fp, replacement.id)
+        job.finished.close()
+        self.jobs.pop(job.id, None)
+
+    def _join_unstarted(self, job):
+        # A paused name may have had no verified route at admission. Resolve
+        # it before joining, and never throw away a media or output pin.
+        if job.pending and job.pending.source is not None:
+            return False
+        other = self._matching_job(job.fingerprint, job.resolved, exclude=job)
+        if not other or (job.pending and not other.pending):
+            return False
+        if job.pending:
+            self.downloads.join_unstarted(job.pending, other.pending)
+            job.pending = None
+        self._replace_job(job, other)
+        return True
+
+    async def _produce(self, job, src=None):
         spec = job.request
         n = job.node
         verified = None
@@ -464,13 +501,16 @@ class TaskRegistry:
             await n.wait_resume()
             if stopped():
                 return
-            src = await self.client.configured_chat(n.chat_id, "source")
-            if (
-                not operator_can_access(src.id, self.client.me.id, self.client.me.id)
-                or src.is_bot
-            ):
-                raise ValueError("invalid_delivery_peer")
+            if src is None:
+                src = await self._source(n.chat_id)
+            if stopped():
+                return
             n.source_id = src.id
+            if job.kind == "download" and job.scope == "one":
+                if job.pending and job.pending.resolved_peer not in (None, src.id):
+                    job.pending.block("recovery_changed")
+                job.resolved = task_fingerprint(dict(spec, peer=src.id))
+                job.source_ready.set()
             n.has_protected_content = src.has_protected_content
             job.channel = src.title or src.username or str(src.id)
             await n.wait_resume()
@@ -481,6 +521,8 @@ class TaskRegistry:
                     rule = ChatDownloadConfig()
                     rule.download_filter = job.expression
                     await self.scan(self.client, rule, n, source=src)
+                    return
+                if isinstance(spec["peer"], str) and self._join_unstarted(job):
                     return
                 if job.recovered and job.expression:
                     self._filter(job.expression)
@@ -653,7 +695,7 @@ class TaskRegistry:
             if j.source == "web" and j.state not in TERMINAL
         ]
 
-    def _create(self, body, *, retry_result=False):
+    def _request(self, body):
         if not isinstance(body, dict):
             raise WebError("invalid_task")
         request = dict(body)
@@ -668,16 +710,85 @@ class TaskRegistry:
             spec["archive"] = archive or archive_spec(self.app)
         if expression:
             spec["filter"] = expression
-        key = digest(body["key"])
-        fingerprint = task_fingerprint(spec)
+        return digest(body["key"]), spec
+
+    def _known(self, key):
         known = self.requests.get(key)
-        if not known and (token := self.downloads.token_for(key)) is not None:
+        if not known and (row := self.downloads.token_for(key)) is not None:
+            token, fingerprint = row
             for job in self.jobs.values():
                 if job.pending and job.pending.token == token:
-                    known = (job.fingerprint, job.id)
+                    known = (fingerprint or job.fingerprint, job.id)
                     break
             else:
                 raise WebError("task_changed", 409)
+        return known
+
+    def _create(self, body, *, retry_result=False):
+        return self._admit(*self._request(body), retry_result=retry_result)
+
+    def _matching_job(self, fingerprint, resolved, *, exclude=None):
+        return next(
+            (
+                j for j in self.jobs.values()
+                if j is not exclude and j.matches(fingerprint, resolved)
+                and (j.pending or j.state not in TERMINAL)
+            ),
+            None,
+        )
+
+    def _candidates(self, spec):
+        return [
+            job
+            for job in self.jobs.values()
+            if job.request
+            and (job.pending or job.state not in TERMINAL)
+            and dict(job.request, peer=spec["peer"]) == spec
+        ]
+
+    async def _prepare(self, body):
+        """Resolve potential aliases before synchronous, account-scoped admission."""
+        key, spec = self._request(body)
+        if spec["kind"] != "download" or spec.get("range") == "channel":
+            return key, spec, None
+        fingerprint = task_fingerprint(spec)
+        candidates = self._candidates(spec)
+        if (
+            not candidates
+            or any(j.matches(fingerprint, fingerprint) for j in candidates)
+            or self._known(key)
+        ):
+            return key, spec, None
+
+        # If another request is resolving a name, share its result without
+        # waiting for a transfer or waking a paused producer.
+        for job in candidates:
+            if (
+                not job.resolved and isinstance(job.request["peer"], str)
+                and job.state in ("active", "waiting")
+            ):
+                await job.source_ready.wait()
+        src = None
+        if isinstance(spec["peer"], str):
+            # A new username may refer to an existing numeric task. Resolve it
+            # once, only on a possible collision. Never infer it from a label
+            # or a previous task's cached username.
+            self._require_running()
+            try:
+                src = await self._source(spec["peer"])
+            except Exception as exc:
+                raise WebError(user_problem(exc)) from None
+        return key, spec, src
+
+    def _require_running(self):
+        if self.closing or not self.app.is_running or self.client.me.id != self.downloads.owner:
+            raise WebError("not_ready", 503)
+
+    def _admit(self, key, spec, src=None, *, retry_result=False):
+        # Recheck ownership, keys, candidates and capacity after any lookup.
+        self._require_running()
+        fingerprint = task_fingerprint(spec)
+        known = self._known(key)
         if known:
             previous, jid = known
             if previous != fingerprint:
@@ -686,36 +797,39 @@ class TaskRegistry:
             # retry cannot enqueue another download or forward.
             if jid not in self.jobs:
                 raise WebError("task_expired", 410)
+            if retry_result and self.jobs[jid].state in ("failure", "stopped"):
+                raise WebError("task_changed", 409)
             return {"id": jid}
-        active = self._active()
-        job = next(
-            (
-                j
-                for j in self.jobs.values()
-                if j.fingerprint == fingerprint
-                and (j.pending or j in active or (not retry_result and time.time() - j.created < 5))
-            ),
-            None,
-        )
+        route = task_fingerprint(dict(spec, peer=src.id)) if src else fingerprint
+        job = self._matching_job(fingerprint, route)
+        if job is None and not retry_result:
+            job = next(
+                (j for j in self.jobs.values()
+                 if j.fingerprint == fingerprint and time.time() - j.created < 5),
+                None,
+            )
         if job is None:
-            if len(active) >= MAX_WEB_TASKS:
+            if len(self._active()) >= MAX_WEB_TASKS:
                 raise WebError("queue_full", 429)
-            job = self._launch(spec, key=key)
+            job = self._launch(spec, key=key, src=src)
+        elif retry_result and job.state in ("failure", "stopped"):
+            raise WebError("task_changed", 409)
         elif job.pending:
-            self.downloads.add_key(job.pending.token, key)
+            alias = fingerprint if fingerprint != job.fingerprint else None
+            self.downloads.add_key(job.pending.token, key, alias)
         self.requests[key] = (fingerprint, job.id)
         if len(self.requests) > 1024:
             self.requests.popitem(last=False)
         return {"id": job.id}
 
-    def _launch(self, spec, *, key=None, restored=None, retry=None):
+    def _launch(self, spec, *, key=None, restored=None, retry=None, src=None):
         tries = retry.tries + 1 if retry else 0
         pending = restored
         if spec["kind"] == "download" and spec.get("range") != "channel" and not restored:
             keys = (
-                [k for k, (_, jid) in self.requests.items() if jid == retry.id]
+                [(k, fp) for k, (fp, jid) in self.requests.items() if jid == retry.id]
                 if retry
-                else ([key] if key is not None else [])
+                else ([(key, None)] if key is not None else [])
             )
             pending = self.downloads.create(
                 spec, tries, keys, replace=retry.pending if retry else None
@@ -732,12 +846,16 @@ class TaskRegistry:
         job.pending = pending
         job.recovered = restored is not None
         job.tries = pending.tries if pending else tries
+        resolved_peer = src.id if src else getattr(pending, "resolved_peer", None)
+        if resolved_peer is not None:
+            job.resolved = task_fingerprint(dict(spec, peer=resolved_peer))
         if pending:
             if pending.blocked:
                 job.error = pending.blocked
                 return job
             node.pause(pending.paused)
-        job.runner = self._run(self._produce(job))
+        job.runner = self._run(self._produce(job, src))
+        job.runner.add_done_callback(lambda _: job.source_ready.set())
         return job
 
     def control(self, data):
@@ -773,20 +891,12 @@ class TaskRegistry:
                     if jid == job.id:
                         del self.requests[key]
         elif action == "retry":
-            active = self._active()
-            if any(
-                j is not job and j.fingerprint == job.fingerprint and (j.pending or j in active)
-                for j in self.jobs.values()
-            ):
+            if self._matching_job(job.fingerprint, job.resolved or job.fingerprint, exclude=job):
                 raise WebError("task_changed", 409)
-            if len(active) >= MAX_WEB_TASKS:
+            if len(self._active()) >= MAX_WEB_TASKS:
                 raise WebError("queue_full", 429)
             replacement = self._launch(job.request, retry=job)
-            for key, (fp, jid) in self.requests.items():
-                if jid == job.id:
-                    self.requests[key] = (fp, replacement.id)
-            job.finished.close()
-            self.jobs.pop(job.id, None)
+            self._replace_job(job, replacement)
             return {"id": replacement.id}
         elif action == "stop":
             if job.kind == "listen" and node.listener_cursor is not None:
@@ -816,7 +926,7 @@ class TaskRegistry:
         if op == "history":
             return await history_request(self, data)
         if op == "create":
-            return self._create(data)
+            return self._admit(*await self._prepare(data))
         if op == "control":
             return self.control(data)
         if op != "tasks":

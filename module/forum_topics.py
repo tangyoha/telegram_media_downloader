@@ -20,7 +20,7 @@ def archive_spec(app):
     order = getattr(app, "file_path_prefix", ["chat_title", "media_datetime"])
     fmt = getattr(app, "topic_folder_format", "title_id")
     return dict(
-        order=[key for key in order if key in PARTS],
+        order=list(dict.fromkeys(key for key in order if key in PARTS)),
         mode=next((k for k, v in FORMATS.items() if v == fmt), "both"),
     )
 

@@ -22,7 +22,7 @@ from module.download_stat import (
     record_download_progress,
     set_download_state,
 )
-from module.web_downloads import WebDownloads, digest
+from module.web_downloads import WebDownloads, digest, task_fingerprint
 from module.web_login import WebError
 from module.web_tasks import TaskRegistry
 from tests.web_fixture import Client, enqueue
@@ -90,6 +90,47 @@ class TestDownloadRecovery(unittest.IsolatedAsyncioTestCase):
 
     def count(self):
         return self.db.execute("SELECT count(*) FROM web_downloads").fetchone()[0]
+
+    async def test_duplicate_yaml_folders_keep_a_valid_paused_download(self):
+        order = ["chat_title", "media_type", "chat_title"]
+        self.app.file_path_prefix = list(order)
+        body = request()
+        job = self.submit(body)
+        self.control(job, "pause")
+        (restored,) = await self.restart()
+        self.assertEqual(restored.state, "paused")
+        self.assertIs(self.submit(body), restored)
+        self.assertEqual(restored.node.archive["order"], order[:2])
+        self.assertEqual(self.app.file_path_prefix, order)
+        with self.assertRaisesRegex(WebError, "invalid_task"):
+            self.submit(dict(request(), archive=dict(mode="both", order=order)))
+
+    async def test_migrate_old_duplicate_folder_spec_after_verifying_digest(self):
+        order = ["chat_title", "media_type", "chat_title"]
+        self.app.file_path_prefix = list(order)
+        body = request()
+        job = self.submit(body)
+        self.control(job, "pause")
+        spec = dict(job.request, archive=dict(mode="both", order=order))
+        self.db.execute(
+            "UPDATE web_downloads SET spec=?,fingerprint=?",
+            (json.dumps(spec), task_fingerprint(spec)),
+        )
+        for _ in range(2):
+            (restored,) = await self.restart()
+            self.assertEqual(restored.state, "paused")
+            self.assertIs(self.submit(body), restored)
+            self.assertEqual(restored.node.archive["order"], order[:2])
+            self.client.get_messages.assert_not_awaited()
+
+    async def test_legacy_folder_repair_never_accepts_a_mismatched_digest(self):
+        self.app.file_path_prefix = ["chat_title", "media_type"]
+        job = self.submit(request())
+        order = self.app.file_path_prefix + ["chat_title"]
+        spec = dict(job.request, archive=dict(mode="both", order=order))
+        self.db.execute("UPDATE web_downloads SET spec=?", (json.dumps(spec),))
+        self.assertEqual(await self.restart(), [])
+        self.client.get_messages.assert_not_awaited()
 
     async def test_aliases_share_one_intent_even_after_reopen(self):
         original = request()
