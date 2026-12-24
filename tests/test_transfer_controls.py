@@ -292,13 +292,13 @@ class TransferControls(IpcFixture):
         self, error: Exception | None = None, *, refresh: bool = False
     ) -> None:
         queue = self.start_transfers()
-        request = 2 if refresh else 1
+        blocked_request_number = 2 if refresh else 1
         entered = asyncio.Event()
         web_started, finish_web = asyncio.Event(), asyncio.Event()
         reply = asyncio.get_running_loop().create_future()
 
         async def send(*args: Any, **kwargs: Any) -> None:
-            if sdk.session.send.await_count == request:
+            if sdk.session.send.await_count == blocked_request_number:
                 entered.set()
                 await reply
 
@@ -322,13 +322,13 @@ class TransferControls(IpcFixture):
         node = self.owner.task_node[1]
         attempt = next(iter(node.web_job.progress.values()))
         node.attachment_check = Mock(wraps=node.attachment_check)
-        node.stop_transmission()
+        self.owner.stop_task("1")
         self.assertFalse(queue.owns_turn(node))
         await bot.download_forward_media(self.bot, self.attachment())
         web = await self.web_download(8)
         await asyncio.wait_for(web_started.wait(), 2)
         self.assertFalse(reply.done())
-        self.assertEqual(sdk.session.send.await_count, request)
+        self.assertEqual(sdk.session.send.await_count, blocked_request_number)
         if error is not None:
             reply.set_exception(error)
         else:
@@ -343,14 +343,17 @@ class TransferControls(IpcFixture):
             for _ in range(20):
                 await checkpoint()
             self.assertEqual(web.state, "done")
-            self.assertEqual(sdk.session.send.await_count, request)
+            self.assertEqual(sdk.session.send.await_count, blocked_request_number)
             second.stop_transmission()
         await asyncio.wait_for(queue.join(), 2)
         self.assertEqual((node.web_job.state, web.state), ("stopped", "done"))
         node.attachment_check.assert_not_called()
+        self.assertEqual(node.failed_download_task, 0)
+        self.assertEqual(node.web_job.snapshot()["failed"], 0)
+        self.assertFalse(node.download_status)
         if not second.is_stop_transmission:
             self.assertEqual(second.success_download_task, 1)
-            self.assertEqual(self.bot.download_media.await_count, request)
+            self.assertEqual(self.bot.download_media.await_count, 2 if refresh else 1)
 
     async def test_stop_during_sdk_metadata_discards_late_reply(self) -> None:
         await self.check_stopped_metadata()
