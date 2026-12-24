@@ -62,6 +62,23 @@ class AlbumJournal:
         self.groups[album] = old | new
         return self.groups[album]
 
+    def recover(self, album: str, start: int, retries: frozenset[int]) -> set[int]:
+        """Reconcile a SQLite-only observation with the current authorized range."""
+        members = self.groups[album]
+        excluded = {mid for mid in members if mid < start and mid not in retries}
+        observed = (members - excluded) & self.scanned
+        if not observed:
+            self.completed(album)
+        elif excluded:
+            with self.log.transaction():
+                self.log.db.executemany(
+                    "DELETE FROM album_pending WHERE route=? AND mid=?",
+                    ((self.route, mid) for mid in excluded),
+                )
+            members.difference_update(excluded)
+            self.scanned.difference_update(excluded)
+        return observed
+
     def completed(self, album: str) -> None:
         if album in self.groups:
             with self.log.transaction():

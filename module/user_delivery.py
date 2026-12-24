@@ -363,11 +363,15 @@ async def run_upload_history(client, app, node, rule, download, save_text):
     scan = RetryScan(rule, node, client)
     window = AlbumWindow(scan.cursor, node.end_offset_id, scan.book, scan.ids)
 
+    def checkpoint() -> None:
+        scan.before_checkpoint(rule)
+        app.update_config()
+
     def defer(unread=()):
         scan.defer(rows, unread)
         for row in fragment:
             app.set_download_id(node, row.id, DownloadStatus.FailedDownload)
-        app.update_config()
+        checkpoint()
 
     async for fragment in batches(scan.rows()):
         if await stopped():
@@ -442,6 +446,6 @@ async def run_upload_history(client, app, node, rule, download, save_text):
             app.set_download_id(node, row.id, states[row.id])
         # A restart must never mistake an accepted upload for an ordinary
         # download retry (especially after optional local cleanup).
-        app.update_config()
+        checkpoint()
         scan.settle(rows)
     node.is_running = True

@@ -136,29 +136,22 @@ class RetryScan:
         )
         self._albums = rule.retry_albums
         self._group = {mid: key for key, members in self._albums.items() for mid in members}
+        self._recovered: dict[str, set[int]] = {}
         self.book = None
         if node.upload_telegram_chat_id:
             self.book = AlbumJournal(client, "config", (peer_key(node.chat_id), *route))
             # A crash between SQLite and YAML may leave the first read
             # unanchored. Recover only actual reads at or ahead of the saved
             # cursor or already authorized retries, never snapshot hints.
-            recovered = set()
             for album, members in list(self.book.groups.items()):
                 if album in self._albums or members.intersection(self._group):
                     continue
-                observed = {
-                    mid for mid in members & self.book.scanned
-                    if mid >= self.cursor or mid in self.ids
-                }
+                observed = self.book.recover(album, self.cursor, self.ids)
                 if observed:
-                    self._remember(album, observed)
-                    recovered.update(observed)
-                else:
-                    # YAML has settled this group and advanced already.
-                    self.book.completed(album)
-            if recovered:
-                self.ids = self.ids.union(recovered)
-                rule.ids_to_retry = sorted(self.ids)
+                    self._recovered[album] = observed
+                    self._group.update(dict.fromkeys(members, album))
+            if self._recovered:
+                self.ids = self.ids.union(*self._recovered.values())
             # Import older checkpoints idempotently. Only the IDs admitted
             # by the configured task are mirrored back into data.yaml.
             for album, members in self._albums.items():
@@ -313,6 +306,14 @@ class RetryScan:
                 self._waiting[album] = (next_id, rows)
                 heappush(self._deadlines, (next_id, album))
         self.node.pending_retry_ids.update(ids)
+
+    def before_checkpoint(self, rule: ChatDownloadConfig) -> None:
+        """Only publish recovered retry IDs when a result advances the YAML checkpoint."""
+        if self._recovered:
+            rule.ids_to_retry = sorted(set(rule.ids_to_retry).union(*self._recovered.values()))
+            for album, members in self._recovered.items():
+                self._remember(album, members)
+            self._recovered.clear()
 
     def settle(self, rows: list[UserMessage]) -> None:
         if rows[0].media_group_id:

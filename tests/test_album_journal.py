@@ -128,6 +128,37 @@ class AlbumJournalTests(IpcFixture):
         self.assertEqual(self.sent(), [[8, 9], [10]])
         self.assertFalse(self.pending())
 
+    async def test_new_start_excludes_unanchored_members_from_before_the_range(self) -> None:
+        self.rule(upload_telegram_chat_id=DST)
+        a, b = [row(i, group_id="42") for i in (8, 9)]
+        self.engine.content = [a, b, row(10)]
+        self.engine.album.side_effect = TimeoutError
+        self.assertFalse((await self.scan()).ids_to_retry)
+        self.rule(upload_telegram_chat_id=DST, last_read_message_id=9)
+        self.engine.album.side_effect = self.engine.group
+        await self.scan()
+        self.assertEqual(self.sent(), [[9], [10]])
+        self.assertFalse(self.pending())
+
+    async def test_exit_during_album_rpc_preserves_the_history_before_sending(self) -> None:
+        self.rule(upload_telegram_chat_id=DST)
+        self.app.update_config()
+        a, b = [row(i, group_id="42") for i in (8, 9)]
+        self.engine.content = [a, b, row(10)]
+        self.engine.album.side_effect = SimulatedExit
+        with self.assertRaises(BaseExceptionGroup) as caught:
+            await md.download_all_chat(self.client)
+        self.assertIsInstance(caught.exception.exceptions[0], SimulatedExit)
+        await self.client.stop()
+        await self.connected()
+        self.app.load_config()
+        self.engine.content = [a, row(10)]
+        await self.scan()
+        self.assertEqual(self.sent(), [[10]])
+        self.engine.content.insert(1, b)
+        await self.scan()
+        self.assertEqual(self.sent(), [[10], [8, 9]])
+
     async def test_config_query_failure_remembers_the_original_fragment(self) -> None:
         self.rule(upload_telegram_chat_id=DST)
         a, b = [row(i, group_id="42") for i in (8, 9)]

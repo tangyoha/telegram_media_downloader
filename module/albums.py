@@ -149,22 +149,16 @@ async def album_context(
     """Only an explicit scan window can create durable missing members."""
     if not rows[0].media_group_id:
         return None
-    # History can be the last complete observation before a listener's
-    # album request times out. Its cursor must not cross these IDs.
-    if node.listener_albums is not None and not node.is_stop_transmission:
-        node.listener_albums.remember(rows[0].media_group_id, (row.id for row in rows))
-    try:
-        album = await _verified_album(
-            client, node, rows, verify_missing=window is not None, window=window
+    # History can be the last complete observation if a fetch is interrupted.
+    # Only actual configured reads may later become download retries.
+    if window is not None and not node.is_stop_transmission:
+        seen = {row.id for row in rows}
+        window.book.remember(
+            rows[0].media_group_id, seen, scanned=seen if node.listener_albums is None else ()
         )
-    except Exception:
-        # A configured query failure can also lose its only observation.
-        # Keep this separate from a later ambiguous send, which is governed
-        # by the existing engine receipt and must not create a download retry.
-        if window and node.listener_albums is None and not node.is_stop_transmission:
-            seen = {row.id for row in rows}
-            window.book.remember(rows[0].media_group_id, seen, scanned=seen)
-        raise
+    album = await _verified_album(
+        client, node, rows, verify_missing=window is not None, window=window
+    )
     if node.listener_cursor is not None and node.web_origin != "web":
         # A live album may still be publishing. Web holds the stream tail separately.
         if time.time() - max(m.date.timestamp() for m in album) < 10:
