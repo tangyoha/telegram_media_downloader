@@ -64,12 +64,16 @@ export function NewTask({
       : archiveDefaults(settings);
   const topicRule = hasTopicRule(filter);
   const forumId = catalog.forum ? catalog.chatId : undefined;
-  const changedPeer = !!ruleSource.peer && normalize(ruleSource.peer) !== normalize(source);
-  // A hand-written rule may precede discovery. Capture the first successful
-  // lookup for its own peer, never a later result for a different source.
-  if (topicRule && !ruleSource.chatId && !changedPeer && forumId) {
-    setRuleSource({ peer: source, chatId: forumId });
+  const differentPeer = (origin) => !!origin.peer && normalize(origin.peer) !== normalize(source);
+  const changedPeer = differentPeer(ruleSource);
+  // The active filter and its undo copy can both predate discovery.
+  // Pin each to its own first verified forum, even if the other was removed.
+  function bindRuleSource(origin) {
+    if (!origin || origin.chatId || !forumId || differentPeer(origin)) return origin;
+    return { peer: source, chatId: forumId };
   }
+  const bound = bindRuleSource(ruleSource);
+  if (topicRule && bound !== ruleSource) setRuleSource(bound);
   const topicSource = topicRule ? ruleSource.chatId : parsed?.topic ? forumId : undefined;
   const stale = topicRule && (topicSource && catalog.chatId ? topicSource !== catalog.chatId : changedPeer);
   // Without a catalog the editor can still ask for review using the peer
@@ -220,6 +224,7 @@ export function NewTask({
             value={filter}
             topics={topics}
             ruleSource={topicRule ? ruleSource : undefined}
+            bindRuleSource={bindRuleSource}
             channelRule={saved?.filter}
             onChange={(v, origin) => {
               setRuleSource(origin ?? { peer: source, chatId: forumId });

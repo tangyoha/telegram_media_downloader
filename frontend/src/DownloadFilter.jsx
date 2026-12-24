@@ -154,11 +154,16 @@ export function FilterField({
   peer,
   topics,
   ruleSource,
+  bindRuleSource,
   children,
 }) {
   const { t } = useI18n();
   const [dialog, show] = useState(''),
     [previous, remember] = useState(null);
+  if (previous?.ruleSource && bindRuleSource) {
+    const bound = bindRuleSource(previous.ruleSource);
+    if (bound !== previous.ruleSource) remember({ ...previous, ruleSource: bound });
+  }
   function replace(next, source = ruleSource) {
     if (next !== value) remember({ value, ruleSource });
     onChange(next, source);
