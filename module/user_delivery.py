@@ -8,7 +8,7 @@ from pathlib import Path
 
 from loguru import logger
 
-from module.albums import AlbumWindow, ManualHistory, MissingAlbumMember, album_context, observe_delivery
+from module.albums import AlbumConflict, AlbumWindow, ManualHistory, MissingAlbumMember, album_context, observe_delivery
 from module.forum_topics import prepare_topic
 from module.app import DownloadStatus, ForwardStatus, UploadProgressStat
 from module.pyrogram_extension import set_meta_data
@@ -112,7 +112,6 @@ async def batches(rows, *, on_album_tail=None, listener=None):
         if listener is not None and listener.listener_albums is not None:
             if listener.is_stop_transmission:
                 return
-            observe_delivery(listener, listener.listener_albums, [row])
         if items and (
             not row.media_group_id or row.media_group_id != items[0].media_group_id
         ):
@@ -314,6 +313,32 @@ async def send_selected(client, app, node, rows, mode):
                 node.upload_stat_dict.pop(row.id, None)
 
 
+def delivery_target(node):
+    """The same source and destination the journal uses for this node's sends."""
+    return node.source_id or node.chat_id, node.upload_telegram_chat_id
+
+
+def unsent(client, node, rows):
+    """Drop members confirmed in another send. Report any outcome a person must check."""
+    states = client.journal.delivery_states(
+        *delivery_target(node), [row.id for row in rows], topic=node.topic_id or None
+    )
+    if not states:
+        return rows, None
+    result = []
+    for _, batch in groupby(rows, _family):
+        group = list(batch)
+        ids = frozenset(row.id for row in group)
+        for row in group:
+            state, members = states.get(row.id, (None, None))
+            if state in ("unknown", "rejected", "pending"):
+                return rows, "send_rejected" if state == "rejected" else "send_unknown"
+            # The unchanged request stays. The engine answers it from the receipt.
+            if state != "confirmed" or members == ids:
+                result.append(row)
+    return result, None
+
+
 async def select_batch(client, app, node, rows, *, window: AlbumWindow | ManualHistory | None = None):
     # Keep all in-scope rows for the listener's incomplete-album check.
     scoped = [row for row in rows if in_source(node, row)]
@@ -334,9 +359,13 @@ async def forward_batch(client, app, node, rows, *, manual: ManualHistory | None
     except MissingAlbumMember as exc:
         if book is None:
             raise
-        if not node.is_stop_transmission:
-            book.remember(rows[0].media_group_id, {m.id for m in rows}.union(exc.unread))
+        ids = {m.id for m in rows}
+        known = book.remember(rows[0].media_group_id, ids.union(exc.unread))
+        node.missing_album_ids = sorted(known - ids)
         raise ValueError("album_pending") from exc
+    if book is not None:
+        node.missing_album_ids = []
+        items, _ = unsent(client, node, items)
     if len(items) < len(rows):
         node.stat_forward(ForwardStatus.SkipForward, len(rows) - len(items))
     if items:
@@ -365,7 +394,17 @@ async def run_upload_history(client, app, node, rule, download, save_text):
         return node.is_stop_transmission or not app.is_running
 
     scan = RetryScan(rule, node, client)
-    window = AlbumWindow(scan.cursor, node.end_offset_id, scan.book, scan.ids)
+
+    def delivered(ids):
+        found = client.journal.delivery_states(
+            *delivery_target(node), sorted(ids), topic=node.topic_id or None
+        ) if ids else {}
+        return {mid for mid, (state, _) in found.items() if state == "confirmed"}
+
+    window = AlbumWindow(
+        scan.cursor, node.end_offset_id, scan.book, scan.ids, delivered, scan
+    )
+    held = None
 
     def checkpoint() -> None:
         scan.before_checkpoint(rule)
@@ -392,6 +431,19 @@ async def run_upload_history(client, app, node, rule, download, save_text):
             if await stopped():
                 return
             defer(exc.unread)
+            continue
+        except AlbumConflict:
+            if await stopped():
+                return
+            logger.warning("Album changed between reads. It will be checked again on the next run.")
+            defer()
+            continue
+        # Trust receipts before local progress. An unresolved send holds only
+        # this batch, and the task still reports it after the other messages.
+        chosen, problem = unsent(client, node, chosen)
+        if problem:
+            held = held or problem
+            defer()
             continue
         states = {row.id: DownloadStatus.SkipDownload for row in rows}
         ready = []
@@ -446,10 +498,19 @@ async def run_upload_history(client, app, node, rule, download, save_text):
                 )
             except DeliveryNotStarted:
                 return
+            except Exception as exc:
+                # The journal refuses this conflict before any request is made.
+                if str(exc) != "operation_payload_mismatch":
+                    raise
+                held = held or str(exc)
+                defer()
+                continue
         for row in rows:
             app.set_download_id(node, row.id, states[row.id])
         # A restart must never mistake an accepted upload for an ordinary
         # download retry (especially after optional local cleanup).
         checkpoint()
         scan.settle(rows)
+    if held:
+        raise ValueError(held)
     node.is_running = True

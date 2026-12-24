@@ -1,12 +1,14 @@
 """Web-owned persistent listeners share the verified account's delivery journal."""
 
 import time
+from functools import partial
 
 from module.album_journal import AlbumJournal
 from module.app import ChatDownloadConfig, TaskNode, TaskType
 from module.user_client import operator_can_access
 from module.user_listeners import _closes_cycle
 from module.user_delivery import DeliveryNotStarted, batches, forward_batch
+from module.albums import observe_delivery
 
 
 async def check_endpoints(client, source, target):
@@ -164,6 +166,7 @@ class WebListeners:
                 "DELETE FROM web_listeners WHERE owner=? AND source=? AND target=?",
                 self.key(node),
             )
+        node.listener_albums.closed = True
         node.stop_transmission()
 
     def advance(self, node, mid):
@@ -208,7 +211,10 @@ class WebListeners:
         target = await self.client.get_chat(node.upload_telegram_chat_id)
         await check_endpoints(self.client, source, target)
         count = 0
-        stream = self.client.history(node.source_id, cursor=node.listener_cursor + 1)
+        stream = self.client.history(
+            node.source_id, cursor=node.listener_cursor + 1,
+            observe=partial(observe_delivery, node, node.listener_albums),
+        )
         node.before_delivery = self.mark_pending
         tail = None
 

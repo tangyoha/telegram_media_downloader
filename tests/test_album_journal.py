@@ -334,6 +334,7 @@ class AlbumJournalTests(IpcFixture):
         a, b = [row(i, group_id="42") for i in (8, 9)]
 
         async def interrupted(*args: object, **kwargs: object) -> AsyncIterator[dict]:
+            kwargs["observe"]([a, b])
             yield a
             yield b
             raise TimeoutError
@@ -652,14 +653,11 @@ class AlbumJournalTests(IpcFixture):
         source = row(last, group_id="42", text=fresh, edit_date=4)
         self.engine.content = [photo, source]
         self.engine.album.side_effect = lambda *_: [photo, dict(source, text=stale, edit_date=2)]
-        saved = await self.scan()
-        self.assertTrue(self.app.download_failed)
-        self.assertTrue(md.queue.empty())
-        self.assertEqual(saved.ids_to_retry, ids)
+        await self.scan()
+        # The direct read is newer, so the first run can already decide.
+        self.assertFalse(self.app.download_failed)
         db = self.client.journal.db
         self.assertEqual(list(db.execute("SELECT mid FROM caption_providers")), [(last,)])
-        self.engine.album.side_effect = self.engine.group
-        await md.download_all_chat(self.client)
         self.assertEqual(md.queue.qsize(), int(fresh == "ok"))
         if fresh == "ok":
             message, node = md.queue.get_nowait()

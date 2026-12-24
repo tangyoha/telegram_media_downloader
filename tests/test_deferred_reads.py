@@ -69,7 +69,9 @@ class DeferredReads(IpcFixture):
         node.web_origin = "web"
         self.engine.content = [row(8, group_id="42", text=""), row(9)]
         self.engine.album.side_effect = Error("message_id_invalid")
-        await md.download_chat_task(self.client, ChatDownloadConfig(), node)
+        manual = ChatDownloadConfig()
+        manual.download_filter = "caption == '' || caption == 'fixture'"
+        await md.download_chat_task(self.client, manual, node)
         message, _ = md.queue.get_nowait()
         self.assertEqual(message.id, 9)
         await md.consume_download(self.client, message, node)
@@ -225,9 +227,10 @@ class DeferredReads(IpcFixture):
         self.engine.content = [row(8, group_id="42"), row(9, group_id="42"), row(10)]
         self.engine.album.side_effect = lambda chat, mid: self.engine.content[:1]
         await md.download_all_chat(self.client)
-        self.assertTrue(self.app.download_failed)
+        # Every member was read directly. The short lookup is not a conflict.
+        self.assertFalse(self.app.download_failed)
         self.assertFalse(rule.node.pending_retry_ids)
-        self.engine.deliver.assert_not_awaited()
+        self.assertEqual(self.sent(), [[8, 9], [10]])
 
     async def test_album_error_is_not_a_valid_message_lookup_miss(self):
         rule = self.rule(upload_telegram_chat_id=DST)

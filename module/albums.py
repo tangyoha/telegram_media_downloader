@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import time
 from collections import deque
-from typing import TYPE_CHECKING, AsyncIterator, Awaitable, Iterable
+from typing import TYPE_CHECKING, AsyncIterator, Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
 
 from module.album_journal import CaptionJournal, caption_rank
@@ -16,6 +16,7 @@ from utils.format import validate_title
 if TYPE_CHECKING:
     from module.album_journal import AlbumJournal
     from module.app import Application, ChatDownloadConfig, TaskNode
+    from module.retry import RetryScan
     from module.user_client import RustUserClient
 
 
@@ -23,8 +24,14 @@ def observe_delivery(node: TaskNode, book: AlbumJournal, rows: Iterable[UserMess
     """Record exactly the validated rows received, before processing any of them."""
     groups: dict[str, set[int]] = {}
     scanned = set()
+    owners: dict[str, object] = {}
     for row in rows:
         if row.media_group_id and in_source(node, row):
+            # A page may show one album number in two topics. They are separate
+            # albums, so the later one is recorded when its own turn comes.
+            topic = caption_key(node.source_id, row)
+            if owners.setdefault(row.media_group_id, topic) != topic:
+                continue
             groups.setdefault(row.media_group_id, set()).add(row.id)
             if node.listener_albums is None:
                 scanned.add(row.id)
@@ -92,6 +99,10 @@ class AlbumWindow:
     end: int
     book: AlbumJournal
     retries: frozenset[int] = frozenset()
+    # Confirmed members were sent earlier and cannot rejoin this album.
+    delivered: Callable[[set[int]], set[int]] = lambda ids: set()
+    # The configured scan whose current page may already hold later members.
+    scan: RetryScan | None = None
 
     def observe(
         self, node: TaskNode, rows: list[UserMessage], album: Iterable[UserMessage]
@@ -103,8 +114,8 @@ class AlbumWindow:
             # A non-album message ends this fragment. Remember later siblings
             # for the next fragment without requiring them in the current one.
             required = {m.id for m in album if m.id >= self.start and in_source(node, m)}
-            if not node.is_stop_transmission:
-                required = self.book.remember(group, seen | required)
+            # A stop ends sends, never the record of what was already read.
+            required = self.book.remember(group, seen | required)
             return {mid for mid in required - seen if not self.end or mid <= self.end}
 
         required = self.book.groups.get(group, set())
@@ -114,9 +125,26 @@ class AlbumWindow:
             and (m.id in self.retries or (m.id >= self.start and (not self.end or m.id <= self.end)))
             and in_source(node, m)
         }
-        if gaps and not node.is_stop_transmission:
+        gaps -= self.delivered(gaps)
+        if gaps:
             self.book.remember(group, seen | gaps, scanned=seen)
         return gaps
+
+
+class AlbumConflict(ValueError):
+    """One album contradicts itself. Unrelated messages may still continue."""
+
+
+def newer_row(source: int, old: UserMessage, new: UserMessage) -> UserMessage:
+    """Pick the later edit of one message. Only a real contradiction is an error."""
+    before, after = old.edit_timestamp or 0, new.edit_timestamp or 0
+    if (
+        old.media_group_id != new.media_group_id
+        or caption_key(source, old) != caption_key(source, new)
+        or (before == after and old.caption != new.caption)
+    ):
+        raise AlbumConflict("source_changed")
+    return new if after > before else old
 
 
 class MissingAlbumMember(Exception):
@@ -184,8 +212,19 @@ async def _verified_album(
 
     source = node.source_id or node.chat_id
     group = rows[0].media_group_id
-    known = cache.snapshot if cache else None
-    fresh = known is None
+    key = caption_key(source, rows[0])
+    if any(m.media_group_id != group or caption_key(source, m) != key for m in rows):
+        raise ValueError("invalid_album")
+    known = dict(cache.snapshot) if cache and cache.snapshot is not None else {}
+    fresh = not known
+
+    def merge(found: Iterable[UserMessage]) -> None:
+        # An album lookup is another window of the same history. A member it
+        # omits is not a conflict, and an older copy never replaces a newer one.
+        for m in found:
+            known[m.id] = newer_row(source, known[m.id], m) if m.id in known else m
+
+    missing = []
     if fresh:
         album = await read(client.get_media_group(source, rows[0].id), album=True)
         if any(
@@ -195,50 +234,46 @@ async def _verified_album(
             for m in album
         ):
             raise ValueError("invalid_album")
-        known = {m.id: m for m in album}
+        merge(album)
         if len(known) != len(album):
             raise ValueError("source_changed")
-    key = caption_key(source, rows[0])
-    if any(m.media_group_id != group or caption_key(source, m) != key for m in rows):
-        raise ValueError("invalid_album")
-    # Preserve verified identities even if the direct cross-check below
-    # rejects an inconsistent snapshot. No cursor or receipt is advanced.
-    missing = [m.id for m in rows if m.id not in known]
-    # The snapshot must agree with the entire direct read, including
-    # siblings the consumer has not reached yet. They are not extra targets.
-    checks = {m.id: m for m in rows}
-    if page:
-        checks.update((mid, page[mid]) for mid in known if mid in page)
-    changed = any(
-        known[mid].media_group_id != m.media_group_id
-        or known[mid].edit_timestamp != m.edit_timestamp
-        or known[mid].caption != m.caption
-        or caption_key(source, known[mid]) != caption_key(source, m)
-        for mid, m in checks.items() if mid in known
+        missing = [m.id for m in rows if m.id not in known]
+    merge(rows)
+    # Include siblings this response already returned. They are not extra targets.
+    merge(
+        m for m in (page or {}).values()
+        if m.media_group_id == group and caption_key(source, m) == key
     )
+
+    def observed() -> None:
+        if sources:
+            # Even a partial read can reveal a caption outside this scan's page.
+            sources.observe(
+                m for m in known.values() if caption_key(source, m) == key and eligible(node, m)
+            )
+
     unread = window.observe(node, rows, known.values()) if window else set()
-    if changed:
-        raise ValueError("source_changed")
-    if sources and fresh:
-        # Even a partial snapshot can reveal a source outside this scan's page.
-        sources.observe(
-            m for m in known.values() if caption_key(source, m) == key and eligible(node, m)
-        )
-    if missing:
+    observed()
+    if missing and verify_missing:
         # A truncated album response alone is not evidence of deletion.
-        if verify_missing and fresh:
-            try:
-                found = await read(client.get_messages(source, missing))
-            except MissingAlbumMember as exc:
-                raise MissingAlbumMember(unread) from exc
-            if set(missing).difference(m.id for m in found):
-                raise MissingAlbumMember(unread)
-        raise ValueError("source_changed")
+        try:
+            found = await read(client.get_messages(source, missing))
+        except MissingAlbumMember as exc:
+            raise MissingAlbumMember(unread) from exc
+        # Save every returned edit before deciding that another row is absent.
+        merge(found)
+        observed()
+        if set(missing).difference(m.id for m in found):
+            raise MissingAlbumMember(unread)
     if unread:
         raise MissingAlbumMember(unread)
+    # A row edited since it was read must not be judged or sent by its old text.
+    # A download has already decided the earlier rows. Only its own row matters.
+    if any(known[m.id].edit_timestamp != m.edit_timestamp for m in (rows[:1] if cache else rows)):
+        raise AlbumConflict("source_changed")
     if cache:
         cache.snapshot = known
-    return known.values()
+    return [known[mid] for mid in sorted(known)]
 
 
 async def album_context(
@@ -250,7 +285,8 @@ async def album_context(
         return None
     durable = window if isinstance(window, AlbumWindow) else None
     album = await _verified_album(
-        client, node, rows, verify_missing=durable is not None, window=durable
+        client, node, rows, verify_missing=durable is not None, window=durable,
+        page=durable.scan.page if durable and durable.scan else None,
     )
     if isinstance(window, ManualHistory):
         await window.check(node, album)
@@ -291,11 +327,8 @@ async def resolve_caption(
     message.download_caption = message.caption
     if not message.media_group_id or not eligible(node, message):
         return message.caption
-    if scan is None:
-        if message.caption:
-            return message.caption
-        if not needs_caption(app, expression):
-            return None
+    if not needs_caption(app, expression) or (scan is None and message.caption):
+        return message.caption
 
     sources = scan.sources if scan else None
     group = scan.group(node, message) if scan else _Album()

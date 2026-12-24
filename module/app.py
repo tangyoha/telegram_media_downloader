@@ -168,6 +168,8 @@ class TaskNode:
         self.skip_download_task = 0
         self.filtered_before_queue = 0
         self.pending_retry_ids: set[int] = set()
+        # Rows a configured scan has received but not settled. None until it starts.
+        self.unsettled_reads: set[int] | None = None
         self.last_reply_time = time.time()
         self.last_edit_msg: str = ""
         self.reply_lock = asyncio.Lock()
@@ -279,6 +281,10 @@ class TaskNode:
     def record_download(self, mid: int, status: DownloadStatus):
         """Only config tasks use this map to checkpoint and rebuild retry lists."""
         self.download_status[mid] = status
+        if self.unsettled_reads and status in (
+            DownloadStatus.SuccessDownload, DownloadStatus.SkipDownload
+        ):
+            self.unsettled_reads.discard(mid)
         if self.web_origin == "config":
             return
         self._recent_status.pop(mid, None)
@@ -396,6 +402,8 @@ class ChatDownloadConfig:
         # need storage
         self.download_filter: str = None
         self.ids_to_retry: list = []
+        # Received from history but not reached before the last run ended.
+        self.pending_reads: set[int] = set()
         # A vanished member must not turn a pending upload into a partial album.
         # Telegram album IDs are strings. Legacy member lists use the first
         # numeric message ID until the album can be identified on a retry.
@@ -835,6 +843,7 @@ class Application:
             rule.retry_route, rule.retry_albums, rule.retry_album_gaps = load_retry_context(
                 row, rule.ids_to_retry
             )
+            rule.pending_reads = retry_ids(row.get("pending_reads", []))
         self.app_data = app_data
         return True
 
@@ -971,7 +980,8 @@ class Application:
             row = persisted.pop(peer_key(key), {})
             row.setdefault("chat_id", key)
             save_retry_context(
-                value, row, (DownloadStatus.SuccessDownload, DownloadStatus.SkipDownload)
+                value, row, (DownloadStatus.SuccessDownload, DownloadStatus.SkipDownload),
+                cursors.get(peer_key(key), value.last_read_message_id),
             )
             active.append(row)
         self.app_data["chat"] = active + list(persisted.values())

@@ -467,6 +467,9 @@ class TaskRegistry:
         job.notice = None
         try:
             await self.listeners.poll(node, self.app)
+            if node.missing_album_ids and not node.is_stop_transmission:
+                # Waiting is deliberate. Say so instead of looking idle.
+                job.notice = "album_pending"
         except asyncio.CancelledError:
             if node.listener_pending and not node.is_stop_transmission:
                 self.listeners.block(node)

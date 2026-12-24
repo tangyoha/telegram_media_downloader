@@ -6,6 +6,7 @@ import re
 import sqlite3
 import secrets
 import time
+from functools import partial
 from dataclasses import dataclass
 from weakref import WeakValueDictionary
 from contextlib import closing
@@ -29,7 +30,7 @@ from module.app import (
     TaskNode,
     TaskType,
 )
-from module.albums import ManualHistory, resolve_caption
+from module.albums import ManualHistory, observe_delivery, resolve_caption
 from module.download_results import begin_history, receipt, rejected
 from module.forum_topics import prepare_topic
 from module.filter import Filter
@@ -1414,7 +1415,10 @@ async def check_new_messages(
             return node.listener_cursor
         # Do not split an album at the poll budget. Cursor 0 denotes
         # an empty chat at registration and must include the first item.
-        history = client.history(node.source_id, cursor=node.listener_cursor + 1)
+        history = client.history(
+            node.source_id, cursor=node.listener_cursor + 1,
+            observe=partial(observe_delivery, node, node.listener_albums),
+        )
         count = 0
         async for rows in batches(history, listener=node):
             if node.is_stop_transmission or not _bot.is_running:
@@ -1533,6 +1537,15 @@ async def set_listen_forward_msg(
         )
         return
     previous = _bot.listen_forward_chat.get(key)
+    if previous and not previous.is_stop_transmission and not previous.listener_blocked:
+        # The same rule is already running. Replacing it would discard a read
+        # in progress and the album members it is about to report.
+        previous.reply_message_id = node.reply_message_id
+        previous.listener_needs_check = False
+        previous.pause(False)
+        _bot.remove_task_node(node.task_id)
+        _bot.monitor()
+        return
     if previous:
         previous.stop_transmission()
         _bot.remove_task_node(previous.task_id)

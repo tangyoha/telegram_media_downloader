@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import deque
 from heapq import heappop, heappush
 from typing import TYPE_CHECKING, AsyncIterator, Awaitable, Callable, Iterable
 
@@ -76,10 +77,16 @@ def load_retry_context(
 
 
 def save_retry_context(
-    rule: ChatDownloadConfig, row: dict, completed: tuple[DownloadStatus, ...]
+    rule: ChatDownloadConfig, row: dict, completed: tuple[DownloadStatus, ...], cursor: int
 ) -> None:
     """Settle only reported outcomes. Missing and unvisited IDs stay pending."""
     unfinished_ids = set(rule.ids_to_retry)
+    if rule.node.unsettled_reads is not None:
+        # Every received row is owed a result. Once the cursor passes it, only
+        # the retry list can find it again. Ahead of the cursor it is a separate
+        # note, since a changed route or start may still discard it.
+        rule.pending_reads = {mid for mid in rule.node.unsettled_reads if mid >= cursor}
+        unfinished_ids |= rule.node.unsettled_reads - rule.pending_reads
 
     for mid, status in rule.node.download_status.items():
         if status in completed:
@@ -89,6 +96,11 @@ def save_retry_context(
     rule.ids_to_retry = sorted(unfinished_ids)
 
     row["ids_to_retry"] = rule.ids_to_retry
+    ahead = rule.pending_reads - unfinished_ids
+    if ahead:
+        row["pending_reads"] = sorted(ahead)
+    else:
+        row.pop("pending_reads", None)
     if unfinished_ids and rule.retry_route:
         row["retry_route"] = list(rule.retry_route)
     else:
@@ -131,6 +143,10 @@ class RetryScan:
             node.pending_retry_ids.update(self.ids)
             logger.warning("Pending retries paused. Check retry_route in data.yaml before resuming.")
             raise ValueError("retry_route_mismatch")
+        # A run stopped before these rows were handled. They still need a later
+        # read, even if history omits them. A raised start explicitly skips them.
+        node.unsettled_reads = {mid for mid in rule.pending_reads if mid >= self.cursor}
+        self.ids |= node.unsettled_reads
         rule.retry_route = route
         self._at_end = self.cursor == rule.HISTORY_END or (
             node.end_offset_id and self.cursor > node.end_offset_id
@@ -204,13 +220,36 @@ class RetryScan:
             node.history_exhausted = True
             return
         unseen = in_range.difference(older)
-        count = last = 0
+        count = last = page_start = 0
+        hold_from: int | None = None
+        held: deque[UserMessage] = deque()
+
+        def received(rows: list[UserMessage]) -> None:
+            """Save the whole page first. Stopping mid-page must not forget the rest."""
+            if any(
+                row.id < self.cursor or (node.end_offset_id and row.id > node.end_offset_id)
+                for row in rows
+            ):
+                raise ValueError("source_changed")
+            self.page = {row.id: row for row in (*held, *rows)}
+            node.unsettled_reads.update(row.id for row in rows)
+            observe(rows)
+            # An album near the end may continue on the next page. Keep it and
+            # the rows after it until that page arrives, or history ends.
+            open_groups = {row.media_group_id for row in rows[-10:] if row.media_group_id}
+            nonlocal hold_from, page_start
+            page_start = rows[0].id if rows else 0
+            hold_from = next(
+                (row.id for row in rows if row.media_group_id in open_groups), None
+            )
+
         async for row in self.client.history(
             self.source,
             cursor=self.cursor,
             end=node.end_offset_id,
             limit=node.limit,
             ascending=True,
+            observe=received,
         ):
             if (
                 row.id < self.cursor or row.id <= last
@@ -221,8 +260,15 @@ class RetryScan:
             count += 1
             last = row.id
             unseen.discard(last)
-            observe([row])
-            yield row
+            if last == page_start:
+                while held:
+                    yield held.popleft()
+            if hold_from is not None and last >= hold_from:
+                held.append(row)
+            else:
+                yield row
+        while held:
+            yield held.popleft()
         if node.limit and count >= node.limit:
             unseen = {mid for mid in unseen if mid <= last}
         else:

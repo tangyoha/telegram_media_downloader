@@ -23,7 +23,7 @@ from module.app import Application, ChatDownloadConfig, DownloadStatus, TaskNode
 from module.config_yaml import ConfigError
 from module.bot import quiesce_bot, start_download_bot, stop_download_bot
 from module.retry import RetryScan
-from module.albums import AlbumScan, MissingAlbumMember, resolve_caption
+from module.albums import AlbumConflict, AlbumScan, MissingAlbumMember, resolve_caption
 from module.download_results import begin_history, receipt, rejected
 from module.download_paths import media_format, media_paths, text_path
 from module.forum_topics import prepare_topic
@@ -805,7 +805,9 @@ async def download_chat_task(
                     client, app, node, message, chat_download_config.download_filter,
                     scan=scan, page=candidates.page,
                 )
-            except MissingAlbumMember:
+            except (MissingAlbumMember, AlbumConflict) as exc:
+                if isinstance(exc, AlbumConflict) and (node.bot or node.web_origin != "config"):
+                    raise
                 if stopped():
                     return
                 if not node.bot and node.web_origin == "config":

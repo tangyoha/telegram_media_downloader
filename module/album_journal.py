@@ -153,6 +153,8 @@ class AlbumJournal:
         db.execute("""CREATE TABLE IF NOT EXISTS album_pending(
             route TEXT NOT NULL, album TEXT NOT NULL, mid INTEGER NOT NULL,
             scanned INTEGER NOT NULL, PRIMARY KEY(route,mid)) WITHOUT ROWID""")
+        # Set when the listener is removed. A late read must not recreate its rows.
+        self.closed = False
         self.groups: dict[str, set[int]] = {}
         self.scanned: set[int] = set()
         for album, mid, scanned in db.execute(
@@ -171,6 +173,8 @@ class AlbumJournal:
 
     def merge(self, groups: dict[str, set[int]], scanned: set[int]) -> None:
         """Commit a whole read before its first row can leave the iterator."""
+        if self.closed:
+            return
         additions = []
         promoted = scanned - self.scanned
         for album, ids in groups.items():

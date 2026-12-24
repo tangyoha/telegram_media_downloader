@@ -149,6 +149,7 @@ class ListenerStore:
                 "DELETE FROM listeners WHERE bot=? AND owner=? AND source=? AND target=? AND topic=?",
                 self.key(node),
             )
+        node.listener_albums.closed = True
 
     def restore(self, bot):
         self.allowed = set(bot.allowed_user_ids)

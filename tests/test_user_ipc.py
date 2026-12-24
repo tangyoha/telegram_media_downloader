@@ -113,6 +113,9 @@ class Log:
     def unresolved(self):
         return ()
 
+    def delivery_states(self, source, target, ids, *, topic=None, reply=None):
+        return {}
+
     def close(self):
         self.db.close()
 
@@ -165,7 +168,7 @@ class Engine:
         item = self.lookup_ids(key, [mid])[0]
         return [msg for msg in self.content if msg.get("group_id") == item["group_id"]]
 
-    async def history(self, key, cursor, end, ascending, limit):
+    async def history(self, key, cursor, end, ascending, limit, observe=None):
         self.cursors.append((key, cursor, end, ascending, limit))
         rows = [
             m
@@ -173,7 +176,10 @@ class Engine:
             if (not cursor or (m["id"] >= cursor if ascending else m["id"] < cursor))
             and (not end or m["id"] <= end)
         ]
-        for m in (rows if ascending else rows[::-1])[: limit or None]:
+        page = (rows if ascending else rows[::-1])[: limit or None]
+        if observe is not None:
+            observe(page)
+        for m in page:
             yield m
 
     def item(self, chat, mid, media_id, size, path):

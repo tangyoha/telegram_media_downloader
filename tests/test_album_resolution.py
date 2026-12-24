@@ -88,7 +88,8 @@ class AlbumResolutionTests(IpcFixture):
             first, dict(edited, text="old", edit_date=1), last
         ]
         await md.download_all_chat(self.client)
-        self.assertTrue(self.app.download_failed)
+        # The later edit wins, so the outdated caption cannot admit the file.
+        self.assertFalse(self.app.download_failed)
         self.assertTrue(md.queue.empty())
 
     async def test_unreadable_anchor_does_not_hide_a_later_caption(self):
@@ -113,7 +114,8 @@ class AlbumResolutionTests(IpcFixture):
         self.engine.content = [first, middle, last]
         self.engine.album.side_effect = lambda *_: [dict(first, text="old", edit_date=1), middle, last]
         await md.download_all_chat(self.client)
-        self.assertTrue(self.app.download_failed)
+        # The later edit wins, so the outdated caption cannot admit the file.
+        self.assertFalse(self.app.download_failed)
         self.assertTrue(md.queue.empty())
 
     async def test_bot_recognizes_the_caption_alias(self):

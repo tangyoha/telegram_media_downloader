@@ -72,7 +72,7 @@ def user_problem(exc):
     if isinstance(exc, (StartupError, ConfigError, RecoveryError)):
         return str(exc)
     if (
-        type(exc).__module__.startswith("tmd_grammers.") or type(exc) is ValueError
+        type(exc).__module__.startswith("tmd_grammers.") or isinstance(exc, ValueError)
     ) and re.fullmatch(r"[a-z][a-z_]{1,55}", str(exc)):
         return str(exc)
     return type(exc).__name__
@@ -306,16 +306,34 @@ class RustUserClient:
             result.extend(await self._retry_rows(chat_id, batch, observe))
         return result
 
-    async def history(self, chat_id, *, cursor=0, end=0, ascending=True, limit=0):
+    async def history(
+        self, chat_id, *, cursor=0, end=0, ascending=True, limit=0,
+        observe: ReadObserver | None = None,
+    ):
+        """Yield rows in order. observe gets each whole page before its first row."""
         # Resolve a mutable username once, and pin subsequent pages to its id.
         peer = await self._pin(chat_id)
-        async for row in self.engine.history(
-            peer, cursor=cursor, end=end, ascending=ascending, limit=limit
-        ):
+
+        def decode(row):
             message = UserMessage(row)
             if message.chat.id != peer:
                 raise ValueError("wrong_peer")
-            yield message
+            return message
+
+        page: dict[int, UserMessage] = {}
+        options = {}
+        if observe is not None:
+            def received(rows):
+                page.clear()
+                page.update((row["id"], decode(row)) for row in rows)
+                observe(list(page.values()))
+
+            options["observe"] = received
+        async for row in self.engine.history(
+            peer, cursor=cursor, end=end, ascending=ascending, limit=limit, **options
+        ):
+            # Reuse the observed object: later steps attach a caption and receipt.
+            yield page.get(row["id"]) or decode(row)
 
     async def get_media_group(self, chat_id, message_id):
         chat_id = await self._pin(chat_id)
