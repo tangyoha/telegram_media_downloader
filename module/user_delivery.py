@@ -3,14 +3,16 @@
 import time
 from functools import partial
 from html.parser import HTMLParser
-from itertools import groupby, islice
+from itertools import groupby
 from pathlib import Path
 
 from loguru import logger
 
+from module.albums import MissingAlbumMember, album_context
 from module.forum_topics import prepare_topic
 from module.app import DownloadStatus, ForwardStatus, UploadProgressStat
 from module.pyrogram_extension import set_meta_data
+from module.retry import RetryScan
 from module.topic_scope import caption_key, eligible, in_source
 from module.user_client import RustUserClient, operator_can_access
 from module.user_message import UserMessage
@@ -122,89 +124,6 @@ async def batches(rows, *, on_album_tail=None):
         if on_album_tail:
             on_album_tail(items)
         yield items
-
-
-class _MissingAlbumMember(Exception):
-    """A configured upload must wait for a missing or unscanned member."""
-
-
-async def album_context(
-    client, node, rows, *, local_download=False, verify_missing=False, check_tail=False
-):
-    """Only a local read may use a protected sibling's existing caption."""
-    group = rows[0].media_group_id
-    if not group:
-        return None
-
-    async def read(request, *, album=False):
-        try:
-            return await request
-        except Exception as exc:
-            if verify_missing and client.missing_read(exc, album=album):
-                raise _MissingAlbumMember from exc
-            raise
-
-    source = node.source_id or node.chat_id
-    album = await read(client.get_media_group(source, rows[0].id), album=True)
-    if any(
-        not isinstance(m, UserMessage)
-        or m.chat.id != source
-        or m.media_group_id != group
-        for m in album
-    ):
-        raise ValueError("invalid_album")
-    known = {m.id: m for m in album}
-    if len(known) != len(album) or any(
-        known[m.id].media_group_id != group
-        or known[m.id].edit_timestamp != m.edit_timestamp
-        or caption_key(source, known[m.id]) != caption_key(source, m)
-        for m in rows if m.id in known
-    ):
-        raise ValueError("source_changed")
-    missing = [m.id for m in rows if m.id not in known]
-    if missing:
-        # A truncated album response alone is not evidence of deletion.
-        if verify_missing:
-            found = await read(client.get_messages(source, missing))
-            if set(missing).difference(m.id for m in found):
-                raise _MissingAlbumMember
-        raise ValueError("source_changed")
-    # A retry can span several limited scans. An album lookup is evidence
-    # that a sibling exists, never permission to process it out of turn.
-    if check_tail and any(
-        m.id >= node.start_offset_id and m.id > rows[-1].id
-        and (not node.end_offset_id or m.id <= node.end_offset_id)
-        and in_source(node, m)
-        for m in album
-    ):
-        raise _MissingAlbumMember
-    if node.listener_cursor is not None and node.web_origin != "web":
-        # The Web poller uses a monotonic hold on the stream tail instead.
-        # A live album can be observed before the sender finishes publishing
-        # it. Re-read on the next poll without consuming even its first row.
-        # Historical albums may be split by ordinary messages. Only send
-        # rows actually read in this batch, preserving the intervening cursor.
-        if time.time() - max(m.date.timestamp() for m in album) < 10:
-            raise ValueError("album_pending")
-    key = caption_key(source, rows[0])
-    if any(caption_key(source, m) != key for m in rows):
-        raise ValueError("invalid_album")
-    if local_download:
-        # A scan carries the last preceding caption forward. At the start
-        # of an album it can only borrow the first available later caption.
-        anchor = rows[0].id
-        album = sorted(album, key=lambda m: -m.id if m.id <= anchor else m.id)
-    return next(
-        (
-            m for m in album
-            if eligible(node, m)
-            and (not m.has_protected_content or (
-                local_download and not node.upload_telegram_chat_id
-            ))
-            and caption_key(source, m) == key and m.caption
-        ),
-        None,
-    )
 
 
 def selected(app, node, rows, context=None):
@@ -387,13 +306,15 @@ async def send_selected(client, app, node, rows, mode):
                 node.upload_stat_dict.pop(row.id, None)
 
 
-async def select_batch(client, app, node, rows, *, verify_missing=False, check_tail=False):
+async def select_batch(
+    client, app, node, rows, *, verify_missing=False, check_tail=False, retry_ids=()
+):
     # Keep all in-scope rows for the listener's incomplete-album check.
     scoped = [row for row in rows if in_source(node, row)]
     if not scoped:
         return []
     context = await album_context(
-        client, node, scoped, verify_missing=verify_missing, check_tail=check_tail
+        client, node, scoped, verify_missing=verify_missing, check_tail=check_tail, retry_ids=retry_ids
     )
     return selected(app, node, scoped, context)
 
@@ -427,75 +348,29 @@ async def run_upload_history(client, app, node, rule, download, save_text):
         await node.wait_resume()
         return node.is_stop_transmission or not app.is_running
 
-    retry_ids = set(rule.ids_to_retry) if node.limit else set()
-    albums = rule.retry_albums
-    owner = {mid: key for key, members in albums.items() for mid in members}
-    unidentified = {key for key in albums if isinstance(key, int)}
-    identified = {}
-    checked_ahead = False
+    scan = RetryScan(rule, node)
 
-    def identify_legacy(found):
-        # A later row on this page can already identify a legacy album.
-        # Keep its members together with any known retries for that group.
-        for row in found:
-            key = owner.get(row.id)
-            if key in unidentified and row.media_group_id:
-                identified.setdefault(row.media_group_id, set()).add(key)
-                unidentified.remove(key)
-
-    def defer() -> None:
-        if album:
-            # Only advance the cursor for rows actually read. Keep the Telegram
-            # group ID even when this page has just one member.
-            members = tuple(sorted(ids | required))
-            if len(members) > 10:
-                raise ValueError("invalid_album")
-            for key in previous:
-                albums.pop(key)
-            albums[album] = members
-            owner.update(dict.fromkeys(members, album))
-        node.pending_retry_ids.update(ids)
-        for mid in sorted(ids):
-            app.set_download_id(node, mid, DownloadStatus.FailedDownload)
+    def defer(unread=()):
+        scan.defer(rows, unread)
+        for row in fragment:
+            app.set_download_id(node, row.id, DownloadStatus.FailedDownload)
         app.update_config()
 
-    stream = rule.candidates(client, node, on_retry_page=identify_legacy if unidentified else None)
-    async for rows in batches(stream):
+    async for fragment in batches(scan.rows(client)):
         if await stopped():
             return
-        ids = {row.id for row in rows}
-        album = rows[0].media_group_id
-        previous = {owner[mid] for mid in ids if mid in owner}
-        if previous and (not album or any(isinstance(k, str) and k != album for k in previous)):
-            raise ValueError("source_changed")
-        unidentified.difference_update(previous)
-        if album and unidentified and not checked_ahead:
-            # A rewound cursor can put legacy groups in history. Look up
-            # only unresolved retry IDs without advancing the scan.
-            checked_ahead = True
-            pending = (
-                mid for key in sorted(unidentified) for mid in albums[key]
-                if mid > rows[-1].id and mid not in node.pending_retry_ids
-                and (not node.end_offset_id or mid <= node.end_offset_id)
-            )
-            while page := list(islice(pending, 128)):
-                if await stopped():
-                    return
-                identify_legacy(await client.get_messages(node.source_id, page))
-        previous.update(identified.pop(album, ()))
-        if album in albums:
-            previous.add(album)
-        required = {mid for key in previous for mid in albums[key]}
-        if (album and unidentified) or not ids.issuperset(required):
+        rows = await scan.assemble(client, fragment)
+        if rows is None or await stopped():
+            return
+        if not scan.ready(rows):
             defer()
             continue
         try:
             chosen = await select_batch(
-                client, app, node, rows, verify_missing=True,
-                check_tail=not node.history_exhausted and not ids.isdisjoint(retry_ids),
+                client, app, node, rows, verify_missing=True, check_tail=True, retry_ids=scan.ids
             )
-        except _MissingAlbumMember:
-            defer()
+        except MissingAlbumMember as exc:
+            defer(exc.unread)
             continue
         states = {row.id: DownloadStatus.SkipDownload for row in rows}
         ready = []
@@ -548,6 +423,7 @@ async def run_upload_history(client, app, node, rule, download, save_text):
                 )
             except DeliveryNotStarted:
                 return
+        scan.settle(rows)
         for row in rows:
             app.set_download_id(node, row.id, states[row.id])
         # A restart must never mistake an accepted upload for an ordinary

@@ -11,7 +11,8 @@ from pathlib import Path
 from loguru import logger
 
 from module.app import ChatDownloadConfig, DownloadStatus, TaskNode, TaskType
-from module.download_results import begin_history, receipt, single_allowed, single_caption
+from module.albums import resolve_caption
+from module.download_results import begin_history, receipt, single_allowed
 from module.task_history import TaskHistory
 from module.web_history import history_request, topic_request
 from module.forum_topics import archive_spec, prepare_topic, valid_archive
@@ -61,7 +62,6 @@ class Job:
         self.version = 0
         self.tries = 0
         self.error = None
-        self.scan_error = None
         self.notice = None
         self.channel = ""
         self.activity = None
@@ -176,7 +176,7 @@ class Job:
         if self.kind == "listen":
             return "active" if n.listener_cursor is not None else "waiting"
         if finished:
-            if self.scan_error or n.failed_download_task or n.failed_forward_task:
+            if n.scan_error or n.failed_download_task or n.failed_forward_task:
                 return "failure"
             if (
                 self.source == "web"
@@ -265,7 +265,7 @@ class Job:
         if self.kind != "download":
             done = n.success_forward_task
             total = n.total_forward_task if state == "done" else 0
-        failure = self.error or (self.scan_error if state == "failure" else None)
+        failure = self.error or (n.scan_error if state == "failure" else None)
         if state == "failure" and not failure:
             failure = (
                 "listener_blocked"
@@ -502,7 +502,7 @@ class TaskRegistry:
                 if stopped():
                     return
                 if isinstance(message, UserMessage):
-                    await single_caption(self.client, self.app, n, message, job.expression)
+                    await resolve_caption(self.client, self.app, n, message, job.expression)
                     if stopped():
                         return
                 if not single_allowed(self.app, n, message, job.expression):

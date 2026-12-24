@@ -1,6 +1,5 @@
 """Capture outcomes at the producer and consumer, without changing queue accounting."""
 
-import re
 from datetime import datetime
 
 from module.app import DownloadStatus
@@ -16,6 +15,7 @@ _REASONS = {
     "media_type": "type",
     "file_extension": "format",
     "caption": "keyword",
+    "message_caption": "keyword",
     "file_name": "name",
     "message_date": "date",
     "media_duration": "duration",
@@ -55,13 +55,13 @@ def begin_history(node, chat, expression, scope):
         job.history_error(exc)
 
 
-def record(node, message, status, reason, detail=""):
+def record(node, message, status, reason, detail="", *, size=0):
     job = getattr(node, "web_job", None)
     if not job or not getattr(job, "history", None):
         return
     try:
         media = getattr(message, "media_info", None)
-        size = getattr(media, "file_size", 0) or 0
+        size = getattr(media, "file_size", None) or size
         stamp = getattr(message, "date", None)
         name = getattr(media, "file_name", None)
         if not name and media:
@@ -100,9 +100,10 @@ def rejected(node, message, reason, expression="", engine=None):
             getattr(getattr(engine, "filter", None), "failed_clause", "") or expression
         )
         # OR comparisons on different fields have no single failure reason.
-        fields = set(re.findall(r"\b([a-z_]+)\s*(?=[=!<>])", detail))
-        if len(fields) == 1:
-            reason = _REASONS.get(fields.pop(), "filter")
+        fields = engine.fields(detail) if engine and detail else set()
+        reasons = {_REASONS.get(field, "filter") for field in fields}
+        if len(reasons) == 1:
+            reason = reasons.pop()
     record(node, message, "filtered", reason, detail)
 
 
@@ -120,37 +121,17 @@ def receipt(app, node, message, status, filename=None, size=0):
     if not node.web_job:
         return
     if status is DownloadStatus.SuccessDownload:
-        record(node, message, "saved", "saved")
+        record(node, message, "saved", "saved", size=size)
     elif status is DownloadStatus.SkipDownload and (
         filename or getattr(getattr(message, "receipt", None), "skipped", False)
     ):
         node.web_job.confirmed_skip = True
-        record(node, message, "existing", "exists")
+        record(node, message, "existing", "exists", size=size)
     elif status is DownloadStatus.SkipDownload and getattr(message, "filter_reason", None):
         node.web_job.confirmed_skip = True
         record(node, message, "filtered", message.filter_reason)
     else:
         record(node, message, "failed", "failed")
-
-
-async def single_caption(client, app, node, message, expression):
-    """Use a verified sibling for filtering and naming, never a prior task's cache."""
-    message.download_caption = message.caption
-    if (
-        message.media_group_id
-        and not message.caption
-        and (
-            "caption" in getattr(app, "file_name_prefix", ())
-            or re.search(r"\bcaption\b", re.sub(r"'[^']*'", "", expression or ""))
-        )
-        and eligible(node, message)
-    ):
-        from module.user_delivery import album_context
-
-        provider = await album_context(client, node, [message], local_download=True)
-        if provider:
-            message.download_caption = provider.caption
-    return message.download_caption
 
 
 def single_allowed(app, node, message, expression):

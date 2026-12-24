@@ -275,6 +275,8 @@ async def _report_bot_status(
             f"{download_result_str}\n`"
         )
 
+        if node.scan_error:
+            new_msg_str += f"\n{_t('Error type')} ({node.scan_error})"
         if new_msg_str != node.last_edit_msg:
             node.last_edit_msg = new_msg_str
             await client.edit_message_text(

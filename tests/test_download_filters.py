@@ -324,6 +324,22 @@ class WebFilterTests(IpcFixture):
                 self.assertEqual(sum(view["results"].values()), 0)
                 self.assertTrue(md.queue.empty())
 
+    async def test_stop_during_channel_album_lookup_does_not_settle_a_message(self):
+        self.engine.content = [row(8, group_id="42", text="")]
+
+        async def stop_on_lookup(chat, mid):
+            job = next(reversed(self.tasks.jobs.values()))
+            self.tasks.control(dict(action="stop", id=job.id, version=job.snapshot()["version"]))
+            return self.engine.group(chat, mid)
+
+        self.engine.album.side_effect = stop_on_lookup
+        job = await self.produce(range="channel", confirm=True, filter="caption == 'missing'")
+        view = job.snapshot()
+        self.assertEqual(view["state"], "stopped")
+        self.assertEqual((view["skipped"], view["failed"]), (0, 0))
+        self.assertEqual(sum(view["results"].values()), 0)
+        self.assertTrue(md.queue.empty())
+
     async def test_changed_album_before_enqueue_has_one_retryable_failure(self):
         self.engine.content = [row(8, group_id="45", text="")]
         self.engine.album.side_effect = None

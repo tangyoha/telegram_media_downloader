@@ -29,7 +29,8 @@ from module.app import (
     TaskNode,
     TaskType,
 )
-from module.download_results import begin_history, receipt, rejected, single_caption
+from module.albums import resolve_caption
+from module.download_results import begin_history, receipt, rejected
 from module.forum_topics import prepare_topic
 from module.filter import Filter
 from module.language import Language, _t
@@ -194,18 +195,12 @@ class DownloadBot:
             try:
                 await self.download_chat_task(self.client, rule, node)
             except Exception as exc:
-                if node.web_job:
-                    node.web_job.error = user_problem(exc)
-                node.stop_transmission()
-                logger.warning("Bot history failed ({})", user_problem(exc))
-                try:
-                    await self.bot.edit_message_text(
-                        node.from_user_id,
-                        node.reply_message_id,
-                        f"Download failed ({user_problem(exc)})",
-                    )
-                except Exception as ui_error:
-                    logger.warning("Bot feedback failed ({})", user_problem(ui_error))
+                if node.is_stop_transmission or not self.app.is_running:
+                    return
+                # A failed page ends discovery. Workers still own accepted files.
+                node.scan_failed(user_problem(exc))
+                logger.warning("Bot history failed ({})", node.scan_error)
+                await report_bot_status(self.bot, node, immediate_reply=True)
             finally:
                 node.is_running = True
 
@@ -806,7 +801,7 @@ async def direct_download(
                 download_bot.client, download_bot.app, node, download_message,
                 track_history=bool(getattr(registry, "ledger", None)),
             )
-            await single_caption(
+            await resolve_caption(
                 download_bot.client, download_bot.app, node, download_message, rule.download_filter
             )
         except Exception as exc:

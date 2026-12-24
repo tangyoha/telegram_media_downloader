@@ -4,6 +4,8 @@ import asyncio
 from pathlib import Path
 
 import media_downloader as md
+from module import bot
+from module.download_stat import DownloadState, get_download_state, set_download_state
 from module.web_tasks import TaskRegistry
 from module.web_transfers import WebTransfers
 from tests.test_user_ipc import Error, IpcFixture, SRC, row
@@ -182,6 +184,40 @@ class BatchCompletionTests(IpcFixture):
                 with self.assertRaisesRegex(Error, code):
                     await self.client.get_messages(SRC, [4, 5])
                 self.engine.messages.assert_awaited_once_with(SRC, [4, 5])
+
+    async def test_bot_scan_error_drains_downloads_already_in_the_queue(self):
+        handler = self.attach_bot()
+        registry = self.app.task_registry = TaskRegistry(
+            self.app, self.client, md.add_download_task, md.download_chat_task
+        )
+        self.addAsyncCleanup(registry.close)
+        self.engine.download.side_effect = self.engine.save
+
+        async def interrupted(*args, **kwargs):
+            for message in self.engine.content:
+                yield message
+            raise TimeoutError()
+
+        self.engine.history = interrupted
+        self.transfers.slots = 2
+        self.addCleanup(set_download_state, get_download_state())
+        set_download_state(DownloadState.StopDownload)
+        async with asyncio.timeout(5):
+            await bot.download_from_bot(
+                self.bot, self.command("/download https://t.me/source 8 12")
+            )
+            await asyncio.gather(*handler.producers)
+            (node,) = handler.task_node.values()
+            self.assertEqual(node.total_task, 2)
+            self.engine.download.assert_not_awaited()
+            set_download_state(DownloadState.Downloading)
+            await self.transfers.join()
+        self.assertEqual(self.engine.download.await_count, 2)
+        self.assertTrue(node.is_finish())
+        self.assertEqual(node.web_job.state, "failure")
+        self.assertEqual(node.web_job.snapshot()["results"]["saved"], 2)
+        self.assertIn("TimeoutError", self.bot.edit_message_text.await_args.args[2])
+        self.assertEqual(self.config.ids_to_retry, [])
 
     async def test_web_history_separates_failed_and_saved_messages(self):
         self.app.enable_web = True

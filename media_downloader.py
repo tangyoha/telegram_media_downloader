@@ -22,6 +22,7 @@ from rich.logging import RichHandler
 from module.app import Application, ChatDownloadConfig, DownloadStatus, TaskNode
 from module.config_yaml import ConfigError
 from module.bot import quiesce_bot, start_download_bot, stop_download_bot
+from module.albums import AlbumScan, MissingAlbumMember, resolve_caption
 from module.download_results import begin_history, receipt, rejected
 from module.download_paths import media_format, media_paths, text_path
 from module.forum_topics import prepare_topic
@@ -38,10 +39,9 @@ from module.pyrogram_extension import (
 )
 from module.user_client import LoginRequired, RustUserClient, delivery_feedback, user_problem
 from module.user_message import UserMessage
-from module.topic_scope import caption_key, eligible
+from module.topic_scope import eligible
 from module.web import init_web
 from module.web_transfers import WebTransfers
-from utils.format import validate_title
 from utils.log import LogFilter
 from utils.meta import print_meta
 from utils.meta_data import MetaData
@@ -705,57 +705,42 @@ async def download_chat_task(
     begin_history(node, source, chat_download_config.download_filter, "channel")
     chat_download_config.node = node
 
-    # Share only the current album, never a prior task's cached caption.
-    album_key = album_row = None
-    unavailable_album = False
+    scan = AlbumScan()
+    registry = getattr(app, "task_registry", None)
+
+    def stopped():
+        return node.is_stop_transmission or not app.is_running or getattr(registry, "closing", False)
+
     async for message in chat_download_config.candidates(client, node):
         await node.wait_resume()
-        if node.is_stop_transmission or not app.is_running:
+        if stopped():
             return
-        retrying = message.id < node.start_offset_id
-        # Apply a source constraint before reading or populating caption caches.
-        # Never evaluate a missing album caption as empty or reuse a stale one.
         await prepare_topic(client, app, node, message)
+        if stopped():
+            return
         allowed = eligible(node, message)
         reason = "unsupported" if not allowed else "filter"
         if not allowed and node.source_topic_id and message.message_thread_id != node.source_topic_id:
             reason = "scope"
         if allowed:
+            try:
+                caption = await resolve_caption(
+                    client, app, node, message, chat_download_config.download_filter, scan=scan
+                )
+            except MissingAlbumMember:
+                if stopped():
+                    return
+                if not node.bot and node.web_origin == "config":
+                    node.pending_retry_ids.add(message.id)
+                    app.set_download_id(node, message.id, DownloadStatus.FailedDownload)
+                else:
+                    node.total_task += 1
+                    receipt(app, node, message, DownloadStatus.FailedDownload)
+                continue
+            # A stop during metadata I/O must not produce a receipt or enqueue a file.
+            if stopped():
+                return
             meta_data = MetaData()
-            cache = caption_key(node.chat_id, message)
-            provider = message
-            if message.media_group_id:
-                key = (retrying, cache, message.media_group_id)
-                if key != album_key:
-                    album_key, album_row, unavailable_album = key, None, False
-                    if not message.caption:
-                        from module.user_delivery import album_context
-
-                        try:
-                            album_row = await album_context(
-                                client, node, [message], local_download=True
-                            )
-                        except Exception as exc:
-                            if not client.missing_read(exc, album=True):
-                                raise
-                            unavailable_album = True
-                if unavailable_album:
-                    failed = DownloadStatus.FailedDownload
-                    if not node.bot and node.web_origin == "config":
-                        node.pending_retry_ids.add(message.id)
-                        app.set_download_id(node, message.id, failed)
-                    else:
-                        # Manual tasks have no automatic retry checkpoint.
-                        node.total_task += 1
-                        receipt(app, node, message, failed)
-                    continue
-                if message.caption:
-                    album_row = message
-                provider = album_row or message
-            caption = provider.caption
-            if caption:
-                app.set_caption_name(cache, message.media_group_id, validate_title(caption))
-            message.download_caption = caption
             set_meta_data(meta_data, message, caption)
             allowed = app.exec_filter(chat_download_config, meta_data)
         if allowed:

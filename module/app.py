@@ -17,8 +17,9 @@ from ruamel import yaml
 from module.cloud_drive import CloudDrive, CloudDriveConfig
 from module.filter import Filter
 from module.forum_topics import FORMATS
-from module.language import Language, _t, set_language
+from module.language import Language, set_language
 from module.mounted_yaml import read_yaml_bytes
+from module.retry import RetryScan, load_retry_context, save_retry_context
 from module.state_files import atomic_yaml
 from module.config_store import ConfigStore
 from utils.format import replace_date_time, validate_title
@@ -148,6 +149,7 @@ class TaskNode:
         self.from_user_id = from_user_id
         self.upload_telegram_chat_id = upload_telegram_chat_id
         self.reply_message_id = reply_message_id
+        self.scan_error = None
         self.reply_message = replay_message
         self.has_protected_content = has_protected_content
         self.download_filter = download_filter
@@ -235,6 +237,7 @@ class TaskNode:
         self.pause(False)
 
     def scan_failed(self, code):
+        self.scan_error = code
         if not self.web_job:
             return
         # A producer may fail between pages. Files already accepted by the
@@ -242,7 +245,6 @@ class TaskNode:
         if self.task_type == TaskType.Download and not self.upload_telegram_chat_id and (
             self.total_task > self.total_download_task
         ):
-            self.web_job.scan_error = code
             self.is_running = True
         else:
             self.web_job.error = code
@@ -379,98 +381,8 @@ class ChatDownloadConfig:
         self.upload_telegram_chat_id: Union[int, str] = None
         self.node: TaskNode = TaskNode(0)
 
-    def load_retry_context(self, row):
-        """Check saved identities without expanding the list of retryable messages."""
-        def valid_peer(value):
-            return type(value) is int and 0 < abs(value) < 2**63
-
-        route = row.get("retry_route")
-        if "retry_route" in row and (
-            not isinstance(route, list) or len(route) != 2
-            or not valid_peer(route[0]) or route[0] == route[1]
-            or (route[1] is not None and not valid_peer(route[1]))
-        ):
-            raise ConfigError("Invalid pending retry route")
-        self.retry_route = tuple(route) if route else None
-        groups = row.get("retry_albums", [])
-        if not isinstance(groups, list):
-            raise ConfigError("Invalid pending album list")
-        remaining = set(self.ids_to_retry)
-        self.retry_albums.clear()
-        for item in groups:
-            legacy = isinstance(item, list)
-            if not legacy and not (
-                isinstance(item, dict) and set(item) == {"group_id", "ids"}
-                and isinstance(item["group_id"], str) and item["group_id"]
-            ):
-                raise ConfigError("Invalid pending album")
-            group = item if legacy else item["ids"]
-            ids = retry_ids(group)
-            minimum = 2 if legacy else 1
-            if not minimum <= len(ids) <= 10 or sorted(ids) != group or not ids <= remaining:
-                raise ConfigError("Invalid pending album members")
-            key = group[0] if legacy else item["group_id"]
-            if key in self.retry_albums or (route and route[1] is None):
-                raise ConfigError("Invalid pending album identity")
-            remaining.difference_update(ids)
-            self.retry_albums[key] = tuple(group)
-
-    async def candidates(self, client, node: TaskNode, *, on_retry_page=None):
-        """One ordered stream, with a fixed cursor even if a worker checkpoints."""
-        source = node.source_id or node.chat_id
-        target = node.upload_telegram_chat_id
-        route = (source, target or None)
-        # Only a plain legacy retry list may inherit the current destination.
-        # A known pending upload must never turn into a download or change peers.
-        if self.ids_to_retry and (
-            (self.retry_route and self.retry_route != route)
-            or (self.retry_albums and not self.retry_route)
-        ):
-            node.pending_retry_ids.update(self.ids_to_retry)
-            logger.warning("Pending retries paused. Check retry_route in data.yaml before resuming.")
-            raise ValueError("retry_route_mismatch")
-        self.retry_route = route
-        cursor = self.last_read_message_id
-        retries = set(self.ids_to_retry)
-        older = sorted(mid for mid in retries if mid < cursor)
-        if older:
-            logger.info("{}...", _t("Downloading files failed during last run"))
-        for start in range(0, len(older), 128):
-            requested = older[start : start + 128]
-            found = await client.get_messages(source, requested)
-            node.pending_retry_ids.update(set(requested) - {row.id for row in found})
-            if on_retry_page:
-                on_retry_page(found)
-            for row in found:
-                yield row
-        if cursor == self.HISTORY_END:
-            node.history_exhausted = True
-            return
-        # IDs at or above the cursor are retried by this ordered scan. A
-        # deleted message leaves a gap instead of returning a lookup error.
-        unseen = {
-            mid for mid in retries
-            if mid >= cursor
-            and (not node.end_offset_id or mid <= node.end_offset_id)
-        }
-        count = last = 0
-        async for row in client.history(
-            source,
-            cursor=cursor,
-            end=node.end_offset_id,
-            limit=node.limit,
-            ascending=True,
-        ):
-            count += 1
-            last = row.id
-            unseen.discard(last)
-            yield row
-        # Do not count IDs beyond a truncated page as missing.
-        if node.limit and count >= node.limit:
-            unseen = {mid for mid in unseen if mid <= last}
-        else:
-            node.history_exhausted = True
-        node.pending_retry_ids.update(unseen)
+    def candidates(self, client, node: TaskNode):
+        return RetryScan(self, node).rows(client)
 
 
 def get_config(config, key, default=None, val_type=str, verbose=True):
@@ -895,7 +807,7 @@ class Application:
         by_peer = {peer_key(row["chat_id"]): row for row in rows}
         for peer, rule in self.chat_download_config.items():
             row = by_peer.get(peer_key(peer), {})
-            rule.load_retry_context(row)
+            rule.retry_route, rule.retry_albums = load_retry_context(row, rule.ids_to_retry)
         self.app_data = app_data
         return True
 
@@ -1025,35 +937,13 @@ class Application:
         # pylint: disable = R1733
         cursors = {}
         for key, value in self.chat_download_config.items():
-            # pylint: disable = W0201
-            unfinished_ids = set(value.ids_to_retry)
-
-            for mid, status in value.node.download_status.items():
-                if status in (DownloadStatus.SuccessDownload, DownloadStatus.SkipDownload):
-                    unfinished_ids.discard(mid)
-                else:
-                    unfinished_ids.add(mid)
-            value.ids_to_retry = sorted(unfinished_ids)
-
             if value.finish_task:
                 cursors[peer_key(key)] = value.last_read_message_id + 1
             row = persisted.pop(peer_key(key), {})
             row.setdefault("chat_id", key)
-            row["ids_to_retry"] = value.ids_to_retry
-            if unfinished_ids and value.retry_route:
-                row["retry_route"] = list(value.retry_route)
-            else:
-                row.pop("retry_route", None)
-            for album, group in list(value.retry_albums.items()):
-                if not unfinished_ids.issuperset(group):
-                    del value.retry_albums[album]
-            if value.retry_albums:
-                row["retry_albums"] = [
-                    dict(group_id=album, ids=list(group)) if isinstance(album, str) else list(group)
-                    for album, group in value.retry_albums.items()
-                ]
-            else:
-                row.pop("retry_albums", None)
+            save_retry_context(
+                value, row, (DownloadStatus.SuccessDownload, DownloadStatus.SkipDownload)
+            )
             active.append(row)
         self.app_data["chat"] = active + list(persisted.values())
 
@@ -1182,8 +1072,12 @@ class Application:
         if node.chat_id not in self.chat_download_config:
             return
         rule = self.chat_download_config[node.chat_id]
-        # A retry before the initial inclusive cursor does not consume that cursor.
-        if not rule.finish_task and message_id < rule.last_read_message_id:
+        # Uploads checkpoint in order. Rejoining an earlier member can change
+        # its result without consuming its position a second time. Local
+        # workers may report their results in any order.
+        if message_id < rule.last_read_message_id and (
+            not rule.finish_task or node.upload_telegram_chat_id
+        ):
             return
         rule.finish_task += 1
         rule.last_read_message_id = max(rule.last_read_message_id, message_id)

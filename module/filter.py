@@ -379,6 +379,12 @@ class Filter:
         self.filter = BaseFilter()
         self._validator = None
 
+    def fields(self, expression: str) -> set[str]:
+        """Read actual identifiers without changing a running parser's input."""
+        lexer = self.filter.lexer.clone()
+        lexer.input(expression)
+        return {token.value for token in lexer if token.type == "NAME"}
+
     def validate_rule(self, expression: str) -> Tuple[bool, Optional[str]]:
         """Check a task before admission, independently of the last Telegram row."""
         if not isinstance(expression, str) or not expression.strip():
