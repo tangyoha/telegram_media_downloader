@@ -938,14 +938,14 @@ class TaskRegistry:
         """Return the surviving ID if the producer merged this request while we waited."""
         job = self.jobs.get(str(data.get("id")))
         if not job or not job.unstarted_name or job.node.source_id is not None:
-            return
+            return None
         self._control_job(data)
         versions = {
             other.id: other.snapshot()["version"]
             for other in self._candidates(job.request) if other is not job
         }
         if not versions:
-            return
+            return None
         try:
             src = await self._lookup_name(job)
         except WebError:
@@ -968,6 +968,7 @@ class TaskRegistry:
             raise WebError("task_changed", 409)
         job.node.source_id = src.id
         job.resolved = route
+        return None
 
     def control(self, data):
         action = data.get("action")
