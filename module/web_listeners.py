@@ -159,8 +159,7 @@ class WebListeners:
         node.pause(bool(value))
 
     def remove(self, node):
-        with self.journal.transaction():
-            node.listener_albums.discard_through(2**31)
+        with node.listener_albums.advance_through(2**31):
             self.db.execute(
                 "DELETE FROM web_listeners WHERE owner=? AND source=? AND target=?",
                 self.key(node),
@@ -170,7 +169,7 @@ class WebListeners:
     def advance(self, node, mid):
         if type(mid) is not int or not node.listener_cursor < mid < 2**31:
             raise ValueError("invalid_listener_cursor")
-        with self.journal.transaction():
+        with node.listener_albums.advance_through(mid):
             if (
                 self.db.execute(
                     "UPDATE web_listeners SET cursor=?,paused=? WHERE owner=? AND source=? AND target=? AND cursor=?",
@@ -179,7 +178,6 @@ class WebListeners:
                 != 1
             ):
                 raise ValueError("listener_changed")
-            node.listener_albums.discard_through(mid)
         node.listener_cursor = mid
         node.listener_pending = False
 

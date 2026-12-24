@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+from contextlib import contextmanager
+from collections.abc import Iterator
 from typing import TYPE_CHECKING, Iterable
 
 if TYPE_CHECKING:
@@ -78,13 +80,17 @@ class AlbumJournal:
             if album != rows[0].media_group_id and min(required) <= rows[-1].id:
                 raise ValueError("album_pending")
 
-    def discard_through(self, cursor: int) -> None:
-        """Called inside the listener's cursor or removal transaction."""
+    @contextmanager
+    def advance_through(self, cursor: int) -> Iterator[None]:
+        """Commit the listener change and pending rows before touching memory."""
+        with self.log.transaction():
+            yield
+            if self.groups:
+                self.log.db.execute(
+                    "DELETE FROM album_pending WHERE route=? AND mid<=?",
+                    (self.route, cursor),
+                )
         if self.groups:
-            self.log.db.execute(
-                "DELETE FROM album_pending WHERE route=? AND mid<=?",
-                (self.route, cursor),
-            )
             self.groups = {
                 key: {mid for mid in ids if mid > cursor}
                 for key, ids in self.groups.items() if max(ids) > cursor

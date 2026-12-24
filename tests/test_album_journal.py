@@ -92,6 +92,57 @@ class AlbumJournalTests(IpcFixture):
         self.assertEqual(next(listeners.restore()).listener_cursor, 9)
         self.assertFalse(self.pending())
 
+    async def test_failed_commit_keeps_in_memory_gap_until_the_next_poll(self) -> None:
+        listeners, node = self.web_listener()
+        db = listeners.db
+        node.listener_albums.remember("42", [8, 9])
+        db.execute("PRAGMA foreign_keys=ON")
+        db.execute("CREATE TABLE parent_item(id INTEGER PRIMARY KEY)")
+        db.execute("CREATE TABLE child_item(id INTEGER REFERENCES parent_item(id) DEFERRABLE INITIALLY DEFERRED)")
+        db.execute("""CREATE TEMP TRIGGER abort_commit AFTER DELETE ON album_pending
+            BEGIN INSERT INTO child_item VALUES(1); END""")
+        with self.assertRaises(sqlite3.IntegrityError):
+            listeners.advance(node, 9)
+        db.execute("DROP TRIGGER abort_commit")
+        self.engine.content = [row(10)]
+        await listeners.poll(node, self.app)
+        self.assertEqual(node.listener_cursor, 7)
+        self.assertFalse(self.sent())
+        self.assertEqual(self.pending(), [8, 9])
+
+    async def test_snapshot_timeout_keeps_history_members_until_recovery(self) -> None:
+        listeners, node = self.web_listener()
+        a, b = [row(i, group_id="42") for i in (8, 9)]
+        self.engine.content = [a, b, row(10)]
+        self.engine.album.side_effect = TimeoutError
+        with self.assertRaises(TimeoutError):
+            await listeners.poll(node, self.app)
+        restored = next(listeners.restore())
+        self.engine.content = [a, row(10)]
+        self.engine.album.side_effect = self.engine.group
+        await listeners.poll(restored, self.app)
+        self.assertEqual(restored.listener_cursor, 7)
+        self.assertFalse(self.sent())
+        self.engine.content.insert(1, b)
+        await listeners.poll(restored, self.app)
+        self.assertEqual(self.sent(), [[8, 9], [10]])
+        self.assertFalse(self.pending())
+
+    async def test_config_query_failure_remembers_the_original_fragment(self) -> None:
+        self.rule(upload_telegram_chat_id=DST)
+        a, b = [row(i, group_id="42") for i in (8, 9)]
+        self.engine.content = [a, b, row(10)]
+        self.engine.album.side_effect = TimeoutError
+        await self.scan()
+        self.assertEqual(self.pending(), [8, 9])
+        self.engine.content = [a, row(10)]
+        self.engine.album.side_effect = self.engine.group
+        await self.scan()
+        self.assertEqual(self.sent(), [[10]])
+        self.engine.content.insert(1, b)
+        await self.scan()
+        self.assertEqual(self.sent(), [[10], [8, 9]])
+
     async def test_disappearing_read_does_not_hide_a_new_sibling(self):
         self.rule(upload_telegram_chat_id=DST, limit=2)
         a, b, c = [row(i, group_id="42") for i in (8, 9, 10)]

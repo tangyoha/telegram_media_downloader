@@ -134,19 +134,17 @@ class ListenerStore:
             or not node.listener_cursor < next_id < 2**31
         ):
             raise ValueError("invalid_listener_cursor")
-        with self.journal.transaction():
+        with node.listener_albums.advance_through(next_id):
             changed = self.db.execute(
                 "UPDATE listeners SET cursor=? WHERE bot=? AND owner=? AND source=? AND target=? AND topic=? AND cursor=?",
                 (next_id, *self.key(node), node.listener_cursor),
             )
             if changed.rowcount != 1:
                 raise ValueError("listener_changed")
-            node.listener_albums.discard_through(next_id)
         node.listener_cursor = next_id
 
     def remove(self, node):
-        with self.journal.transaction():
-            node.listener_albums.discard_through(2**31)
+        with node.listener_albums.advance_through(2**31):
             self.db.execute(
                 "DELETE FROM listeners WHERE bot=? AND owner=? AND source=? AND target=? AND topic=?",
                 self.key(node),

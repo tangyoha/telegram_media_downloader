@@ -25,7 +25,7 @@ class AlbumWindow:
     retries: frozenset[int] = frozenset()
 
     def observe(
-        self, node: TaskNode, rows: list[UserMessage], album: Iterable[UserMessage], *, inconsistent: bool
+        self, node: TaskNode, rows: list[UserMessage], album: Iterable[UserMessage]
     ) -> set[int]:
         """Remember observed IDs before any early return and report this fragment’s gaps."""
         seen = {row.id for row in rows}
@@ -45,7 +45,7 @@ class AlbumWindow:
             and (m.id in self.retries or (m.id >= self.start and (not self.end or m.id <= self.end)))
             and in_source(node, m)
         }
-        if (inconsistent or gaps) and not node.is_stop_transmission:
+        if gaps and not node.is_stop_transmission:
             self.book.remember(group, seen | gaps, scanned=seen)
         return gaps
 
@@ -123,9 +123,7 @@ async def _verified_album(
         or caption_key(source, known[m.id]) != key
         for m in rows if m.id in known
     )
-    unread = window.observe(
-        node, rows, known.values(), inconsistent=changed or bool(missing)
-    ) if window else set()
+    unread = window.observe(node, rows, known.values()) if window else set()
     if changed:
         raise ValueError("source_changed")
     if missing:
@@ -151,9 +149,22 @@ async def album_context(
     """Only an explicit scan window can create durable missing members."""
     if not rows[0].media_group_id:
         return None
-    album = await _verified_album(
-        client, node, rows, verify_missing=window is not None, window=window
-    )
+    # History can be the last complete observation before a listener's
+    # album request times out. Its cursor must not cross these IDs.
+    if node.listener_albums is not None and not node.is_stop_transmission:
+        node.listener_albums.remember(rows[0].media_group_id, (row.id for row in rows))
+    try:
+        album = await _verified_album(
+            client, node, rows, verify_missing=window is not None, window=window
+        )
+    except Exception:
+        # A configured query failure can also lose its only observation.
+        # Keep this separate from a later ambiguous send, which is governed
+        # by the existing engine receipt and must not create a download retry.
+        if window and node.listener_albums is None and not node.is_stop_transmission:
+            seen = {row.id for row in rows}
+            window.book.remember(rows[0].media_group_id, seen, scanned=seen)
+        raise
     if node.listener_cursor is not None and node.web_origin != "web":
         # A live album may still be publishing. Web holds the stream tail separately.
         if time.time() - max(m.date.timestamp() for m in album) < 10:
