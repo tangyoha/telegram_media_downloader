@@ -608,6 +608,34 @@ async function test() {
     await reassigned.waitFor();
     assert.equal(await reassigned.isChecked(), false);
     assert.ok(await page.locator('dialog').last().locator('.modal-foot .primary').isDisabled());
+    await reassigned.check();
+    await applyDialog();
+    // The visual editor cannot rewrite nested expressions. Require a
+    // separate confirmation tied to both the current draft and the forum.
+    await btn('编辑条件');
+    await btn('表达式');
+    const nestedRule = 'topic_id == 42 && (id == 101 || id == 102)';
+    const rawRule = page.locator('.df-advanced textarea');
+    await rawRule.fill(nestedRule);
+    await applyDialog();
+    await page.route('**/api/tasks/topics', (route) =>
+      route.fulfill({ json: { forum: true, chatId: -1008888, topics: [{ id: 42, name: 'Other' }] } }),
+      { times: 1 });
+    await sourceInput.fill('@another_forum');
+    await page.getByText('下载话题', { exact: true }).click();
+    const reviewRule = page.locator('.df-dialog .tick').filter({ hasText: '-1008888' });
+    const applyRule = page.locator('.df-dialog .modal-foot .primary');
+    await reviewRule.waitFor();
+    assert.equal(await rawRule.inputValue(), nestedRule);
+    assert.ok(await applyRule.isDisabled());
+    await reviewRule.click();
+    assert.ok(await applyRule.isEnabled());
+    await rawRule.fill(nestedRule + ' ');
+    assert.ok(await applyRule.isDisabled());
+    await btn('恢复原文');
+    assert.ok(await applyRule.isDisabled());
+    await rawRule.fill("caption == 'topic_id'");
+    assert.ok(await applyRule.isEnabled());
     await page.keyboard.press('Escape');
     await page.keyboard.press('Escape');
     await btn('新建任务');
