@@ -1,13 +1,19 @@
 """Exercise download and delivery windows against a durable, isolated journal."""
 
+import sqlite3
 from pathlib import Path
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import media_downloader as md
 from module import bot
+from module.album_journal import AlbumJournal
 from module.app import TaskNode
 from module.web_listeners import WebListeners
 from tests.test_user_ipc import DST, OWNER, SRC, IpcFixture, row
+
+
+class SimulatedExit(BaseException):
+    pass
 
 
 class AlbumJournalTests(IpcFixture):
@@ -16,13 +22,75 @@ class AlbumJournalTests(IpcFixture):
         await self.connected()
 
     def sent(self):
-        return [[m["message_id"] for m in c.args[3]] for c in self.engine.deliver.await_args_list]
+        return [
+            [m["message_id"] for m in c.args[3]]
+            for c in self.engine.deliver.await_args_list
+        ]
 
     async def scan(self):
         await md.download_all_chat(self.client)
         self.app.update_config()
         self.app.load_config()
         return self.app.chat_download_config["source"]
+
+    async def test_crash_before_yaml_restores_only_admitted_retries(self) -> None:
+        self.rule(upload_telegram_chat_id=DST)
+        self.app.update_config()
+        a, b = [row(i, group_id="42") for i in (8, 9)]
+        self.engine.content = [a, row(11)]
+        self.engine.album.side_effect = lambda *_: [a, b]
+        with patch.object(self.app, "update_config", side_effect=SimulatedExit):
+            with self.assertRaises(BaseExceptionGroup) as caught:
+                await md.download_all_chat(self.client)
+        self.assertIsInstance(caught.exception.exceptions[0], SimulatedExit)
+        self.assertEqual(self.pending(), [8, 9])
+        await self.client.stop()
+        await self.connected()
+        self.app.load_config()
+        self.engine.content = [row(11)]
+        self.assertEqual((await self.scan()).ids_to_retry, [8])
+        self.engine.content = [a, b, row(11)]
+        await self.scan()
+        self.assertCountEqual(self.sent(), [[8, 9], [11]])
+        self.assertFalse(self.pending())
+
+    async def test_crash_after_yaml_does_not_revive_delivered_members(self) -> None:
+        self.rule(upload_telegram_chat_id=DST)
+        first, last = [row(i, group_id="42") for i in (8, 9)]
+        self.engine.content = [first, row(11)]
+        self.engine.album.side_effect = lambda *_: [first, last]
+        await self.scan()
+        self.engine.content.insert(1, last)
+        with patch.object(AlbumJournal, "completed", side_effect=SimulatedExit):
+            with self.assertRaises(BaseExceptionGroup) as caught:
+                await md.download_all_chat(self.client)
+        self.assertIsInstance(caught.exception.exceptions[0], SimulatedExit)
+        self.assertEqual(self.pending(), [8, 9])
+        await self.client.stop()
+        await self.connected()
+        self.app.load_config()
+        self.engine.content = [first, last, row(11)]
+        self.assertFalse((await self.scan()).ids_to_retry)
+        self.assertFalse(self.sent())
+        self.assertFalse(self.pending())
+
+    async def test_listener_cursor_and_gap_removal_rollback_together(self) -> None:
+        listeners = WebListeners(self.client)
+        node = TaskNode(SRC, upload_telegram_chat_id=DST)
+        node.source_id = SRC
+        node.listener_mode = "copy"
+        listeners.register(node, 7)
+        node.listener_albums.remember("42", [8, 9])
+        listeners.db.execute("""CREATE TEMP TRIGGER fail_clear BEFORE DELETE ON album_pending
+            BEGIN SELECT RAISE(ABORT, 'interrupted'); END""")
+        with self.assertRaises(sqlite3.IntegrityError):
+            listeners.advance(node, 9)
+        self.assertEqual(next(listeners.restore()).listener_cursor, 7)
+        self.assertEqual(self.pending(), [8, 9])
+        listeners.db.execute("DROP TRIGGER fail_clear")
+        listeners.advance(node, 9)
+        self.assertEqual(next(listeners.restore()).listener_cursor, 9)
+        self.assertFalse(self.pending())
 
     async def test_disappearing_read_does_not_hide_a_new_sibling(self):
         self.rule(upload_telegram_chat_id=DST, limit=2)
@@ -48,10 +116,18 @@ class AlbumJournalTests(IpcFixture):
     async def test_incomplete_retry_still_learns_new_siblings(self):
         self.rule(upload_telegram_chat_id=DST)
         first, second, third = [row(i, group_id="42") for i in (8, 9, 10)]
-        self.app.assign_app_data({"chat": [dict(
-            chat_id="source", ids_to_retry=[8, 9], retry_route=[SRC, DST],
-            retry_albums=[dict(group_id="42", ids=[8, 9])],
-        )]})
+        self.app.assign_app_data(
+            {
+                "chat": [
+                    dict(
+                        chat_id="source",
+                        ids_to_retry=[8, 9],
+                        retry_route=[SRC, DST],
+                        retry_albums=[dict(group_id="42", ids=[8, 9])],
+                    )
+                ]
+            }
+        )
         self.engine.content = [first, row(11)]
         self.engine.album.side_effect = lambda *_: [first, third]
         self.assertEqual((await self.scan()).ids_to_retry, [8, 9])
@@ -65,10 +141,19 @@ class AlbumJournalTests(IpcFixture):
 
     async def test_migrates_gaps_only_for_the_matching_route_and_settles_once(self):
         self.rule(upload_telegram_chat_id=DST)
-        self.app.assign_app_data({"chat": [dict(
-            chat_id="source", ids_to_retry=[8], retry_route=[SRC, DST],
-            retry_albums=[dict(group_id="A", ids=[8])], retry_album_gaps={"A": [10]},
-        )]})
+        self.app.assign_app_data(
+            {
+                "chat": [
+                    dict(
+                        chat_id="source",
+                        ids_to_retry=[8],
+                        retry_route=[SRC, DST],
+                        retry_albums=[dict(group_id="A", ids=[8])],
+                        retry_album_gaps={"A": [10]},
+                    )
+                ]
+            }
+        )
         self.engine.content = [row(8, group_id="A"), row(11)]
         for _ in range(2):
             saved = await self.scan()
@@ -81,7 +166,12 @@ class AlbumJournalTests(IpcFixture):
         self.assertEqual(self.sent(), [[11], [8, 10]])
 
     def pending(self) -> list[int]:
-        return [mid for mid, in self.client.journal.db.execute("SELECT mid FROM album_pending ORDER BY mid")]
+        return [
+            mid
+            for (mid,) in self.client.journal.db.execute(
+                "SELECT mid FROM album_pending ORDER BY mid"
+            )
+        ]
 
     def test_caption_cache_has_limits_for_both_groups_and_chats(self):
         for chat in range(100):
@@ -100,7 +190,9 @@ class AlbumJournalTests(IpcFixture):
         self.assertEqual(self.sent(), [[10]])
         self.assertEqual(saved.ids_to_retry, [9])
         self.assertEqual(saved.last_read_message_id, 11)
-        self.assertNotIn("retry_album_gaps", Path(self.app.app_data_file).read_text("utf-8"))
+        self.assertNotIn(
+            "retry_album_gaps", Path(self.app.app_data_file).read_text("utf-8")
+        )
         await self.client.stop()
         await self.connected()
         self.engine.content = [last, row(11)]
@@ -140,7 +232,9 @@ class AlbumJournalTests(IpcFixture):
         node.upload_user = self.client
         listeners.register(node, 7)
         self.engine.permissions = AsyncMock(return_value=dict(present=True, post=True))
-        await self.check_listener(node, listeners, lambda n: listeners.poll(n, self.app))
+        await self.check_listener(
+            node, listeners, lambda n: listeners.poll(n, self.app)
+        )
 
     async def test_bot_listener_waits_for_a_known_hole_after_restart(self):
         owner = self.attach_bot()
@@ -148,7 +242,10 @@ class AlbumJournalTests(IpcFixture):
         node.upload_user = self.client
         owner.listeners.register(node, 7)
         await self.check_listener(
-            node, owner.listeners, lambda n: bot.check_new_messages(self.client, SRC, n), owner
+            node,
+            owner.listeners,
+            lambda n: bot.check_new_messages(self.client, SRC, n),
+            owner,
         )
 
     async def check_listener(self, node, listeners, poll, *args):

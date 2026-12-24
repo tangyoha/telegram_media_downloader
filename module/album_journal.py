@@ -21,28 +21,42 @@ class AlbumJournal:
         db = self.log.db
         db.execute("""CREATE TABLE IF NOT EXISTS album_pending(
             route TEXT NOT NULL, album TEXT NOT NULL, mid INTEGER NOT NULL,
-            PRIMARY KEY(route,mid)) WITHOUT ROWID""")
+            scanned INTEGER NOT NULL, PRIMARY KEY(route,mid)) WITHOUT ROWID""")
         self.groups: dict[str, set[int]] = {}
-        for album, mid in db.execute(
-            "SELECT album,mid FROM album_pending WHERE route=?", (self.route,)
+        self.scanned: set[int] = set()
+        for album, mid, scanned in db.execute(
+            "SELECT album,mid,scanned FROM album_pending WHERE route=?", (self.route,)
         ):
             self.groups.setdefault(album, set()).add(mid)
+            if scanned:
+                self.scanned.add(mid)
 
-    def remember(self, album: str, ids: Iterable[int]) -> set[int]:
+    def remember(
+        self, album: str, ids: Iterable[int], *, scanned: Iterable[int] = ()
+    ) -> set[int]:
         """Union before exposing progress. A later, shorter read cannot erase evidence."""
         old = self.groups.get(album, set())
         new = set(ids) - old
-        if not new:
+        promoted = set(scanned) - self.scanned
+        if not new and not promoted:
             return old
-        if not album or len(new) + len(old) > 10 or any(
-            type(mid) is not int or not 0 < mid < 2**31 for mid in new
+        if (
+            not album
+            or len(new) + len(old) > 10
+            or any(type(mid) is not int or not 0 < mid < 2**31 for mid in new)
         ):
             raise ValueError("invalid_album")
         with self.log.transaction():
             self.log.db.executemany(
-                "INSERT INTO album_pending(route,album,mid) VALUES(?,?,?)",
-                ((self.route, album, mid) for mid in new),
+                "INSERT INTO album_pending(route,album,mid,scanned) VALUES(?,?,?,?)",
+                ((self.route, album, mid, int(mid in promoted)) for mid in new),
             )
+            if promoted & old:
+                self.log.db.executemany(
+                    "UPDATE album_pending SET scanned=1 WHERE route=? AND mid=?",
+                    ((self.route, mid) for mid in promoted & old),
+                )
+        self.scanned.update(promoted)
         self.groups[album] = old | new
         return self.groups[album]
 
@@ -50,9 +64,10 @@ class AlbumJournal:
         if album in self.groups:
             with self.log.transaction():
                 self.log.db.execute(
-                    "DELETE FROM album_pending WHERE route=? AND album=?", (self.route, album)
+                    "DELETE FROM album_pending WHERE route=? AND album=?",
+                    (self.route, album),
                 )
-            del self.groups[album]
+            self.scanned.difference_update(self.groups.pop(album))
 
     def check_listener(self, rows: list[UserMessage]) -> None:
         """A cursor must never pass a hole, even if the entire album disappears."""
@@ -67,7 +82,8 @@ class AlbumJournal:
         """Called inside the listener's cursor or removal transaction."""
         if self.groups:
             self.log.db.execute(
-                "DELETE FROM album_pending WHERE route=? AND mid<=?", (self.route, cursor)
+                "DELETE FROM album_pending WHERE route=? AND mid<=?",
+                (self.route, cursor),
             )
             self.groups = {
                 key: ids for key, ids in self.groups.items() if max(ids) > cursor
