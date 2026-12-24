@@ -15,6 +15,7 @@ from loguru import logger
 
 from module.app import TaskNode
 from module.download_stat import DownloadState, get_download_state, watch_download_state
+from module.pyrogram_extension import report_bot_status
 
 
 _current = ContextVar("tmd_file_turn", default=None)
@@ -104,6 +105,18 @@ class WebTransfers:
         self._released = asyncio.Event()
         self._bot_limits: dict[int, asyncio.TimerHandle] = {}
         self._bot_downloads: dict[int, TaskNode] = {}
+        self._progress_edits: set[asyncio.Task[bool]] = set()
+
+    def report_progress(self, node: TaskNode) -> None:
+        """Keep ordinary Bot edits outside the file turn and its context."""
+        if (
+            self.closed or not node.bot or not node.reply_message_id
+            or node.reply_lock.locked()
+        ):
+            return
+        task = asyncio.create_task(report_bot_status(node.bot, node), context=Context())
+        self._progress_edits.add(task)
+        task.add_done_callback(self._progress_edits.discard, context=Context())
 
     def defer_bot(self, client: object, seconds: float) -> None:
         """Block this Bot transport only. User-session links use a different client."""
@@ -314,6 +327,8 @@ class WebTransfers:
     def close(self):
         """Stop dispatch before draining the engine. Its callers are cancelled last."""
         self.closed = True
+        for edit in self._progress_edits:
+            edit.cancel()
         for handle in self._bot_limits.values():
             handle.cancel()
         self._bot_limits.clear()
@@ -342,7 +357,7 @@ class WebTransfers:
             tasks = [w.task for w in self._active.values()]
             for task in tasks:
                 task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
+            await asyncio.gather(*tasks, *self._progress_edits, return_exceptions=True)
 
     @asynccontextmanager
     async def reserve(self, node, paths):

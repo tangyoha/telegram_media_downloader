@@ -251,13 +251,14 @@ async def add_download_task(
     node: TaskNode,
 ):
     """Add Download task"""
-    if message.empty:
+    if message.empty or (node.is_stop_transmission and node.web_origin != "config"):
         return False
     node.record_download(message.id, DownloadStatus.Downloading)
     transfers = getattr(app, "web_transfers", None)
     if transfers is not None:
         if not await transfers.put((message, node)):
-            node.record_download(message.id, DownloadStatus.FailedDownload)
+            if not node.is_stop_transmission or node.web_origin == "config":
+                node.record_download(message.id, DownloadStatus.FailedDownload)
             return False
     else:
         await queue.put((message, node))
@@ -515,6 +516,8 @@ async def download_media(
                 return DownloadStatus.SkipDownload, None
             message = await _fetch_attachment(client, message, node)
             if message is None:
+                if node.is_stop_transmission:
+                    return DownloadStatus.CancelledDownload, None
                 return DownloadStatus.FailedDownload, None
         for _type in media_types:
             _media = getattr(message, _type, None)
@@ -575,6 +578,14 @@ async def download_media(
             # an unverified output. This is still before any send attempt.
             if reading_for_upload:
                 raise
+            from tmd_grammers import DownloadCancelled
+
+            if (
+                isinstance(e, DownloadCancelled)
+                and node.is_stop_transmission
+                and node.web_origin != "config"
+            ):
+                return DownloadStatus.CancelledDownload, None
             logger.error("User download failed ({})", user_problem(e))
             return DownloadStatus.FailedDownload, None
         logger.error("Bot attachment metadata failed ({})", type(e).__name__)
@@ -587,7 +598,7 @@ async def download_media(
     for retry in range(3):
         await wait_for_transfer(node)
         if node.is_stop_transmission:
-            return DownloadStatus.FailedDownload, None
+            return DownloadStatus.CancelledDownload, None
         try:
             # The Bot library may replace its temporary file on completion.
             # Give every attempt a private, short, unpredictable directory.
@@ -604,7 +615,7 @@ async def download_media(
                     )
                 # Pyrogram can return None on stop, or finish without a callback.
                 if node.is_stop_transmission:
-                    return DownloadStatus.FailedDownload, None
+                    return DownloadStatus.CancelledDownload, None
                 if not downloaded:
                     continue
                 if Path(downloaded) != partial:
@@ -630,9 +641,11 @@ async def download_media(
             await node.wait_retry(RETRY_TIME_OUT)
             await wait_for_transfer(node)
             if node.is_stop_transmission:
-                return DownloadStatus.FailedDownload, None
+                return DownloadStatus.CancelledDownload, None
             message = await _fetch_attachment(client, message, node)
             if message is None:
+                if node.is_stop_transmission:
+                    return DownloadStatus.CancelledDownload, None
                 return DownloadStatus.FailedDownload, None
             if _check_timeout(retry, message.id):
                 # pylint: disable = C0301
@@ -643,6 +656,8 @@ async def download_media(
         except BOT_FLOOD_WAITS as wait_err:
             logger.warning("Message[{}]: FlowWait {}", message.id, wait_err.value)
             await wait_for_bot_limit(node, wait_err.value)
+            if node.is_stop_transmission:
+                return DownloadStatus.CancelledDownload, None
         except TypeError:
             # pylint: disable = C0301
             logger.warning(
@@ -650,6 +665,8 @@ async def download_media(
                 f"{_t('retrying after')} {RETRY_TIME_OUT} {_t('seconds')}"
             )
             await node.wait_retry(RETRY_TIME_OUT)
+            if node.is_stop_transmission:
+                return DownloadStatus.CancelledDownload, None
             if _check_timeout(retry, message.id):
                 logger.error(
                     f"Message[{message.id}]: {_t('Timing out after 3 reties, download skipped.')}"
@@ -705,7 +722,11 @@ async def consume_download(client, message, node):
         receipt(app, node, message, DownloadStatus.FailedDownload)
         logger.error("Download task failed ({})", user_problem(e))
     if app.is_running and not node.is_stop_transmission:
-        await report_bot_status(node.bot, node)
+        transfers = getattr(app, "web_transfers", None)
+        if transfers is None:
+            await report_bot_status(node.bot, node)
+        else:
+            transfers.report_progress(node)
     # Cancellation exits before here. During drain, IPC errors can resemble a
     # regular failure, so settlement also checks the application lifecycle.
     if node.web_job and node.web_origin == "web":

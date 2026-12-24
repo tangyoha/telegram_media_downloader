@@ -48,6 +48,7 @@ class DownloadStatus(Enum):
     SuccessDownload = 2
     FailedDownload = 3
     Downloading = 4
+    CancelledDownload = 5
 
 
 class ForwardStatus(Enum):
@@ -254,6 +255,11 @@ class TaskNode:
     def stop_transmission(self) -> None:
         """Stop task"""
         self.is_stop_transmission = True
+        if self.web_origin != "config":
+            # Queued files can be withdrawn without a consumer receipt.
+            for mid, status in list(self.download_status.items()):
+                if status is DownloadStatus.Downloading:
+                    self.download_status.pop(mid)
         self._stopped.set()
         self.pause(False)
 

@@ -14,6 +14,7 @@ from uuid import uuid4
 import media_downloader as md
 from pyrogram.file_id import FileType
 from pyrogram.session import Session
+from tmd_grammers import DownloadCancelled
 
 from module import bot, cloud_drive
 from module.app import TaskNode
@@ -22,7 +23,7 @@ from module.web_tasks import Job, TaskRegistry
 from module.web_transfers import WebTransfers
 from tests.test_file_turns import checkpoint, schedule
 from tests.test_topics import forum_row
-from tests.test_user_ipc import OWNER, SRC, IpcFixture, settings
+from tests.test_user_ipc import OWNER, SRC, IpcFixture, row, settings
 
 
 class TransferControls(IpcFixture):
@@ -54,6 +55,67 @@ class TransferControls(IpcFixture):
         self.registry.control(
             dict(id=job.id, version=job.snapshot()["version"], action=action)
         )
+
+    async def interrupt_link(
+        self, *, via_bot: bool = False, pause: bool = False, fail: bool = False
+    ) -> Job:
+        queue = self.start_transfers()
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        async def transfer(*args: Any, **kwargs: Any) -> NS:
+            if entered.is_set():
+                return await self.engine.save(*args, **kwargs)
+            entered.set()
+            await release.wait()
+            self.assertTrue(kwargs["cancelled"]())
+            if fail:
+                raise TimeoutError()
+            raise DownloadCancelled("cancelled")
+
+        self.engine.download.side_effect = transfer
+        if via_bot:
+            await bot.download_from_link(self.bot, self.command("https://t.me/source/8"))
+            job = self.owner.task_node[1].web_job
+        else:
+            job = await self.web_download(8)
+        await asyncio.wait_for(entered.wait(), 2)
+        if via_bot:
+            self.owner.stop_task("1")
+        else:
+            self.control(job, "pause" if pause else "stop")
+        release.set()
+        if pause:
+            await checkpoint()
+            self.assertEqual(job.state, "paused")
+            self.control(job, "resume")
+        await asyncio.wait_for(queue.join(), 2)
+        return job
+
+    def assert_cancelled_link(self, job: Job) -> None:
+        self.assertEqual(job.state, "stopped")
+        self.assertEqual(job.snapshot()["failed"], 0)
+        self.assertEqual(job.node.total_download_task, 0)
+        self.assertFalse(job.node.download_status)
+        self.assertEqual(self.registry.ledger.page(job.history, "all")["total"], 0)
+        self.engine.download.assert_awaited_once()
+
+    async def test_stop_web_link_does_not_record_cancelled_file(self) -> None:
+        self.assert_cancelled_link(await self.interrupt_link())
+
+    async def test_stop_bot_link_does_not_record_cancelled_file(self) -> None:
+        self.assert_cancelled_link(await self.interrupt_link(via_bot=True))
+
+    async def test_stop_does_not_discard_real_link_failure(self) -> None:
+        job = await self.interrupt_link(fail=True)
+        self.assertEqual((job.state, job.snapshot()["failed"]), ("stopped", 1))
+        self.assertEqual(self.registry.ledger.lookup(job.history, 8)["status"], "failed")
+
+    async def test_pause_then_resume_link_settles_once(self) -> None:
+        job = await self.interrupt_link(pause=True)
+        self.assertEqual((job.state, job.snapshot()["failed"]), ("done", 0))
+        self.assertEqual(job.node.total_download_task, 1)
+        self.assertEqual(self.registry.ledger.lookup(job.history, 8)["status"], "saved")
+        self.assertEqual(self.engine.download.await_count, 2)
 
     async def test_stop_during_verified_upload_retains_source_without_success(
         self,
@@ -442,11 +504,33 @@ class TransferControls(IpcFixture):
         self.assertTrue(sdk.get_file_semaphore.locked())
         self.bot.get_messages.assert_awaited_once()
         await asyncio.wait_for(queue.join(), 4)
+        self.assertEqual(node.web_job.snapshot()["failed"], 0)
+        self.assertFalse(node.download_status)
         self.assertEqual(len(requests), 3)
         self.assertGreaterEqual(requests[1] - requests[0], 0.95)
         self.assertEqual(self.owner.task_node[2].success_download_task, 1)
         self.assertFalse(sdk.get_file_semaphore.locked())
         self.assertFalse(folder.exists())
+
+    async def test_stop_does_not_discard_real_attachment_error(self) -> None:
+        queue = self.start_transfers()
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        async def fail(*args: Any, **kwargs: Any) -> None:
+            entered.set()
+            await release.wait()
+            raise OSError("write failed")
+
+        self.bot.get_messages = AsyncMock(return_value=self.attachment())
+        self.bot.download_media = AsyncMock(side_effect=fail)
+        await bot.download_forward_media(self.bot, self.attachment())
+        await asyncio.wait_for(entered.wait(), 2)
+        node = self.owner.task_node[1]
+        self.owner.stop_task("1")
+        release.set()
+        await asyncio.wait_for(queue.join(), 2)
+        self.assertEqual(node.web_job.snapshot()["failed"], 1)
+        self.assertEqual(node.web_job.state, "stopped")
 
     async def test_stop_flood_wait_frees_web_turn_but_keeps_bot_limit(self) -> None:
         queue = self.start_transfers()
@@ -514,6 +598,63 @@ class TransferControls(IpcFixture):
             self.assertRaises(asyncio.CancelledError),
         ):
             await self.owner.update_reply_message()
+
+    async def stalled_bot_edit(self) -> tuple[WebTransfers, TaskNode, asyncio.Event]:
+        queue = self.start_transfers()
+        self.engine.content = [row(8), row(9), row(10)]
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        async def edit(*args: Any, **kwargs: Any) -> None:
+            entered.set()
+            await release.wait()
+
+        self.bot.edit_message_text.side_effect = edit
+        await bot.download_from_bot(
+            self.bot, self.command("/download https://t.me/source 8 9")
+        )
+        node = self.owner.task_node[1]
+        node.last_reply_time = 0
+        await asyncio.wait_for(entered.wait(), 2)
+        return queue, node, release
+
+    async def test_stalled_bot_edit_does_not_hold_a_file_turn_after_stop(self) -> None:
+        queue, node, release = await self.stalled_bot_edit()
+        self.owner.stop_task("1")
+        web = await self.web_download(10)
+        try:
+            await asyncio.wait_for(queue.join(), 2)
+            self.assertEqual((node.web_job.state, web.state), ("stopped", "done"))
+            self.assertFalse(queue.owns_turn(node))
+            self.assertTrue(node.reply_lock.locked())
+        finally:
+            release.set()
+        await checkpoint()
+        self.assertFalse(node.reply_lock.locked())
+
+    async def test_final_poll_follows_detached_progress_without_delaying_files(self) -> None:
+        queue, node, release = await self.stalled_bot_edit()
+        await asyncio.wait_for(queue.join(), 2)
+        self.assertEqual(node.success_download_task, 2)
+        final = asyncio.create_task(self.poll_once())
+        await checkpoint()
+        self.assertFalse(final.done())
+        self.bot.edit_message_text.assert_awaited_once()
+        release.set()
+        await asyncio.wait_for(final, 2)
+        first, last = self.bot.edit_message_text.await_args_list
+        self.assertIn(f"✅ {bot._t('Success')}: 1", first.args[2])
+        self.assertIn(f"✅ {bot._t('Success')}: 2", last.args[2])
+        self.assertEqual(node.last_edit_msg, last.args[2])
+        self.assertFalse(self.owner.task_node)
+
+    async def test_close_cancels_pending_bot_edit_and_releases_reply_lock(self) -> None:
+        queue, node, _ = await self.stalled_bot_edit()
+        await asyncio.wait_for(queue.join(), 2)
+        self.assertTrue(node.reply_lock.locked())
+        queue.close()
+        await checkpoint()
+        self.assertFalse(node.reply_lock.locked())
+        self.assertFalse(node.last_edit_msg)
 
     async def test_scan_error_cached_only_after_final_reply_succeeds(self) -> None:
         async def fail(*args: Any, **kwargs: Any) -> AsyncIterator[dict]:

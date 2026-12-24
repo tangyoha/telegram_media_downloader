@@ -146,8 +146,13 @@ def record_download_status(func):
                 result = await func(client, message, media_types, file_formats, node)
                 if result[0] is DownloadStatus.SuccessDownload:
                     attempt.finish("completed", 0)
+                elif result[0] is DownloadStatus.CancelledDownload:
+                    attempt.finish("cancelled")
+                    if node.web_origin == "config":
+                        # A config checkpoint still needs a retryable result.
+                        return DownloadStatus.FailedDownload, None
                 elif result[0] is DownloadStatus.FailedDownload:
-                    attempt.finish("cancelled" if node.is_stop_transmission else "failed")
+                    attempt.finish("failed")
                 return result
         finally:
             _download_cache.discard(key)
@@ -161,7 +166,7 @@ async def report_bot_status(
     immediate_reply: bool = False,
 ) -> bool:
     """Skip redundant progress edits, but always serialize forced updates."""
-    if not immediate_reply and node.reply_lock.locked():
+    if not immediate_reply and (node.is_stop_transmission or node.reply_lock.locked()):
         return False
     try:
         async with node.reply_lock:

@@ -2,8 +2,9 @@
 
 from datetime import datetime
 
-from module.app import DownloadStatus
+from module.app import Application, DownloadStatus, TaskNode
 from module.download_paths import relative_output
+from module.pyrogram_compat import pyrogram
 from module.pyrogram_extension import set_meta_data
 from module.topic_scope import eligible
 from module.user_message import UserMessage
@@ -107,17 +108,16 @@ def rejected(node, message, reason, expression="", engine=None):
     record(node, message, "filtered", reason, detail)
 
 
-def receipt(app, node, message, status, filename=None, size=0):
+def receipt(
+    app: Application,
+    node: TaskNode,
+    message: UserMessage | pyrogram.types.Message,
+    status: DownloadStatus,
+    filename: str | None = None,
+    size: int = 0,
+) -> None:
     """Settle one queued result after text, media and cloud operations."""
-    # A stopped Bot attachment can still be draining its last SDK request.
-    if (
-        status is DownloadStatus.FailedDownload
-        and node.is_stop_transmission
-        and node.bot is not None
-        and node.client is node.bot
-    ):
-        if node.download_status.get(message.id) is DownloadStatus.Downloading:
-            node.download_status.pop(message.id)
+    if status is DownloadStatus.CancelledDownload:
         return
     if node.web_origin == "config":
         app.set_download_id(node, message.id, status)
