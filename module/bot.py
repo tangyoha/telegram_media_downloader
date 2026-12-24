@@ -29,7 +29,7 @@ from module.app import (
     TaskNode,
     TaskType,
 )
-from module.albums import resolve_caption
+from module.albums import ManualHistory, resolve_caption
 from module.download_results import begin_history, receipt, rejected
 from module.forum_topics import prepare_topic
 from module.filter import Filter
@@ -1328,21 +1328,26 @@ async def forward_message_impl(
             end=node.end_offset_id,
             limit=node.limit,
         )
-        async for rows in batches(history):
+        manual = ManualHistory(history)
+        async for rows in batches(manual):
             if node.is_stop_transmission or not _bot.is_running:
                 break
             await node.wait_resume()
             if node.is_stop_transmission or not _bot.is_running:
                 break
-            await forward_batch(_bot.client, _bot.app, node, rows)
+            await forward_batch(_bot.client, _bot.app, node, rows, manual=manual)
             await report_bot_status(client, node)
     except Exception as exc:
         if node.web_job:
             node.web_job.error = user_problem(exc)
+        feedback = delivery_feedback(exc)
+        if node.missing_album_ids:
+            ids = ", ".join(f"#{mid}" for mid in node.missing_album_ids)
+            feedback = f"{_t('Incomplete album. Missing messages')} {ids}"
         await client.edit_message_text(
             message.from_user.id,
             node.reply_message_id,
-            f"{_t('Error forwarding message')} {delivery_feedback(exc)}",
+            f"{_t('Error forwarding message')} {feedback}",
         )
     else:
         node.web_done = not node.is_stop_transmission

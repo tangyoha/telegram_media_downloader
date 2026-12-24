@@ -754,20 +754,22 @@ async def download_chat_task(
     begin_history(node, source, chat_download_config.download_filter, "channel")
     chat_download_config.node = node
 
-    scan = AlbumScan()
+    candidates = chat_download_config.candidates(client, node)
+    scan = AlbumScan.for_task(client, app, node, chat_download_config)
     registry = getattr(app, "task_registry", None)
 
     def stopped():
         return node.is_stop_transmission or not app.is_running or getattr(registry, "closing", False)
 
-    async for message in chat_download_config.candidates(client, node):
-        await node.wait_resume()
-        if stopped():
-            return
-        await prepare_topic(client, app, node, message)
+    async for message in candidates:
         if stopped():
             return
         allowed = eligible(node, message)
+        if allowed and scan.sources and message.media_group_id:
+            scan.sources.observe([message])
+        await node.wait_resume()
+        if stopped():
+            return
         reason = "unsupported" if not allowed else "filter"
         if not allowed and node.source_topic_id and message.message_thread_id != node.source_topic_id:
             reason = "scope"
@@ -792,6 +794,9 @@ async def download_chat_task(
             meta_data = MetaData()
             set_meta_data(meta_data, message, caption)
             allowed = app.exec_filter(chat_download_config, meta_data)
+        await prepare_topic(client, app, node, message)
+        if stopped():
+            return
         if allowed:
             if not await add_download_task(message, node) and (
                 node.is_stop_transmission or not app.is_running

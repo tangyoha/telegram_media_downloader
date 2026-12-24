@@ -2,13 +2,17 @@
 
 import sqlite3
 from pathlib import Path
+from uuid import uuid4
 from unittest.mock import AsyncMock, patch
 
 import media_downloader as md
 from module import bot
 from module.album_journal import AlbumJournal
+from module.albums import AlbumScan
+from module.user_message import UserMessage
 from module.app import TaskNode
 from module.web_listeners import WebListeners
+from module.web_tasks import TaskRegistry
 from tests.test_user_ipc import DST, OWNER, SRC, IpcFixture, row
 
 
@@ -109,6 +113,49 @@ class AlbumJournalTests(IpcFixture):
         self.assertEqual(node.listener_cursor, 7)
         self.assertFalse(self.sent())
         self.assertEqual(self.pending(), [8, 9])
+
+    async def test_page_error_before_first_group_is_complete(self) -> None:
+        self.rule(upload_telegram_chat_id=DST)
+        self.app.update_config()
+        a, b = [row(i, group_id="42") for i in (8, 9)]
+
+        async def interrupted(*args, **kwargs):
+            yield a
+            yield b
+            raise TimeoutError
+
+        self.engine.history = interrupted
+        await self.scan()
+        self.assertTrue(self.app.download_failed)
+        await self.client.stop()
+        await self.connected()
+        self.app.load_config()
+        self.engine.content = [a, row(10)]
+        await self.scan()
+        self.assertEqual(self.sent(), [[10]])
+        self.engine.content.insert(1, b)
+        self.assertFalse((await self.scan()).ids_to_retry)
+        self.assertEqual(self.sent(), [[10], [8, 9]])
+        self.assertFalse(self.pending())
+
+    async def test_listener_keeps_lookahead_while_previous_album_waits(self) -> None:
+        listeners, node = self.web_listener()
+        a, b = [row(i, group_id="42") for i in (8, 9)]
+        c, d = [row(i, group_id="43") for i in (10, 11)]
+        self.engine.content = [a, c, d, row(12)]
+        self.engine.album.side_effect = lambda *_: [a, b]
+        await listeners.poll(node, self.app)
+        self.assertEqual(node.listener_cursor, 7)
+        restored = next(listeners.restore())
+        self.engine.content = [a, b, d, row(12)]
+        self.engine.album.side_effect = self.engine.group
+        await listeners.poll(restored, self.app)
+        self.assertEqual(restored.listener_cursor, 9)
+        self.assertEqual(self.sent(), [[8, 9]])
+        self.engine.content.insert(2, c)
+        await listeners.poll(restored, self.app)
+        self.assertEqual(self.sent(), [[8, 9], [10, 11], [12]])
+        self.assertFalse(self.pending())
 
     async def test_snapshot_timeout_keeps_history_members_until_recovery(self) -> None:
         listeners, node = self.web_listener()
@@ -305,6 +352,92 @@ class AlbumJournalTests(IpcFixture):
         await md.consume_download(self.client, message, node)
         md.queue.task_done()
 
+    async def test_missing_caption_dependency_survives_a_second_empty_read(self) -> None:
+        self.rule(download_filter="caption == 'ok' && id == 10")
+        first = row(8, group_id="42", text="ok")
+        last = row(10, group_id="42", text="")
+        self.engine.content = [first, last, row(11)]
+
+        def lose_first(chat, mid):
+            self.engine.content.remove(first)
+            return [last]
+
+        self.engine.album.side_effect = lose_first
+        self.assertEqual((await self.scan()).ids_to_retry, [10])
+        await self.client.stop()
+        await self.connected()
+        self.app.load_config()
+        self.engine.content = [last, row(11)]
+        self.assertEqual((await self.scan()).ids_to_retry, [10])
+        self.assertTrue(md.queue.empty())
+        self.engine.content.insert(0, first)
+        await md.download_all_chat(self.client)
+        message, node = md.queue.get_nowait()
+        self.assertEqual(message.id, 10)
+        await md.consume_download(self.client, message, node)
+        md.queue.task_done()
+        self.app.update_config()
+        self.app.load_config()
+        self.assertEqual(self.app.chat_download_config["source"].ids_to_retry, [])
+        self.assertTrue(md.queue.empty())
+
+    async def test_caption_source_survives_page_limit_before_first_lookup(self) -> None:
+        self.rule(download_filter="caption == 'ok' && id == 10", limit=1)
+        first = row(8, group_id="42", text="ok")
+        last = row(10, group_id="42", text="")
+        self.engine.content = [first, last]
+        self.assertEqual((await self.scan()).last_read_message_id, 9)
+        self.engine.content = [last]
+        self.assertEqual((await self.scan()).ids_to_retry, [10])
+        # Restoring the provider with edited text must rerun the filter.
+        self.engine.content = [dict(first, text="changed", edit_date=3), last]
+        self.assertEqual((await self.scan()).ids_to_retry, [])
+        self.assertTrue(md.queue.empty())
+
+    async def test_caption_snapshot_only_source_survives_a_page_break(self) -> None:
+        self.rule(download_filter="caption == 'ok' && id == 10", limit=1)
+        source = row(7, group_id="42", text="ok")
+        first = row(8, group_id="42", text="")
+        last = row(10, group_id="42", text="")
+        self.engine.content = [source, first, last]
+        saved = await self.scan()
+        self.assertEqual(saved.last_read_message_id, 9)
+        self.assertEqual(saved.ids_to_retry, [])
+        self.assertTrue(md.queue.empty())
+        # A sibling seen in the snapshot is still constrained after both
+        # bounded caches turn over. It gains no admission to the download.
+        node = TaskNode("source")
+        node.source_id = SRC
+        scan = AlbumScan.for_task(self.client, self.app, node, saved)
+        for mid in range(30, 135):
+            message = UserMessage(row(mid, group_id=str(mid)))
+            scan.group(node, message)
+            scan.sources.observe([message])
+        self.assertEqual(len(scan._groups), 10)
+        db = self.client.journal.db
+        self.assertEqual(db.execute("SELECT count(*) FROM caption_sources WHERE mid=provider").fetchone()[0], 100)
+        self.assertEqual(list(db.execute("SELECT mid,provider FROM caption_sources WHERE mid<>provider")), [(10, 7)])
+        self.engine.content = [last]
+        self.assertEqual((await self.scan()).ids_to_retry, [10])
+        self.assertTrue(md.queue.empty())
+        self.engine.content = [dict(source, text=""), last]
+        self.assertEqual((await self.scan()).ids_to_retry, [])
+        self.assertTrue(md.queue.empty())
+
+    async def test_empty_album_caption_does_not_create_a_dependency(self) -> None:
+        self.rule(download_filter="caption == 'ok'")
+        self.engine.content = [row(8, group_id="42", text=""), row(9, group_id="42", text="")]
+        self.assertEqual((await self.scan()).ids_to_retry, [])
+        self.assertFalse(self.client.journal.db.execute("SELECT * FROM caption_sources").fetchall())
+        self.assertTrue(md.queue.empty())
+
+    async def test_snapshot_outside_config_end_is_not_a_retry(self) -> None:
+        self.rule(upload_telegram_chat_id=DST, end_message_id=8)
+        self.engine.content = [row(8, group_id="42"), row(9, group_id="42")]
+        self.assertEqual((await self.scan()).ids_to_retry, [])
+        self.assertEqual(self.sent(), [[8]])
+        self.assertEqual(self.pending(), [])
+
     async def test_truncated_read_preserves_the_new_sibling_on_restart(self) -> None:
         self.rule(upload_telegram_chat_id=DST)
         a, b, c = [row(i, group_id="A") for i in (8, 9, 10)]
@@ -318,6 +451,49 @@ class AlbumJournalTests(IpcFixture):
         self.engine.content.insert(2, c)
         await self.scan()
         self.assertEqual(self.sent(), [[11], [8, 9, 10]])
+
+    async def test_manual_range_rejects_known_holes_before_filtering(self) -> None:
+        self.attach_bot()
+        a, b, c = [row(i, group_id="42") for i in (8, 9, 10)]
+        self.engine.content = [a, c, row(11)]
+        self.engine.album.side_effect = lambda *_: [a, b, c]
+        await bot.forward_messages(
+            self.bot, self.command("/forward https://t.me/source https://t.me/target 8 11")
+        )
+        self.assertFalse(self.sent())
+        self.assertIn("#9", self.bot.edit_message_text.await_args.args[2])
+
+        self.engine.permissions = AsyncMock(return_value=dict(present=True, post=True))
+        tasks = TaskRegistry(self.app, self.client, md.add_download_task, md.download_chat_task)
+        self.addAsyncCleanup(tasks.close)
+        spec = dict(kind="forward", peer="source", dest="target", msg=8,
+                    end=11, confirm=True, mode="copy", key=uuid4().hex)
+        result = await tasks.dispatch("create", spec)
+        job = tasks.jobs[result["id"]]
+        await job.runner
+        self.assertEqual(job.state, "failure")
+        self.assertEqual(job.snapshot()["error"], "album_incomplete")
+        self.assertEqual(job.snapshot()["missingAlbumIds"], [9])
+        self.assertFalse(job.node.pending_retry_ids)
+        self.assertFalse(self.sent())
+
+        # An explicitly narrower range doesn't require the other two members.
+        await bot.forward_messages(
+            self.bot, self.command("/forward https://t.me/source https://t.me/target 10 10")
+        )
+        self.assertEqual(self.sent(), [[10]])
+
+    async def test_manual_range_checks_past_interleaved_rows_without_reordering(self) -> None:
+        self.attach_bot()
+        a, c = [row(i, group_id="42") for i in (8, 10)]
+        self.engine.content = [a, row(9), row(11)]
+        self.engine.album.side_effect = lambda *_: [a, c]
+        command = "/forward https://t.me/source https://t.me/target 8 11"
+        await bot.forward_messages(self.bot, self.command(command))
+        self.assertFalse(self.sent())
+        self.engine.content.insert(2, c)
+        await bot.forward_messages(self.bot, self.command(command))
+        self.assertEqual(self.sent(), [[8], [9], [10], [11]])
 
     def web_listener(self) -> tuple[WebListeners, TaskNode]:
         listeners = WebListeners(self.client)

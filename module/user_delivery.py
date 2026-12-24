@@ -8,7 +8,7 @@ from pathlib import Path
 
 from loguru import logger
 
-from module.albums import AlbumWindow, MissingAlbumMember, album_context
+from module.albums import AlbumWindow, ManualHistory, MissingAlbumMember, album_context, observed_rows
 from module.forum_topics import prepare_topic
 from module.app import DownloadStatus, ForwardStatus, UploadProgressStat
 from module.pyrogram_extension import set_meta_data
@@ -107,6 +107,8 @@ def render_text(message, app, target, premium, *, limits=None):
 
 async def batches(rows, *, on_album_tail=None, listener=None):
     """Preserve consecutive album members across page boundaries, including gaps."""
+    if listener is not None and listener.listener_albums is not None:
+        rows = observed_rows(listener, rows, listener.listener_albums)
     items = []
     async for row in rows:
         if items and (
@@ -310,7 +312,7 @@ async def send_selected(client, app, node, rows, mode):
                 node.upload_stat_dict.pop(row.id, None)
 
 
-async def select_batch(client, app, node, rows, *, window: AlbumWindow | None = None):
+async def select_batch(client, app, node, rows, *, window: AlbumWindow | ManualHistory | None = None):
     # Keep all in-scope rows for the listener's incomplete-album check.
     scoped = [row for row in rows if in_source(node, row)]
     if not scoped:
@@ -319,9 +321,9 @@ async def select_batch(client, app, node, rows, *, window: AlbumWindow | None = 
     return selected(app, node, scoped, context)
 
 
-async def forward_batch(client, app, node, rows):
+async def forward_batch(client, app, node, rows, *, manual: ManualHistory | None = None):
     book = node.listener_albums
-    window = None
+    window = manual
     if book is not None:
         book.check_listener(rows)
         window = AlbumWindow(node.listener_cursor + 1, node.listener_boundary, book)
@@ -373,7 +375,7 @@ async def run_upload_history(client, app, node, rule, download, save_text):
             app.set_download_id(node, row.id, DownloadStatus.FailedDownload)
         checkpoint()
 
-    async for fragment in batches(scan.rows()):
+    async for fragment in batches(observed_rows(node, scan.rows(), scan.book)):
         if await stopped():
             return
         rows = await scan.assemble(fragment, stopped)

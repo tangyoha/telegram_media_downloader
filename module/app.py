@@ -204,6 +204,7 @@ class TaskNode:
         self.listener_cursor = None
         self.listener_albums = None
         self.listener_boundary = 0
+        self.missing_album_ids: list[int] = []
         self.before_delivery = None
         self.listener_pending = False
         self.listener_polling = False

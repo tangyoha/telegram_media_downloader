@@ -11,7 +11,7 @@ from pathlib import Path
 from loguru import logger
 
 from module.app import ChatDownloadConfig, DownloadStatus, TaskNode, TaskType
-from module.albums import resolve_caption
+from module.albums import ManualHistory, resolve_caption
 from module.download_results import begin_history, receipt, single_allowed
 from module.task_history import TaskHistory
 from module.web_history import history_request, topic_request
@@ -316,6 +316,7 @@ class Job:
             hideFileName=bool(self.ledger and self.ledger.hidden),
             results=self.results if self.history else None,
             pendingRetry=len(n.pending_retry_ids),
+            missingAlbumIds=n.missing_album_ids,
             filter=self.expression,
             range=self.scope if self.kind == "download" else None,
             version=self.version,
@@ -641,7 +642,8 @@ class TaskRegistry:
             history = self.client.history(
                 src.id, cursor=n.start_offset_id, end=n.end_offset_id
             )
-            async for rows in batches(history):
+            manual = ManualHistory(history)
+            async for rows in batches(manual):
                 await n.wait_resume()
                 if n.is_stop_transmission:
                     return
@@ -649,7 +651,7 @@ class TaskRegistry:
                     not n.start_offset_id <= row.id <= n.end_offset_id for row in rows
                 ):
                     raise ValueError("out_of_range")
-                await forward_batch(self.client, self.app, n, rows)
+                await forward_batch(self.client, self.app, n, rows, manual=manual)
             if n.total_forward_task == 0:
                 raise ValueError("message_unavailable")
             n.web_done = True

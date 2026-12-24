@@ -7,9 +7,96 @@ from contextlib import contextmanager
 from collections.abc import Iterator
 from typing import TYPE_CHECKING, Iterable
 
+from module.config_yaml import peer_key
+
 if TYPE_CHECKING:
+    from module.app import ChatDownloadConfig, TaskNode
     from module.user_client import RustUserClient
     from module.user_message import UserMessage
+
+
+class CaptionJournal:
+    """Remember known caption sources without persisting text or authorizing downloads."""
+
+    def __init__(self, client: RustUserClient, node: TaskNode, rule: ChatDownloadConfig) -> None:
+        self.log = client.journal
+        if not self.log or self.log.account != client.me.id:
+            raise ValueError("account_mismatch")
+        self.route = json.dumps([client.me.id, peer_key(node.chat_id), node.source_id, node.source_topic_id])
+        db = self.log.db
+        self.start = rule.last_read_message_id
+        self.end = rule.end_message_id
+        self.retry = frozenset(rule.ids_to_retry)
+        with self.log.transaction():
+            db.execute("""CREATE TABLE IF NOT EXISTS caption_sources(
+                route TEXT NOT NULL, topic INTEGER NOT NULL, album TEXT NOT NULL,
+                mid INTEGER NOT NULL, provider INTEGER NOT NULL, PRIMARY KEY(route,mid))""")
+            db.execute("""CREATE INDEX IF NOT EXISTS caption_group ON caption_sources(
+                route,topic,album)""")
+            # A self-reference is a recent candidate. Other rows are dependencies.
+            # Prune them only after the checkpoint no longer requires the target.
+            settled = [
+                (self.route, mid)
+                for mid, in db.execute(
+                    "SELECT mid FROM caption_sources WHERE route=? AND mid<>provider AND mid<?",
+                    (self.route, rule.last_read_message_id),
+                )
+                if mid not in self.retry
+            ]
+            db.executemany("DELETE FROM caption_sources WHERE route=? AND mid=?", settled)
+
+    def observe(self, rows: Iterable[UserMessage]) -> None:
+        """Only a current, verified caption is a candidate for a future sibling."""
+        values = list(rows)
+        if not values:
+            return
+        with self.log.transaction():
+            db = self.log.db
+            db.executemany(
+                "DELETE FROM caption_sources WHERE route=? AND topic=? AND album=? AND provider=?",
+                ((self.route, self._topic(m), m.media_group_id, m.id) for m in values if not m.caption),
+            )
+            db.executemany(
+                "INSERT OR REPLACE INTO caption_sources VALUES(?,?,?,?,?)",
+                ((self.route, self._topic(m), m.media_group_id, m.id, m.id) for m in values if m.caption),
+            )
+            for message in values:
+                if not message.caption:
+                    self._bind(message)
+            # Keep a bounded overlap across scans, never evict a dependency.
+            db.execute(
+                """DELETE FROM caption_sources WHERE route=? AND mid=provider AND mid<(
+                       SELECT mid FROM caption_sources WHERE route=? AND mid=provider
+                       ORDER BY mid DESC LIMIT 1 OFFSET 99)""",
+                (self.route, self.route),
+            )
+
+    @staticmethod
+    def _topic(message: UserMessage) -> int:
+        return message.message_thread_id if message.chat.is_forum else 0
+
+    def _bind(self, message: UserMessage) -> None:
+        # A verified sibling can precede its history page. Pin its dependency
+        # without adding it to the retry list or bypassing this run's limit.
+        mid = message.id
+        if mid not in self.retry and (mid < self.start or (self.end and mid > self.end)):
+            return
+        self.log.db.execute(
+            """INSERT OR REPLACE INTO caption_sources
+               SELECT route,topic,album,?,provider FROM caption_sources
+               WHERE route=? AND topic=? AND album=? AND (mid=provider OR mid=?)
+               ORDER BY CASE WHEN provider<=? THEN -provider ELSE provider END LIMIT 1""",
+            (mid, self.route, self._topic(message), message.media_group_id, mid, mid),
+        )
+
+    def expected(self, message: UserMessage) -> int | None:
+        if message.caption:
+            return None
+        row = self.log.db.execute(
+            """SELECT provider FROM caption_sources WHERE route=? AND topic=? AND album=? AND mid=?""",
+            (self.route, self._topic(message), message.media_group_id, message.id),
+        ).fetchone()
+        return row[0] if row else None
 
 
 class AlbumJournal:
