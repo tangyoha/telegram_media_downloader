@@ -603,6 +603,18 @@ async function test() {
     await sourceInput.fill('');
     await sourceInput.fill('@nature_archive');
     assert.equal(await page.locator('.tp-compose').count(), 0);
+    await page.getByText('下载话题', { exact: true }).waitFor();
+    // Clearing a stale visual selection and resetting the raw draft must
+    // not silently carry the old forum's IDs into the new forum.
+    await btn('编辑条件');
+    await page.locator('.df-logic').getByRole('button', { name: '清空', exact: true }).click();
+    await btn('表达式');
+    await btn('恢复原文');
+    const resetApply = page.locator('.df-dialog .modal-foot .primary');
+    assert.ok(await resetApply.isDisabled());
+    await page.locator('.df-dialog .tick').filter({ hasText: '-1003344' }).click();
+    assert.ok(await resetApply.isEnabled());
+    await page.keyboard.press('Escape');
     await page.getByText('下载话题', { exact: true }).click();
     const reassigned = page.locator('.tp-row').filter({ hasText: '风光摄影' }).locator('input');
     await reassigned.waitFor();

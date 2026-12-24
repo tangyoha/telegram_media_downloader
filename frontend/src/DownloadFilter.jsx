@@ -536,7 +536,7 @@ export function FilterDialog({
   const [source, rememberSource] = useState(topics.chatId);
   const { draft, model } = editor;
   const [visual, setVisual] = useState(!!model);
-  const [reviewRaw, requireReview] = useState(!!topics.stale && !model);
+  const [sourceChanged, markSourceChanged] = useState(!!topics.stale);
   const [reviewed, setReviewed] = useState(null);
   const [menu, show] = useState(''),
     [backup, save] = useState(null);
@@ -545,7 +545,7 @@ export function FilterDialog({
     rememberSource(topics.chatId);
     if (source) {
       setEditor(makeEditor(draft, true));
-      requireReview(!model);
+      markSourceChanged(true);
       setReviewed(null);
       save(null);
       show('');
@@ -556,9 +556,9 @@ export function FilterDialog({
   const length = filterLength(draft);
   const long = length > maxFilterLength;
   const templates = menu === 'templates';
-  // Raw rules cannot be safely rewritten. Confirm the exact draft for the
-  // new forum, including after a reset, or remove its topic references.
-  const review = reviewRaw && hasTopicRule(draft, model);
+  // Keep the source change across editor modes and resets. Only the
+  // exact draft reviewed for the current forum may reuse topic IDs.
+  const review = sourceChanged && !invalid && hasTopicRule(draft, model);
   const canApply = !invalid && !long && (!review || reviewed === editor);
   function change(text) {
     setEditor({ draft: text, model: parse(text) });
