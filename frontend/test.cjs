@@ -657,6 +657,23 @@ async function test() {
     await page.route('**/api/tasks/topics', (route) =>
       route.fulfill({ status: 503, json: { error: 'not_ready' } }), { times: 3 });
     const retryTopics = page.locator('.df-create .note .link-btn');
+    // Editing non-topic conditions or undoing a removal must keep the
+    // original forum, including when it only has a username so far.
+    async function checkRuleOrigin() {
+      const blocked = async () => {
+        await text('来源已更改，请核对过滤器中的话题 ID。');
+        await btn('创建任务');
+        assert.equal(await page.locator('dialog.confirm').count(), 0);
+      };
+      await btn('常用模板');
+      await page.locator('.df-presets button').filter({ hasText: '不限类型' }).click();
+      await blocked();
+      await btn('撤销');
+      await blocked();
+      await btn('移除过滤器');
+      await btn('撤销');
+      await blocked();
+    }
     await sourceInput.fill('@manual_forum');
     await retryTopics.waitFor();
     await btn('添加过滤器');
@@ -670,6 +687,13 @@ async function test() {
     await retryTopics.waitFor();
     await btn('创建任务');
     assert.equal(await page.locator('dialog.confirm').count(), 0);
+    await checkRuleOrigin();
+    await page.route('**/api/tasks/topics', (route) =>
+      route.fulfill({ json: { forum: true, chatId: -222, topics: [{ id: 42, name: 'Politics' }] } }),
+      { times: 1 });
+    await retryTopics.click();
+    await page.getByText('下载话题', { exact: true }).waitFor();
+    await checkRuleOrigin();
     await sourceInput.fill('@manual_forum');
     await retryTopics.waitFor();
     await page.route('**/api/tasks/topics', (route) =>
@@ -682,9 +706,15 @@ async function test() {
       route.fulfill({ json: { forum: true, chatId: -222, topics: [{ id: 42, name: 'Politics' }] } }),
       { times: 1 });
     await sourceInput.fill('@manual_forum');
+    await page.getByText('下载话题', { exact: true }).waitFor();
+    await checkRuleOrigin();
     await page.getByText('下载话题', { exact: true }).click();
     const politics = page.locator('.tp-row').filter({ hasText: 'Politics' }).locator('input');
     assert.equal(await politics.isChecked(), false);
+    await politics.check();
+    await applyDialog();
+    await btn('创建任务');
+    await get('button', '开始下载').waitFor();
     await page.keyboard.press('Escape');
     await page.keyboard.press('Escape');
     await btn('新建任务');

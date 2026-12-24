@@ -71,7 +71,7 @@ export function NewTask({
     setRuleSource({ peer: source, chatId: forumId });
   }
   const topicSource = topicRule ? ruleSource.chatId : parsed?.topic ? forumId : undefined;
-  const stale = topicRule && (topicSource ? !!catalog.chatId && topicSource !== catalog.chatId : changedPeer);
+  const stale = topicRule && (topicSource && catalog.chatId ? topicSource !== catalog.chatId : changedPeer);
   // Without a catalog the editor can still ask for review using the peer
   // label. Only a verified forum supplies a numeric ID for submission.
   const topics = stale ? { ...catalog, stale, catalog: [], chatId: catalog.chatId ?? source } : catalog;
@@ -219,12 +219,10 @@ export function NewTask({
             key={normalize(source)}
             value={filter}
             topics={topics}
-            topicSource={topicSource}
+            ruleSource={topicRule ? ruleSource : undefined}
             channelRule={saved?.filter}
-            onChange={(v, chatId) => {
-              // Keep the selected forum through confirmation, even if the
-              // username is edited or discovery later fails.
-              setRuleSource({ peer: source, chatId: chatId ?? forumId });
+            onChange={(v, origin) => {
+              setRuleSource(origin ?? { peer: source, chatId: forumId });
               setFilter(v);
               clearError();
             }}

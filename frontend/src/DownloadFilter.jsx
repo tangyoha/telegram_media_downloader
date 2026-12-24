@@ -153,21 +153,27 @@ export function FilterField({
   channelRule = '',
   peer,
   topics,
-  topicSource,
+  ruleSource,
   children,
 }) {
   const { t } = useI18n();
   const [dialog, show] = useState(''),
     [previous, remember] = useState(null);
-  function replace(next, chatId) {
-    if (next !== value) remember({ value, topicSource });
-    onChange(next, chatId ?? topicSource);
+  function replace(next, source = ruleSource) {
+    if (next !== value) remember({ value, ruleSource });
+    onChange(next, source);
     show('');
+  }
+  // Only a picker selection or an explicit editor review can rebind
+  // existing topic IDs. Templates and undo carry the entire original source.
+  function apply(next, chatId) {
+    const bind = topics?.peer && (chatId || topics.stale);
+    replace(next, bind ? { peer: topics.peer, chatId } : ruleSource);
   }
   const edit = () => show('editor');
   return (
     <>
-      {children?.(edit, replace)}
+      {children?.(edit, apply)}
       <section className="df-field" aria-label={t('filter.title')}>
         <div className="df-title">
           <button type="button" aria-haspopup="dialog" aria-label={t('filter.title')} onClick={edit}>
@@ -179,7 +185,7 @@ export function FilterField({
             <button
               type="button"
               onClick={() => {
-                onChange(previous.value, previous.topicSource);
+                onChange(previous.value, previous.ruleSource);
                 remember(null);
               }}
             >
@@ -233,7 +239,7 @@ export function FilterField({
           <FilterDialog
             key={topics?.stale ? topics.chatId : undefined}
             value={value}
-            apply={replace}
+            apply={apply}
             close={() => show('')}
             scope={scope}
             peer={peer}
