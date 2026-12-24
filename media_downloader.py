@@ -809,7 +809,7 @@ async def download_chat_task(
                     return
                 if not node.bot and node.web_origin == "config":
                     if scan.sources:
-                        scan.sources.defer(message)
+                        scan.sources.retain(message)
                     node.pending_retry_ids.add(message.id)
                     app.set_download_id(node, message.id, DownloadStatus.FailedDownload)
                 else:
@@ -826,6 +826,8 @@ async def download_chat_task(
         if stopped():
             return
         if allowed:
+            if scan.sources:
+                scan.sources.retain(message)
             if not await add_download_task(message, node) and (
                 node.is_stop_transmission or not app.is_running
             ):

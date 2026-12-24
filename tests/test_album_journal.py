@@ -1,5 +1,6 @@
 """Exercise download and delivery windows against a durable, isolated journal."""
 
+import json
 import sqlite3
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -8,7 +9,7 @@ from unittest.mock import AsyncMock, patch
 
 import media_downloader as md
 from module import bot
-from module.album_journal import AlbumJournal
+from module.album_journal import AlbumJournal, CaptionJournal
 from module.albums import AlbumScan
 from module.user_message import UserMessage
 from module.app import TaskNode
@@ -115,6 +116,39 @@ class AlbumJournalTests(IpcFixture):
         self.assertFalse(self.sent())
         self.assertEqual(self.pending(), [8, 9])
 
+    async def test_failed_transfer_keeps_a_fallback_when_own_caption_is_temporary(self) -> None:
+        self.rule(end_message_id=200, download_filter="caption == 'ok' && id == 10")
+        source = row(8, group_id="42", text="ok")
+        photo = row(10, group_id="42", text="")
+        self.engine.content = [source, photo, row(11)]
+        self.engine.album.side_effect = Error("no_album")
+        self.assertEqual((await self.scan()).ids_to_retry, [10])
+
+        self.engine.album.side_effect = self.engine.group
+        self.engine.content = [dict(photo, text="ok", edit_date=4)] + [
+            row(i, group_id=str(i + 500)) for i in range(20, 120)
+        ]
+        await md.download_all_chat(self.client)
+        message, node = md.queue.get_nowait()
+        with patch.object(self.engine, "download", side_effect=Error("network_error")):
+            await md.consume_download(self.client, message, node)
+        md.queue.task_done()
+        self.app.update_config()
+        await self.client.stop()
+        await self.connected()
+        self.app.load_config()
+        self.assertEqual(self.app.chat_download_config["source"].ids_to_retry, [10])
+
+        self.engine.content = [dict(photo, edit_date=5)]
+        self.assertEqual((await self.scan()).ids_to_retry, [10])
+        self.engine.content.insert(0, source)
+        await md.download_all_chat(self.client)
+        message, node = md.queue.get_nowait()
+        self.assertEqual((message.id, message.download_caption), (10, "ok"))
+        await md.consume_download(self.client, message, node)
+        md.queue.task_done()
+        self.assertTrue(md.queue.empty())
+
     async def test_fallback_source_outlives_a_newer_caption_and_cache_turnover(self) -> None:
         self.rule(last_read_message_id=15, end_message_id=200, download_filter="caption == 'ok' && id == 11")
         self.app.assign_app_data({"chat": [dict(chat_id="source", ids_to_retry=[8, 9, 11])]})
@@ -185,7 +219,8 @@ class AlbumJournalTests(IpcFixture):
         self.engine.messages.side_effect = [[None] * 31 + [a], [b] + [None] * 31, TimeoutError()]
         await self.scan()
         db = self.client.journal.db
-        self.assertEqual(list(db.execute("SELECT provider FROM caption_sources WHERE mid=39")), [(40,)])
+        self.assertEqual(list(db.execute("SELECT mid FROM caption_targets WHERE mid=39")), [(39,)])
+        self.assertEqual(list(db.execute("SELECT mid FROM caption_providers WHERE album='42'")), [(40,)])
         self.assertTrue(md.queue.empty())
 
     async def test_unverified_retry_page_never_reaches_the_observer(self) -> None:
@@ -595,10 +630,11 @@ class AlbumJournalTests(IpcFixture):
         self.assertEqual(len(scan._groups), 10)
         db = self.client.journal.db
         ordinary = db.execute(
-            "SELECT count(*) FROM caption_sources WHERE mid=provider AND album <> '42'"
+            "SELECT count(*) FROM caption_providers WHERE album <> '42'"
         ).fetchone()[0]
         self.assertEqual(ordinary, 100)
-        self.assertEqual(list(db.execute("SELECT mid,provider FROM caption_sources WHERE mid<>provider")), [(10, 7)])
+        self.assertEqual(list(db.execute("SELECT mid FROM caption_targets")), [(10,)])
+        self.assertEqual(scan.sources.expected(UserMessage(last)), 7)
         self.engine.content = [last]
         self.assertEqual((await self.scan()).ids_to_retry, [10])
         self.assertTrue(md.queue.empty())
@@ -606,11 +642,39 @@ class AlbumJournalTests(IpcFixture):
         self.assertEqual((await self.scan()).ids_to_retry, [])
         self.assertTrue(md.queue.empty())
 
+    async def test_caption_preview_upgrade_and_edit_rollback_preserve_pending_targets(self) -> None:
+        rule = self.rule(last_read_message_id=12, download_filter="caption == 'ok'")
+        rule.ids_to_retry = [10, 11]
+        node = TaskNode("source")
+        node.source_id = SRC
+        db = self.client.journal.db
+        db.execute("""CREATE TABLE caption_sources(
+            route TEXT, topic INTEGER, album TEXT, mid INTEGER, provider INTEGER)""")
+        route = json.dumps([self.client.me.id, "source", SRC, node.source_topic_id])
+        db.execute("INSERT INTO caption_sources VALUES(?,0,'42',10,8)", (route,))
+        book = CaptionJournal(self.client, node, rule)
+        photo = UserMessage(row(10, group_id="42", text=""))
+        self.assertEqual(book.expected(photo), 8)
+
+        db.execute("""CREATE TEMP TRIGGER reject_new_target BEFORE INSERT ON caption_targets
+            WHEN NEW.mid=11 BEGIN SELECT RAISE(ABORT, 'interrupted'); END""")
+        with self.assertRaises(sqlite3.IntegrityError):
+            book.observe([
+                UserMessage(row(8, group_id="42", text="")),
+                UserMessage(row(11, group_id="42", text="ok")),
+            ])
+        db.execute("DROP TRIGGER reject_new_target")
+        self.assertEqual(book.expected(photo), 8)
+        book.observe([UserMessage(row(8, group_id="42", text=""))])
+        self.assertIsNone(CaptionJournal(self.client, node, rule).expected(photo))
+        self.assertEqual(list(db.execute("SELECT mid FROM caption_targets")), [(10,)])
+
     async def test_empty_album_caption_does_not_create_a_dependency(self) -> None:
         self.rule(download_filter="caption == 'ok'")
         self.engine.content = [row(8, group_id="42", text=""), row(9, group_id="42", text="")]
         self.assertEqual((await self.scan()).ids_to_retry, [])
-        self.assertFalse(self.client.journal.db.execute("SELECT * FROM caption_sources").fetchall())
+        self.assertFalse(self.client.journal.db.execute("SELECT * FROM caption_targets").fetchall())
+        self.assertFalse(self.client.journal.db.execute("SELECT * FROM caption_providers").fetchall())
         self.assertTrue(md.queue.empty())
 
     async def test_snapshot_outside_config_end_is_not_a_retry(self) -> None:

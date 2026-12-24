@@ -21,114 +21,124 @@ def caption_rank(anchor: int, mid: int) -> int:
 
 
 class CaptionJournal:
-    """Remember known caption sources without persisting text or authorizing downloads."""
+    """Track unsettled photos independently of the captions currently available."""
+
+    RECENT_PROVIDERS = 100
 
     def __init__(self, client: RustUserClient, node: TaskNode, rule: ChatDownloadConfig) -> None:
         self.log = client.journal
         if not self.log or self.log.account != client.me.id:
             raise ValueError("account_mismatch")
         self.route = json.dumps([client.me.id, peer_key(node.chat_id), node.source_id, node.source_topic_id])
-        db = self.log.db
         self.start = rule.last_read_message_id
         self.end = rule.end_message_id
         self.retry = frozenset(rule.ids_to_retry)
+        db = self.log.db
         with self.log.transaction():
-            db.execute("""CREATE TABLE IF NOT EXISTS caption_sources(
-                route TEXT NOT NULL, topic INTEGER NOT NULL, album TEXT NOT NULL,
-                mid INTEGER NOT NULL, provider INTEGER NOT NULL, PRIMARY KEY(route,mid))""")
-            db.execute("""CREATE INDEX IF NOT EXISTS caption_group ON caption_sources(
-                route,topic,album)""")
-            # A self-reference is a recent candidate. Other rows are dependencies.
-            # Prune them only after the checkpoint no longer requires the target.
+            self._initialize()
+            # Only a saved checkpoint can retire a target. An edit, a short
+            # snapshot or a transfer starting says nothing about completion.
             settled = [
                 (self.route, mid)
                 for mid, in db.execute(
-                    "SELECT mid FROM caption_sources WHERE route=? AND mid<>provider AND mid<?",
-                    (self.route, rule.last_read_message_id),
+                    "SELECT mid FROM caption_targets WHERE route=? AND mid<?",
+                    (self.route, self.start),
                 )
                 if mid not in self.retry
             ]
-            db.executemany("DELETE FROM caption_sources WHERE route=? AND mid=?", settled)
-            self._prune_candidates()
-
-    def observe(self, rows: Iterable[UserMessage]) -> None:
-        """Reconcile each group before pruning candidates in observation order."""
-        groups: dict[tuple[int, str], list[UserMessage]] = {}
-        for m in rows:
-            groups.setdefault((self._topic(m), m.media_group_id), []).append(m)
-        if not groups:
-            return
-        with self.log.transaction():
-            for (topic, album), members in groups.items():
-                self._observe_group(topic, album, members)
-            self._prune_candidates()
-
-    def _prune_candidates(self) -> None:
-        # Protect the entire source set, not just today's preferred caption.
-        # An edit can make any earlier or later caption relevant again.
-        self.log.db.execute(
-            """DELETE FROM caption_sources WHERE rowid IN (
-                 SELECT c.rowid FROM caption_sources c
-                  WHERE c.route=? AND c.mid=c.provider AND NOT EXISTS (
-                    SELECT 1 FROM caption_sources t
-                     WHERE t.route=c.route AND t.topic=c.topic AND t.album=c.album
-                       AND t.mid<>t.provider)
-                  ORDER BY c.rowid DESC LIMIT -1 OFFSET 100)""",
-            (self.route,),
-        )
-
-    def defer(self, message: UserMessage) -> None:
-        """A first failed lookup can precede the source in this very scan."""
-        with self.log.transaction():
-            self.log.db.execute(
-                "INSERT OR IGNORE INTO caption_sources VALUES(?,?,?,?,0)",
-                (self.route, self._topic(message), message.media_group_id, message.id),
+            db.executemany("DELETE FROM caption_targets WHERE route=? AND mid=?", settled)
+            db.executemany(
+                """INSERT OR IGNORE INTO caption_targets
+                   SELECT * FROM caption_providers WHERE route=? AND mid=?""",
+                ((self.route, mid) for mid in self.retry),
             )
+            self._prune_candidates()
+
+    def _initialize(self) -> None:
+        db = self.log.db
+        tables = {name for name, in db.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'caption_%'"
+        )}
+        if "caption_targets" in tables:
+            return
+        db.execute("""CREATE TABLE caption_targets(
+            route TEXT NOT NULL, topic INTEGER NOT NULL, album TEXT NOT NULL,
+            mid INTEGER NOT NULL, PRIMARY KEY(route,mid)) WITHOUT ROWID""")
+        db.execute("CREATE INDEX caption_waiting ON caption_targets(route,topic,album)")
+        db.execute("""CREATE TABLE caption_providers(
+            route TEXT NOT NULL, topic INTEGER NOT NULL, album TEXT NOT NULL,
+            mid INTEGER NOT NULL, PRIMARY KEY(route,mid))""")
+        db.execute("CREATE INDEX caption_available ON caption_providers(route,topic,album)")
+        if "caption_sources" in tables:
+            # Upgrade the preview's combined representation once, in this transaction.
+            db.execute("""INSERT INTO caption_targets SELECT route,topic,album,mid
+                          FROM caption_sources WHERE mid<>provider""")
+            db.execute("""INSERT OR IGNORE INTO caption_providers SELECT route,topic,album,provider
+                          FROM caption_sources WHERE provider>0 ORDER BY rowid""")
 
     @staticmethod
     def _topic(message: UserMessage) -> int:
         return message.message_thread_id if message.chat.is_forum else 0
 
-    def _observe_group(self, topic: int, album: str, rows: list[UserMessage]) -> None:
+    def _key(self, message: UserMessage) -> tuple[str, int, str]:
+        return self.route, self._topic(message), message.media_group_id
+
+    def observe(self, rows: Iterable[UserMessage]) -> None:
+        """Record verified edits and target identities before pruning any group."""
+        batch = list(rows)
+        if not batch:
+            return
         db = self.log.db
-        key = (self.route, topic, album)
-        saved = dict(db.execute(
-            "SELECT mid,provider FROM caption_sources WHERE route=? AND topic=? AND album=?", key
-        ))
-        # Reconsider older targets when a later response supplies a caption.
-        # A missing row is not an edit. Only verified empty text revokes it.
-        fresh = [m.id for m in rows if m.caption]
-        empty = {m.id for m in rows if not m.caption}
-        providers = set(saved.values()).union(fresh) - empty - {0}
-        targets = {mid for mid, provider in saved.items() if mid != provider}
-        targets.update(
-            mid for mid in empty
-            if mid in self.retry or (mid >= self.start and (not self.end or mid <= self.end))
-        )
-        updates = [(mid, mid) for mid in fresh]
-        for mid in targets.difference(fresh):
-            # Zero marks an already-authorized retry seen before its provider.
-            # It neither grants admission nor forces a retry on a truly empty album.
-            provider = min(providers, key=lambda n: caption_rank(mid, n), default=0)
-            if provider or mid in self.retry or (mid in saved and saved[mid] != mid):
-                updates.append((mid, provider))
-        db.executemany(
-            "DELETE FROM caption_sources WHERE route=? AND mid=?",
-            ((self.route, mid) for mid in saved if mid in empty or saved[mid] in empty),
-        )
-        db.executemany(
-            "INSERT OR REPLACE INTO caption_sources VALUES(?,?,?,?,?)",
-            ((*key, mid, provider) for mid, provider in updates),
+        with self.log.transaction():
+            db.executemany(
+                "DELETE FROM caption_providers WHERE route=? AND topic=? AND album=? AND mid=?",
+                ((*self._key(m), m.id) for m in batch if not m.caption),
+            )
+            db.executemany(
+                "INSERT OR REPLACE INTO caption_providers VALUES(?,?,?,?)",
+                ((*self._key(m), m.id) for m in batch if m.caption),
+            )
+            for m in batch:
+                if m.id in self.retry or (
+                    m.id >= self.start and (not self.end or m.id <= self.end)
+                    and self._preferred_other(m) is not None
+                ):
+                    self._retain(m)
+            self._prune_candidates()
+
+    def _prune_candidates(self) -> None:
+        self.log.db.execute(
+            """DELETE FROM caption_providers WHERE rowid IN (
+                 SELECT c.rowid FROM caption_providers c
+                  WHERE c.route=? AND NOT EXISTS (
+                    SELECT 1 FROM caption_targets t
+                     WHERE t.route=c.route AND t.topic=c.topic AND t.album=c.album)
+                  ORDER BY c.rowid DESC LIMIT -1 OFFSET ?)""",
+            (self.route, self.RECENT_PROVIDERS),
         )
 
+    def _retain(self, message: UserMessage) -> None:
+        self.log.db.execute(
+            "INSERT OR IGNORE INTO caption_targets VALUES(?,?,?,?)",
+            (*self._key(message), message.id),
+        )
+
+    def retain(self, message: UserMessage) -> None:
+        """A queued or deferred photo may need a caption observed later."""
+        if message.media_group_id:
+            with self.log.transaction():
+                self._retain(message)
+
+    def _preferred_other(self, message: UserMessage) -> int | None:
+        rows = self.log.db.execute(
+            """SELECT mid FROM caption_providers
+               WHERE route=? AND topic=? AND album=? AND mid<>?""",
+            (*self._key(message), message.id),
+        )
+        return min((mid for mid, in rows), key=lambda mid: caption_rank(message.id, mid), default=None)
+
     def expected(self, message: UserMessage) -> int | None:
-        if message.caption:
-            return None
-        row = self.log.db.execute(
-            """SELECT provider FROM caption_sources WHERE route=? AND topic=? AND album=? AND mid=?""",
-            (self.route, self._topic(message), message.media_group_id, message.id),
-        ).fetchone()
-        return row[0] if row and row[0] else None
+        return None if message.caption else self._preferred_other(message)
 
 
 class AlbumJournal:
