@@ -116,13 +116,14 @@ export function DownloadResults({ job, onPrefill, past }) {
           forum={job.forum}
           close={() => edit(false)}
           applyLabel={t('records.useNew')}
-          apply={(expr) => {
+          apply={(expr, topicSource) => {
             edit(false);
             onPrefill({
               peer: job.peer,
               archive: job.archive,
               range: one ? 'one' : 'channel',
               filter: expr,
+              topicSource,
               msg: one ? job.msg : undefined,
             });
           }}

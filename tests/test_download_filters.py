@@ -17,7 +17,8 @@ from module.web_downloads import digest
 from module.web_login import WebError
 from module.web_settings import apply_patch, _view
 from module.web_tasks import TaskRegistry
-from tests.test_user_ipc import IpcFixture, SRC, row, settings
+from module.user_client import configured_peer_pin
+from tests.test_user_ipc import IpcFixture, SRC, DST, row, settings
 
 
 class WebFilterTests(IpcFixture):
@@ -449,6 +450,64 @@ class WebFilterTests(IpcFixture):
                 next=None,
             )
         )
+
+    async def test_topic_selection_rejects_reassigned_name_before_pin_or_admission(self) -> None:
+        self.forum()
+        self.engine.forums.add(DST)
+        selected = await self.tasks.dispatch("topics", dict(peer="source"))
+        self.assertEqual(selected["chatId"], SRC)
+        self.engine.lookup["source"] = DST
+        self.engine.content = [forum_row(101, 42, chat=DST)]
+        for route in (
+            dict(peer="source", range="channel", confirm=True),
+            dict(peer="source", msg=101),
+            dict(link="https://t.me/source/42/101"),
+        ):
+            with self.subTest(route=route), self.assertRaisesRegex(WebError, "topic_source_changed"):
+                await self.tasks.dispatch("create", dict(
+                    kind="download", key=uuid4().hex, topicSource=selected["chatId"],
+                    filter="topic_id == 42", **route,
+                ))
+        self.assertFalse(self.tasks.jobs)
+        self.assertFalse(self.engine.cursors)
+        self.engine.messages.assert_not_awaited()
+        self.assertIsNone(configured_peer_pin(self.client.journal.db, "source", "source"))
+        self.engine.lookup["source"] = SRC
+        self.engine.content = [forum_row(101, 42)]
+        job = await self.produce(
+            range="channel", confirm=True, topicSource=selected["chatId"], filter="topic_id == 42"
+        )
+        await self.drain()
+        self.assertEqual(self.tasks.ledger.get(job.history)["chatId"], SRC)
+        self.assertEqual(job.snapshot()["results"]["saved"], 1)
+        self.assertEqual(configured_peer_pin(self.client.journal.db, "source", "source"), SRC)
+        # Even a freshly selected topic in the new forum cannot replace a configured binding.
+        self.engine.lookup["source"] = DST
+        with self.assertRaisesRegex(WebError, "configured_peer_changed"):
+            await self.produce(msg=101, topicSource=DST, filter="topic_id == 42")
+
+    async def test_topic_source_guard_preserves_validation_and_paused_aliases(self) -> None:
+        self.forum()
+        request = dict(kind="download", peer="source", msg=101, filter="topic_id == 42")
+        for invalid in (None, True, 0, "source", str(SRC), 777000, -(2**53)):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(WebError, "invalid_task"):
+                await self.tasks.dispatch("create", dict(request, key=uuid4().hex, topicSource=invalid))
+        with self.assertRaisesRegex(WebError, "confirmation_required"):
+            await self.produce(range="channel", topicSource=SRC)
+        with self.assertRaisesRegex(WebError, "invalid_task"):
+            await self.tasks.dispatch("create", dict(
+                request, key=uuid4().hex, kind="forward", dest=DST, mode="copy",
+                confirm=True, topicSource=SRC, filter="",
+            ))
+        self.assertFalse(self.tasks.jobs)
+        paused = self.tasks.jobs[self.tasks._create(dict(request, key=uuid4().hex))["id"]]
+        self.tasks.control(dict(action="pause", id=paused.id, version=paused.snapshot()["version"]))
+        self.assertIsNone(paused.node.source_id)
+        self.engine.lookup["source"] = DST
+        with self.assertRaisesRegex(WebError, "topic_source_changed"):
+            await self.tasks.dispatch("create", dict(request, key=uuid4().hex, topicSource=SRC))
+        self.assertEqual(paused.state, "paused")
+        self.assertEqual(list(self.tasks.jobs), [paused.id])
 
     async def test_topic_filter_folders_history_and_retry(self):
         self.forum()

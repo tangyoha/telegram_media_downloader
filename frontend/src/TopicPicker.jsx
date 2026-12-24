@@ -33,6 +33,7 @@ async function fetchPage(peer, query, offset, signal) {
   );
   if (
     typeof page.forum !== 'boolean' ||
+    (page.forum && (!Number.isSafeInteger(page.chatId) || page.chatId >= 0)) ||
     !Array.isArray(page.topics) ||
     !page.topics.every(
       (item) => item && Number.isInteger(item.id) && isMessageId(item.id) && typeof item.name === 'string',
@@ -89,8 +90,8 @@ export function TopicPicker({ value, topics, apply, close, canClear = false, val
   const [attempt, retry] = useState(0);
   const term = search.trim();
   const manualId = term.replace(/^#/, '');
-  const { peer, remember, forum, failed } = topics;
-  const remote = !!(peer && forum && !failed && (term || offset || attempt));
+  const { peer, chatId, remember, forum, failed } = topics;
+  const remote = !!(chatId && forum && !failed && (term || offset || attempt));
   const current = remote ? (result?.term === term ? result : null) : topics;
   const loading = remote ? current?.request !== offset || current?.attempt !== attempt : topics.loading;
   const visible = current?.topics || [];
@@ -103,7 +104,9 @@ export function TopicPicker({ value, topics, apply, close, canClear = false, val
     const timer = setTimeout(
       async () => {
         try {
-          const page = await fetchPage(peer, term, offset, signal);
+          // A username may change hands between the first page and a search.
+          const page = await fetchPage(chatId, term, offset, signal);
+          if (!page.forum || page.chatId !== chatId) throw new Error('topic_source_changed');
           if (!signal.aborted) {
             remember(page.topics);
             write((old) => ({
@@ -125,7 +128,7 @@ export function TopicPicker({ value, topics, apply, close, canClear = false, val
       clearTimeout(timer);
       controller.abort();
     };
-  }, [peer, term, remote, offset, attempt, remember]);
+  }, [chatId, term, remote, offset, attempt, remember]);
   function searchFor(next) {
     type(next);
     if (next.trim() === term) return;
@@ -405,7 +408,7 @@ export function TaskTopics({
           close={close}
           valid={(ids) => filterLength(rule.withIds(ids)) <= maxFilterLength}
           apply={(ids) => {
-            change(rule.withIds(ids));
+            change(rule.withIds(ids), topics.chatId);
             close();
           }}
         />

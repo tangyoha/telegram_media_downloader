@@ -56,7 +56,9 @@ function Info({ job: j, restored }) {
             <CircleAlert size={14} />
             {j.error === 'retry_route_mismatch' || j.error === 'configured_peer_changed'
               ? t('records.checkRoute')
-              : describe(j.error)}
+              : j.error === 'album_incomplete' && j.missingAlbumIds?.length
+                ? t('error.album_incomplete', { ids: j.missingAlbumIds.map((id) => '#' + id).join(', ') })
+                : describe(j.error)}
           </span>
           <span>
             {j.pendingRetry > 0

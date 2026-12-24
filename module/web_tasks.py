@@ -484,8 +484,9 @@ class TaskRegistry:
             job.error = code
             self.listeners.block(node)
 
-    async def _source(self, peer):
-        src = await self.client.configured_chat(peer, "source")
+    async def _source(self, peer: str | int, *, topic_source: int | None = None) -> Chat:
+        options = {"topic_source": topic_source} if topic_source is not None else {}
+        src = await self.client.configured_chat(peer, "source", **options)
         if (
             not operator_can_access(src.id, self.client.me.id, self.client.me.id)
             or src.is_bot
@@ -820,6 +821,21 @@ class TaskRegistry:
 
     async def _prepare(self, body):
         """Resolve potential aliases before synchronous, account-scoped admission."""
+        if isinstance(body, dict) and "topicSource" in body:
+            request = dict(body)
+            expected = request.pop("topicSource")
+            if request.get("kind") != "download" or type(expected) is not int or not -(2**53) < expected < 0:
+                raise WebError("invalid_task")
+            key, spec = self._request(request)
+            self._require_running()
+            try:
+                src = await self._source(spec["peer"], topic_source=expected)
+            except Exception as exc:
+                code = user_problem(exc)
+                raise WebError(code, 409 if code == "topic_source_changed" else 400) from None
+            # Use the verified route for matching, retries and recovery. An
+            # unresolved task with the same username cannot stand in for it.
+            return key, dict(spec, peer=src.id), src
         key, spec = self._request(body)
         if spec["kind"] != "download" or spec.get("range") == "channel":
             return key, spec, None

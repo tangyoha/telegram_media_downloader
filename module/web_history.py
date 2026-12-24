@@ -59,6 +59,7 @@ async def topic_request(registry, body):
             raise WebError("invalid_task")
         result = dict(
             forum=bool(getattr(source, "is_forum", False)),
+            chatId=source.id,
             channel=getattr(source, "title", None) or str(source.id),
             topics=[],
             more=False,

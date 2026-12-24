@@ -14,7 +14,7 @@ from module.app import Application, TaskNode, TaskType
 from module.web import WebServer
 from module.web_tasks import TaskRegistry
 from module.download_stat import DownloadProgress
-from module.user_client import LoginRequired
+from module.user_client import LoginRequired, RustUserClient
 
 
 class Client:
@@ -29,8 +29,7 @@ class Client:
         if not self.signed:
             raise LoginRequired()
 
-    async def configured_chat(self, peer, role):
-        return await self.get_chat(peer)
+    configured_chat = RustUserClient.configured_chat
 
     async def forum_topics(self, chat, *, ids=None, query="", cursor=None, **kwargs):
         topics = [

@@ -562,7 +562,7 @@ async function test() {
     await btn('新建任务');
     // Private peer IDs use Telegram's numeric offset regardless of the length of the link.
     await page.route('**/api/tasks/topics', (route) =>
-      route.fulfill({ json: { forum: true, topics: [{ id: 9, name: 'Topic_42' }] } }), { times: 1 });
+      route.fulfill({ json: { forum: true, chatId: -1000000123456, topics: [{ id: 9, name: 'Topic_42' }] } }), { times: 1 });
     const lookup = page.waitForResponse((res) => res.url().endsWith('/api/tasks/topics'));
     await field('消息链接或频道').fill('https://t.me/c/123456/9/13');
     assert.equal((await lookup).request().postDataJSON().peer, '-1000000123456');
@@ -579,6 +579,27 @@ async function test() {
     await field('消息链接或频道').fill('https://t.me/c/12345678901/14');
     await btn('整个频道');
     assert.equal(await page.locator('dialog input').first().inputValue(), '-1012345678901');
+    // The topic catalog was loaded before the username moved to another forum.
+    // The real create endpoint must reject the stale selection and keep the form open.
+    const applyDialog = () => page.locator('dialog').last().locator('.modal-foot .primary').click();
+    await page.route('**/api/tasks/topics', (route) =>
+      route.fulfill({ json: { forum: true, chatId: -1009999, topics: [{ id: 42, name: 'Old topic' }] } }),
+      { times: 1 });
+    await page.locator('dialog input').first().fill('@nature_archive');
+    await page.getByText('下载话题', { exact: true }).click();
+    await page.locator('.tp-row').filter({ hasText: 'Old topic' }).locator('input').check();
+    await applyDialog();
+    await btn('创建任务');
+    const rejected = page.waitForResponse(
+      (res) => res.request().method() === 'POST' && res.url().endsWith('/api/tasks'),
+    );
+    await btn('开始下载');
+    assert.equal((await rejected).status(), 409);
+    await text('话题来源已更改。请重新输入来源并重新选择话题。');
+    await page.locator('.tp-item').filter({ hasText: 'Old topic' }).waitFor();
+    await page.keyboard.press('Escape');
+    await btn('新建任务');
+    await btn('整个频道');
     // Real forum detection, filter producer and SQLite archive over HTTP.
     await page.locator('dialog input').first().fill('nature_archive');
     await page.getByText('下载话题', { exact: true }).click();
@@ -597,11 +618,12 @@ async function test() {
     for (const query of ['42', '#42']) {
       const response = page.waitForResponse((res) => res.url().endsWith('/api/tasks/topics'));
       await topicSearch.fill(query);
-      assert.equal((await response).request().postDataJSON().query, query);
+      const search = (await response).request().postDataJSON();
+      assert.equal(search.query, query);
+      assert.equal(search.peer, -1003344);
       await page.locator('.tp-row').filter({ hasText: '风光摄影' }).waitFor();
       assert.ok(await page.locator('.tp-row input').isChecked());
     }
-    const applyDialog = () => page.locator('dialog').last().locator('.modal-foot .primary').click();
     await applyDialog();
     await page.locator('.tp-item').last().click();
     await page.locator('.arc-editor .switch-row').click();
@@ -609,7 +631,11 @@ async function test() {
     await snap('18-topic-archive');
     await applyDialog();
     await btn('创建任务');
+    const submission = page.waitForRequest((req) => req.method() === 'POST' && req.url().endsWith('/api/tasks'));
     await btn('开始下载');
+    const payload = (await submission).postDataJSON();
+    assert.equal(payload.peer, 'nature_archive');
+    assert.equal(payload.topicSource, -1003344);
     const topicRow = page.locator('.details [data-topic="18"]');
     await topicRow.waitFor();
     const dotColors = (locator) => page.locator(locator).evaluateAll(

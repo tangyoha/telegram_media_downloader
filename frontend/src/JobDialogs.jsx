@@ -31,7 +31,7 @@ export function NewTask({
     [full, setFull] = useState(prefill?.range === 'channel'),
     [filter, setFilter] = useState(prefill?.filter || ''),
     [archiveChoice, setArchiveChoice] = useState({ peer: prefill?.peer, value: prefill?.archive }),
-    [rulePeer, setRulePeer] = useState(prefill?.peer || ''),
+    [ruleSource, setRuleSource] = useState({ peer: prefill?.peer, chatId: prefill?.topicSource }),
     [link, set] = useState(String(prefill?.peer ?? '')),
     [channel, setChannel] = useState(null),
     [dest, target] = useState(''),
@@ -62,7 +62,14 @@ export function NewTask({
     archiveChoice.value && normalize(archiveChoice.peer) === normalize(source)
       ? archiveChoice.value
       : archiveDefaults(settings);
-  const changedSource = rulePeer && normalize(rulePeer) !== normalize(source) && /\btopic_id\b/.test(filter);
+  const topicRule = /\btopic_id\b/.test(filter);
+  const forumId = topics.forum ? topics.chatId : undefined;
+  const topicSource = topicRule ? ruleSource.chatId ?? forumId : parsed?.topic ? forumId : undefined;
+  const changedSource =
+    topicRule &&
+    ruleSource.peer &&
+    (normalize(ruleSource.peer) !== normalize(source) ||
+      (ruleSource.chatId && forumId && ruleSource.chatId !== forumId));
   const issue =
     !parsed && !peerOK(value)
       ? d && !whole
@@ -92,6 +99,7 @@ export function NewTask({
             ...(d ? {} : { dest: peer, mode, confirm: true }),
           };
     if (d && filter) body.filter = filter;
+    if (d && topicSource) body.topicSource = topicSource;
     // The running worker may still have the defaults from before the last save.
     if (d) body.archive = archive;
     const fingerprint = JSON.stringify(body);
@@ -205,9 +213,12 @@ export function NewTask({
             key={normalize(source)}
             value={filter}
             topics={topics}
+            topicSource={topicSource}
             channelRule={saved?.filter}
-            onChange={(v) => {
-              setRulePeer(source);
+            onChange={(v, chatId) => {
+              // Keep the selected forum through confirmation, even if the
+              // username is edited or discovery later fails.
+              setRuleSource({ peer: source, chatId: chatId ?? forumId });
               setFilter(v);
               clearError();
             }}

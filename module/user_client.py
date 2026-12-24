@@ -229,10 +229,15 @@ class RustUserClient:
             return chat_id
         return (await self.get_chat(chat_id)).id
 
-    async def configured_chat(self, key, purpose):
+    async def configured_chat(
+        self, key: int | str, purpose: str, *, topic_source: int | None = None
+    ) -> Chat:
         """A reassigned username must not inherit an operator grant or a cursor."""
         key = runtime_peer(key)
         chat = await self.get_chat(key)
+        # A stale picker must not establish the first pin for the new owner.
+        if topic_source is not None and (chat.id != topic_source or not chat.is_forum):
+            raise ValueError("topic_source_changed")
         if type(key) is not str or key.lstrip("-").isdigit():
             return chat
         with self.journal.transaction():

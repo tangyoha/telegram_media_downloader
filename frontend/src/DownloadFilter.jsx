@@ -152,14 +152,15 @@ export function FilterField({
   channelRule = '',
   peer,
   topics,
+  topicSource,
   children,
 }) {
   const { t } = useI18n();
   const [dialog, show] = useState(''),
     [previous, remember] = useState(null);
-  function replace(next) {
-    if (next !== value) remember(value);
-    onChange(next);
+  function replace(next, chatId) {
+    if (next !== value) remember({ value, topicSource });
+    onChange(next, chatId ?? topicSource);
     show('');
   }
   const edit = () => show('editor');
@@ -177,7 +178,7 @@ export function FilterField({
             <button
               type="button"
               onClick={() => {
-                onChange(previous);
+                onChange(previous.value, previous.topicSource);
                 remember(null);
               }}
             >
@@ -581,7 +582,7 @@ export function FilterDialog({
           <button
             className="btn primary"
             disabled={!canApply}
-            onClick={() => apply(draft.trim() ? draft : '')}
+            onClick={() => apply(draft.trim() ? draft : '', topics.forum ? topics.chatId : undefined)}
           >
             {applyLabel || t(scope === 'once' ? 'filter.apply' : 'common.apply')}
           </button>
