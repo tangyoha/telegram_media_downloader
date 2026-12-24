@@ -19,7 +19,7 @@ from module.filter import Filter
 from module.forum_topics import FORMATS
 from module.language import Language, set_language
 from module.mounted_yaml import read_yaml_bytes
-from module.retry import RetryScan, load_retry_context, save_retry_context
+from module.retry import load_retry_context, save_retry_context
 from module.state_files import atomic_yaml
 from module.config_store import ConfigStore
 from utils.format import replace_date_time, validate_title
@@ -408,9 +408,6 @@ class ChatDownloadConfig:
         self.finish_task: int = 0
         self.upload_telegram_chat_id: Union[int, str] = None
         self.node: TaskNode = TaskNode(0)
-
-    def candidates(self, client, node: TaskNode):
-        return RetryScan(self, node, client).rows()
 
 
 def get_config(config, key, default=None, val_type=str, verbose=True):

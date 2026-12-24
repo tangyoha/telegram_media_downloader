@@ -1,6 +1,7 @@
 """Exercise download and delivery windows against a durable, isolated journal."""
 
 import sqlite3
+from collections.abc import AsyncIterator
 from pathlib import Path
 from uuid import uuid4
 from unittest.mock import AsyncMock, patch
@@ -114,12 +115,62 @@ class AlbumJournalTests(IpcFixture):
         self.assertFalse(self.sent())
         self.assertEqual(self.pending(), [8, 9])
 
+    def test_retry_page_write_failure_rolls_back_all_groups(self) -> None:
+        book = AlbumJournal(self.client, "config", ("source", SRC, DST))
+        self.client.journal.db.execute(
+            """CREATE TEMP TRIGGER fail_second BEFORE INSERT ON album_pending
+               WHEN NEW.mid = 10 BEGIN SELECT RAISE(ABORT,'write interrupted'); END"""
+        )
+        with self.assertRaisesRegex(sqlite3.IntegrityError, "write interrupted"):
+            book.merge({"A": {8, 9}, "B": {10}}, {8, 9, 10})
+        self.assertEqual(self.pending(), [])
+        self.assertFalse(book.scanned)
+        self.assertFalse(book.groups)
+
+    async def test_retry_page_is_observed_before_its_first_standalone_delivery(self) -> None:
+        self.rule(last_read_message_id=12, upload_telegram_chat_id=DST)
+        self.app.assign_app_data({"chat": [dict(chat_id="source", ids_to_retry=[8, 9, 10])]})
+        self.app.update_config()
+        a, b = [row(i, group_id="42") for i in (9, 10)]
+        self.engine.content = [row(8), a, b]
+        with patch("module.user_delivery.select_batch", side_effect=SimulatedExit):
+            with self.assertRaises(BaseExceptionGroup):
+                await md.download_all_chat(self.client)
+        self.assertEqual(self.pending(), [9, 10])
+        await self.client.stop()
+        await self.connected()
+        self.app.load_config()
+        self.engine.content = [row(8), b]
+        await self.scan()
+        self.assertEqual(self.sent(), [[8]])
+        self.engine.content.insert(1, a)
+        await self.scan()
+        self.assertEqual(self.sent(), [[8], [9, 10]])
+        self.assertFalse(self.pending())
+
+    async def test_edited_empty_caption_waits_for_the_new_preferred_source(self) -> None:
+        self.rule(download_filter="caption == 'ok' && id == 11", limit=2)
+        a = row(8, group_id="42", text="ok")
+        b = row(9, group_id="42", text="no")
+        c = row(11, group_id="42", text="")
+        self.engine.content = [a, b, c]
+        self.assertEqual((await self.scan()).last_read_message_id, 10)
+        self.engine.content = [dict(b, text="", edit_date=4), c]
+        self.assertEqual((await self.scan()).ids_to_retry, [11])
+        self.engine.content.insert(0, a)
+        await md.download_all_chat(self.client)
+        message, node = md.queue.get_nowait()
+        self.assertEqual(message.id, 11)
+        await md.consume_download(self.client, message, node)
+        md.queue.task_done()
+        self.assertTrue(md.queue.empty())
+
     async def test_page_error_before_first_group_is_complete(self) -> None:
         self.rule(upload_telegram_chat_id=DST)
         self.app.update_config()
         a, b = [row(i, group_id="42") for i in (8, 9)]
 
-        async def interrupted(*args, **kwargs):
+        async def interrupted(*args: object, **kwargs: object) -> AsyncIterator[dict]:
             yield a
             yield b
             raise TimeoutError
@@ -338,7 +389,7 @@ class AlbumJournalTests(IpcFixture):
         last = row(10, group_id="42", text="")
         self.engine.content = [first, last, row(11, text="ok")]
 
-        def lose_first(chat, mid):
+        def lose_first(chat: int, mid: int) -> list[dict]:
             self.engine.content.remove(first)
             return [last]
 
@@ -358,7 +409,7 @@ class AlbumJournalTests(IpcFixture):
         last = row(10, group_id="42", text="")
         self.engine.content = [first, last, row(11)]
 
-        def lose_first(chat, mid):
+        def lose_first(chat: int, mid: int) -> list[dict]:
             self.engine.content.remove(first)
             return [last]
 
@@ -410,7 +461,7 @@ class AlbumJournalTests(IpcFixture):
         node.source_id = SRC
         scan = AlbumScan.for_task(self.client, self.app, node, saved)
         for mid in range(30, 135):
-            message = UserMessage(row(mid, group_id=str(mid)))
+            message = UserMessage(row(mid, group_id=str(1000 + mid)))
             scan.group(node, message)
             scan.sources.observe([message])
         self.assertEqual(len(scan._groups), 10)

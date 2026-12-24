@@ -22,6 +22,7 @@ from rich.logging import RichHandler
 from module.app import Application, ChatDownloadConfig, DownloadStatus, TaskNode
 from module.config_yaml import ConfigError
 from module.bot import quiesce_bot, start_download_bot, stop_download_bot
+from module.retry import RetryScan
 from module.albums import AlbumScan, MissingAlbumMember, resolve_caption
 from module.download_results import begin_history, receipt, rejected
 from module.download_paths import media_format, media_paths, text_path
@@ -420,6 +421,12 @@ async def download_task(
     receipt(app, node, message, download_status, file_name, file_size)
 
 
+def _attachment_unavailable(node: TaskNode) -> tuple[DownloadStatus, None]:
+    if node.is_stop_transmission:
+        return DownloadStatus.CancelledDownload, None
+    return DownloadStatus.FailedDownload, None
+
+
 async def _fetch_attachment(
     client: pyrogram.Client, message: pyrogram.types.Message, node: TaskNode
 ) -> pyrogram.types.Message | None:
@@ -516,9 +523,7 @@ async def download_media(
                 return DownloadStatus.SkipDownload, None
             message = await _fetch_attachment(client, message, node)
             if message is None:
-                if node.is_stop_transmission:
-                    return DownloadStatus.CancelledDownload, None
-                return DownloadStatus.FailedDownload, None
+                return _attachment_unavailable(node)
         for _type in media_types:
             _media = getattr(message, _type, None)
             if _media is None:
@@ -644,9 +649,7 @@ async def download_media(
                 return DownloadStatus.CancelledDownload, None
             message = await _fetch_attachment(client, message, node)
             if message is None:
-                if node.is_stop_transmission:
-                    return DownloadStatus.CancelledDownload, None
-                return DownloadStatus.FailedDownload, None
+                return _attachment_unavailable(node)
             if _check_timeout(retry, message.id):
                 # pylint: disable = C0301
                 logger.error(
@@ -775,19 +778,21 @@ async def download_chat_task(
     begin_history(node, source, chat_download_config.download_filter, "channel")
     chat_download_config.node = node
 
-    candidates = chat_download_config.candidates(client, node)
+    candidates = RetryScan(chat_download_config, node, client)
     scan = AlbumScan.for_task(client, app, node, chat_download_config)
     registry = getattr(app, "task_registry", None)
 
     def stopped():
         return node.is_stop_transmission or not app.is_running or getattr(registry, "closing", False)
 
-    async for message in candidates:
+    def observe(rows: list[UserMessage]) -> None:
+        if scan.sources:
+            scan.sources.observe(m for m in rows if m.media_group_id and eligible(node, m))
+
+    async for message in candidates.rows(observe):
         if stopped():
             return
         allowed = eligible(node, message)
-        if allowed and scan.sources and message.media_group_id:
-            scan.sources.observe([message])
         await node.wait_resume()
         if stopped():
             return

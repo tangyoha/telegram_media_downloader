@@ -19,18 +19,16 @@ if TYPE_CHECKING:
     from module.user_client import RustUserClient
 
 
-async def observed_rows(
-    node: TaskNode, rows: AsyncIterator[UserMessage], book: AlbumJournal
-) -> AsyncIterator[UserMessage]:
-    """Persist admitted reads before a page wait or a yield of the previous group."""
-    async for row in rows:
-        if node.is_stop_transmission:
-            return
+def observe_delivery(node: TaskNode, book: AlbumJournal, rows: Iterable[UserMessage]) -> None:
+    """Record exactly the validated rows received, before processing any of them."""
+    groups: dict[str, set[int]] = {}
+    scanned = set()
+    for row in rows:
         if row.media_group_id and in_source(node, row):
-            ids = (row.id,)
-            book.remember(row.media_group_id, ids, scanned=ids if node.listener_albums is None else ())
-        yield row
-
+            groups.setdefault(row.media_group_id, set()).add(row.id)
+            if node.listener_albums is None:
+                scanned.add(row.id)
+    book.merge(groups, scanned)
 
 class ManualHistory:
     """Check the requested range against actual reads, keeping the original send order."""
@@ -293,7 +291,6 @@ async def resolve_caption(
                 return None
 
     sources = scan.sources if scan else None
-    expected = sources.expected(message) if sources else None
     group = scan.group(node, message) if scan else _Album()
     # An unavailable anchor only explains the following uncaptioned run.
     # A new caption is usable on its own, even if an earlier retry failed.
@@ -317,6 +314,8 @@ async def resolve_caption(
             group.missing = message.id
             raise
         provider = _provider(node, album, message, local_download=True)
+        # A confirmed edit may have replaced the preferred source during the read.
+        expected = sources.expected(message) if sources else None
         if expected is not None and not any(
             m.id == expected and caption_key(node.source_id, m) == caption_key(node.source_id, message)
             for m in album

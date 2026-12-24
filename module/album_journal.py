@@ -124,30 +124,34 @@ class AlbumJournal:
         self, album: str, ids: Iterable[int], *, scanned: Iterable[int] = ()
     ) -> set[int]:
         """Union before exposing progress. A later, shorter read cannot erase evidence."""
-        old = self.groups.get(album, set())
-        new = set(ids) - old
-        promoted = set(scanned) - self.scanned
-        if not new and not promoted:
-            return old
-        if (
-            not album
-            or len(new) + len(old) > 10
-            or any(type(mid) is not int or not 0 < mid < 2**31 for mid in new)
-        ):
-            raise ValueError("invalid_album")
+        self.merge({album: set(ids)}, set(scanned))
+        return self.groups.get(album, set())
+
+    def merge(self, groups: dict[str, set[int]], scanned: set[int]) -> None:
+        """Commit a whole read before its first row can leave the iterator."""
+        additions = []
+        promoted = scanned - self.scanned
+        for album, ids in groups.items():
+            old = self.groups.get(album, set())
+            if (
+                not album or len(old | ids) > 10
+                or any(type(mid) is not int or not 0 < mid < 2**31 for mid in ids)
+            ):
+                raise ValueError("invalid_album")
+            additions.extend((self.route, album, mid, int(mid in promoted)) for mid in ids - old)
+        if not additions and not promoted:
+            return
         with self.log.transaction():
             self.log.db.executemany(
-                "INSERT INTO album_pending(route,album,mid,scanned) VALUES(?,?,?,?)",
-                ((self.route, album, mid, int(mid in promoted)) for mid in new),
+                "INSERT INTO album_pending(route,album,mid,scanned) VALUES(?,?,?,?)", additions
             )
-            if promoted & old:
-                self.log.db.executemany(
-                    "UPDATE album_pending SET scanned=1 WHERE route=? AND mid=?",
-                    ((self.route, mid) for mid in promoted & old),
-                )
+            self.log.db.executemany(
+                "UPDATE album_pending SET scanned=1 WHERE route=? AND mid=?",
+                ((self.route, mid) for mid in promoted.difference(row[2] for row in additions)),
+            )
         self.scanned.update(promoted)
-        self.groups[album] = old | new
-        return self.groups[album]
+        for album, ids in groups.items():
+            self.groups.setdefault(album, set()).update(ids)
 
     def recover(self, album: str, start: int, retries: frozenset[int]) -> set[int]:
         """Reconcile a SQLite-only observation with the current authorized range."""

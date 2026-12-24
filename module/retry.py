@@ -171,7 +171,9 @@ class RetryScan:
         self._identify(found)
         return found
 
-    async def rows(self) -> AsyncIterator[UserMessage]:
+    async def rows(
+        self, observe: Callable[[list[UserMessage]], None]
+    ) -> AsyncIterator[UserMessage]:
         """Older IDs are explicit reads. History alone admits new members."""
         node = self.node
         in_range = {mid for mid in self.ids if not node.end_offset_id or mid <= node.end_offset_id}
@@ -186,6 +188,7 @@ class RetryScan:
         for start in range(0, len(older), 128):
             requested = older[start : start + 128]
             found = await self._lookup(requested)
+            observe(found)
             node.pending_retry_ids.update(set(requested) - {row.id for row in found})
             for row in found:
                 yield row
@@ -210,6 +213,7 @@ class RetryScan:
             count += 1
             last = row.id
             unseen.discard(last)
+            observe([row])
             yield row
         if node.limit and count >= node.limit:
             unseen = {mid for mid in unseen if mid <= last}

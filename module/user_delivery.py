@@ -8,7 +8,7 @@ from pathlib import Path
 
 from loguru import logger
 
-from module.albums import AlbumWindow, ManualHistory, MissingAlbumMember, album_context, observed_rows
+from module.albums import AlbumWindow, ManualHistory, MissingAlbumMember, album_context, observe_delivery
 from module.forum_topics import prepare_topic
 from module.app import DownloadStatus, ForwardStatus, UploadProgressStat
 from module.pyrogram_extension import set_meta_data
@@ -107,10 +107,12 @@ def render_text(message, app, target, premium, *, limits=None):
 
 async def batches(rows, *, on_album_tail=None, listener=None):
     """Preserve consecutive album members across page boundaries, including gaps."""
-    if listener is not None and listener.listener_albums is not None:
-        rows = observed_rows(listener, rows, listener.listener_albums)
     items = []
     async for row in rows:
+        if listener is not None and listener.listener_albums is not None:
+            if listener.is_stop_transmission:
+                return
+            observe_delivery(listener, listener.listener_albums, [row])
         if items and (
             not row.media_group_id or row.media_group_id != items[0].media_group_id
         ):
@@ -375,7 +377,7 @@ async def run_upload_history(client, app, node, rule, download, save_text):
             app.set_download_id(node, row.id, DownloadStatus.FailedDownload)
         checkpoint()
 
-    async for fragment in batches(observed_rows(node, scan.rows(), scan.book)):
+    async for fragment in batches(scan.rows(partial(observe_delivery, node, scan.book))):
         if await stopped():
             return
         rows = await scan.assemble(fragment, stopped)
