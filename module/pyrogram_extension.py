@@ -160,7 +160,9 @@ async def report_bot_status(
     node: TaskNode,
     immediate_reply: bool = False,
 ) -> bool:
-    """Serialize worker and polling edits, returning False on a failed update."""
+    """Skip redundant progress edits, but always serialize forced updates."""
+    if not immediate_reply and node.reply_lock.locked():
+        return False
     try:
         async with node.reply_lock:
             await _report_bot_status(client, node, immediate_reply)

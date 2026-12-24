@@ -325,6 +325,31 @@ class TransferControls(IpcFixture):
             node.stop_transmission()
         await asyncio.wait_for(queue.join(), 2)
 
+    async def test_stop_interrupts_sdk_internal_wait_before_next_chunk_request(self) -> None:
+        queue = self.start_transfers()
+        started, entered = asyncio.Event(), asyncio.Event()
+        started.set()
+
+        async def send(*args: Any, **kwargs: Any) -> None:
+            entered.set()
+            raise md.pyrogram.errors.FloodPremiumWait(value=1)
+
+        session = NS(is_started=started, WAIT_TIMEOUT=10, send=AsyncMock(side_effect=send))
+        sdk = session.client = self.attach_sdk_download(Session.invoke.__get__(session))
+        self.bot.get_messages = AsyncMock(return_value=self.attachment())
+        await bot.download_forward_media(self.bot, self.attachment())
+        await asyncio.wait_for(entered.wait(), 2)
+        node = self.owner.task_node[1]
+        self.assertTrue(sdk.get_file_semaphore.locked())
+        folder = Path(self.bot.download_media.await_args.kwargs["file_name"]).parent
+        node.stop_transmission()
+        web = await self.web_download(8)
+        await asyncio.wait_for(queue.join(), 2)
+        session.send.assert_awaited_once()
+        self.assertFalse(sdk.get_file_semaphore.locked())
+        self.assertFalse(folder.exists())
+        self.assertEqual((node.web_job.state, web.state), ("stopped", "done"))
+
     async def test_stop_flood_wait_frees_web_turn_but_keeps_bot_limit(self) -> None:
         queue = self.start_transfers()
         entered = asyncio.Event()
@@ -440,6 +465,7 @@ class TransferControls(IpcFixture):
         node = TaskNode(OWNER, bot=self.bot, reply_message_id=21, task_id=1)
         progress = asyncio.create_task(md.report_bot_status(self.bot, node, True))
         await asyncio.wait_for(entered.wait(), 2)
+        self.assertFalse(await asyncio.wait_for(md.report_bot_status(self.bot, node), 1))
         node.scan_error = "source_changed"
         final = asyncio.create_task(md.report_bot_status(self.bot, node, True))
         await checkpoint()

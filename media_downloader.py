@@ -587,13 +587,13 @@ async def download_media(
             staging.mkdir(parents=True, exist_ok=True)
             with tempfile.TemporaryDirectory(dir=staging, prefix=".tmd-") as folder:
                 partial = Path(folder) / "attachment.bin"
-                with bot_download(node):
-                    downloaded = await client.download_media(
-                        message,
-                        file_name=str(partial),
-                        progress=update_download_status,
-                        progress_args=(message_id, ui_file_name, task_start_time, node, client),
-                    )
+                downloaded = await bot_download(
+                    node,
+                    message,
+                    file_name=str(partial),
+                    progress=update_download_status,
+                    progress_args=(message_id, ui_file_name, task_start_time, node, client),
+                )
                 # Pyrogram can return None on stop, or finish without a callback.
                 if node.is_stop_transmission:
                     return DownloadStatus.FailedDownload, None
