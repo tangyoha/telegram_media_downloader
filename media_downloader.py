@@ -808,6 +808,8 @@ async def download_chat_task(
                 if stopped():
                     return
                 if not node.bot and node.web_origin == "config":
+                    if scan.sources:
+                        scan.sources.defer(message)
                     node.pending_retry_ids.add(message.id)
                     app.set_download_id(node, message.id, DownloadStatus.FailedDownload)
                 else:

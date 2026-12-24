@@ -134,6 +134,13 @@ class _Album:
     missing: int | None = None
 
 
+def needs_caption(app: Application, expression: str | None) -> bool:
+    if "caption" in getattr(app, "file_name_prefix", ()):
+        return True
+    fields = app.download_filter.fields(expression) if expression else set()
+    return not fields.isdisjoint({"caption", "message_caption"})
+
+
 class AlbumScan:
     """Bound the cache to recent groups in this scan, including interleaved retries."""
 
@@ -145,11 +152,8 @@ class AlbumScan:
     def for_task(
         cls, client: RustUserClient, app: Application, node: TaskNode, rule: ChatDownloadConfig
     ) -> AlbumScan:
-        if node.web_origin == "config" and not node.bot:
-            expr = rule.download_filter
-            fields = app.download_filter.fields(expr) if expr else set()
-            if "caption" in app.file_name_prefix or fields & {"caption", "message_caption"}:
-                return cls(CaptionJournal(client, node, rule))
+        if node.web_origin == "config" and not node.bot and needs_caption(app, rule.download_filter):
+            return cls(CaptionJournal(client, node, rule))
         return cls()
 
     def group(self, node: TaskNode, message: UserMessage) -> _Album:
@@ -282,10 +286,8 @@ async def resolve_caption(
     if scan is None:
         if message.caption:
             return message.caption
-        if "caption" not in getattr(app, "file_name_prefix", ()):
-            fields = app.download_filter.fields(expression) if expression else set()
-            if fields.isdisjoint({"caption", "message_caption"}):
-                return None
+        if not needs_caption(app, expression):
+            return None
 
     sources = scan.sources if scan else None
     group = scan.group(node, message) if scan else _Album()

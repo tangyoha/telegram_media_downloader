@@ -49,6 +49,7 @@ class CaptionJournal:
                 if mid not in self.retry
             ]
             db.executemany("DELETE FROM caption_sources WHERE route=? AND mid=?", settled)
+            self._prune_candidates()
 
     def observe(self, rows: Iterable[UserMessage]) -> None:
         """Reconcile each group before pruning candidates in observation order."""
@@ -60,13 +61,28 @@ class CaptionJournal:
         with self.log.transaction():
             for (topic, album), members in groups.items():
                 self._observe_group(topic, album, members)
-            # REPLACE refreshes rowid even for an old message just read in a
-            # retry. Neither pinned sources nor unresolved targets count here.
+            self._prune_candidates()
+
+    def _prune_candidates(self) -> None:
+        # Protect the entire source set, not just today's preferred caption.
+        # An edit can make any earlier or later caption relevant again.
+        self.log.db.execute(
+            """DELETE FROM caption_sources WHERE rowid IN (
+                 SELECT c.rowid FROM caption_sources c
+                  WHERE c.route=? AND c.mid=c.provider AND NOT EXISTS (
+                    SELECT 1 FROM caption_sources t
+                     WHERE t.route=c.route AND t.topic=c.topic AND t.album=c.album
+                       AND t.mid<>t.provider)
+                  ORDER BY c.rowid DESC LIMIT -1 OFFSET 100)""",
+            (self.route,),
+        )
+
+    def defer(self, message: UserMessage) -> None:
+        """A first failed lookup can precede the source in this very scan."""
+        with self.log.transaction():
             self.log.db.execute(
-                """DELETE FROM caption_sources WHERE route=? AND mid=provider AND rowid<(
-                       SELECT rowid FROM caption_sources WHERE route=? AND mid=provider
-                       ORDER BY rowid DESC LIMIT 1 OFFSET 99)""",
-                (self.route, self.route),
+                "INSERT OR IGNORE INTO caption_sources VALUES(?,?,?,?,0)",
+                (self.route, self._topic(message), message.media_group_id, message.id),
             )
 
     @staticmethod
@@ -94,7 +110,7 @@ class CaptionJournal:
             # Zero marks an already-authorized retry seen before its provider.
             # It neither grants admission nor forces a retry on a truly empty album.
             provider = min(providers, key=lambda n: caption_rank(mid, n), default=0)
-            if provider or mid in self.retry:
+            if provider or mid in self.retry or (mid in saved and saved[mid] != mid):
                 updates.append((mid, provider))
         db.executemany(
             "DELETE FROM caption_sources WHERE route=? AND mid=?",

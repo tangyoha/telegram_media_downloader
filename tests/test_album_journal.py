@@ -115,6 +115,46 @@ class AlbumJournalTests(IpcFixture):
         self.assertFalse(self.sent())
         self.assertEqual(self.pending(), [8, 9])
 
+    async def test_fallback_source_outlives_a_newer_caption_and_cache_turnover(self) -> None:
+        self.rule(last_read_message_id=15, end_message_id=200, download_filter="caption == 'ok' && id == 11")
+        self.app.assign_app_data({"chat": [dict(chat_id="source", ids_to_retry=[8, 9, 11])]})
+        a, b, c = [row(i, group_id="42", text=text) for i, text in [(8, "ok"), (9, "no"), (11, "")]]
+        self.engine.content = [c]
+        self.engine.messages.side_effect = [[a, None, c], [None]]
+        self.assertEqual((await self.scan()).ids_to_retry, [9, 11])
+        self.engine.messages.side_effect = self.engine.lookup_ids
+        self.engine.content = [b] + [row(i, group_id=str(500 + i)) for i in range(20, 120)]
+        self.assertEqual((await self.scan()).ids_to_retry, [11])
+        await self.client.stop()
+        await self.connected()
+        self.app.load_config()
+        self.engine.content = [dict(b, text="", edit_date=4), c]
+        self.assertEqual((await self.scan()).ids_to_retry, [11])
+        self.engine.content.insert(0, a)
+        await md.download_all_chat(self.client)
+        message, node = md.queue.get_nowait()
+        self.assertEqual((message.id, message.download_caption), (11, "ok"))
+        await md.consume_download(self.client, message, node)
+        md.queue.task_done()
+        self.assertTrue(md.queue.empty())
+
+    async def test_newly_deferred_photo_keeps_its_later_caption_across_eviction(self) -> None:
+        self.rule(end_message_id=150, download_filter="caption == 'ok' && id == 10")
+        a, b = row(10, group_id="42", text=""), row(11, group_id="42", text="ok")
+        self.engine.content = [a, b] + [row(i, group_id=str(500 + i)) for i in range(20, 120)]
+        self.engine.album.side_effect = Error("no_album")
+        self.assertEqual((await self.scan()).ids_to_retry, [10])
+        self.engine.album.side_effect = self.engine.group
+        self.engine.content = [a]
+        self.assertEqual((await self.scan()).ids_to_retry, [10])
+        self.engine.content.append(b)
+        await md.download_all_chat(self.client)
+        message, node = md.queue.get_nowait()
+        self.assertEqual((message.id, message.download_caption), (10, "ok"))
+        await md.consume_download(self.client, message, node)
+        md.queue.task_done()
+        self.assertTrue(md.queue.empty())
+
     async def test_old_caption_candidates_survive_newer_ids_and_split_retries(self) -> None:
         self.rule(last_read_message_id=50, end_message_id=180, download_filter="caption == 'ok' && id == 41")
         self.app.assign_app_data({"chat": [dict(chat_id="source", ids_to_retry=list(range(8, 42)))]})
@@ -554,7 +594,10 @@ class AlbumJournalTests(IpcFixture):
             scan.sources.observe([message])
         self.assertEqual(len(scan._groups), 10)
         db = self.client.journal.db
-        self.assertEqual(db.execute("SELECT count(*) FROM caption_sources WHERE mid=provider").fetchone()[0], 100)
+        ordinary = db.execute(
+            "SELECT count(*) FROM caption_sources WHERE mid=provider AND album <> '42'"
+        ).fetchone()[0]
+        self.assertEqual(ordinary, 100)
         self.assertEqual(list(db.execute("SELECT mid,provider FROM caption_sources WHERE mid<>provider")), [(10, 7)])
         self.engine.content = [last]
         self.assertEqual((await self.scan()).ids_to_retry, [10])
