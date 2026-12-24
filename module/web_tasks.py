@@ -52,6 +52,8 @@ class Job:
         self.source_lookup: asyncio.Future[Chat | None] | None = None
         self.merged_into: str | None = None
         self.pending = None
+        # Cloud uploads share live transfers but have no restart journal entry.
+        self.message_verified = False
         self.ledger = None
         self.history = None
         self.results = None
@@ -91,9 +93,13 @@ class Job:
         )
 
     @property
+    def single_download(self) -> bool:
+        return self.request is not None and self.kind == "download" and self.scope == "one"
+
+    @property
     def unstarted_name(self) -> bool:
         return (
-            self.pending is not None and self.pending.source is None
+            self.single_download and not self.message_verified
             and isinstance(self.request["peer"], str)
         )
 
@@ -497,7 +503,8 @@ class TaskRegistry:
         lookup = job.source_lookup = asyncio.get_running_loop().create_future()
         try:
             src = await self._source(job.node.chat_id)
-            lookup.set_result(src)
+            if not lookup.done():
+                lookup.set_result(src)
             return src
         finally:
             if not lookup.done():
@@ -516,20 +523,19 @@ class TaskRegistry:
         if job.node.source_id is None and isinstance(job.request["peer"], str):
             return None
         other = self._matching_job(job.fingerprint, job.resolved or job.fingerprint, exclude=job)
-        if not other or (job.pending and not other.pending):
+        if not other or (job.pending is None) != (other.pending is None):
             return None
         # A late lookup can retire a paused alias while its transfer runs.
         # If both are paused, keep both controls until an explicit resume.
-        if not resume and job.node.is_paused:
-            if not job.unstarted_name or other.state not in ("waiting", "active"):
-                return None
+        if not resume and job.node.is_paused and other.state not in ("waiting", "active"):
+            return None
         # Either row may receive the resume. Retire only a resolved name
         # without a message pin, never the producer holding the transfer.
         if resume and not job.unstarted_name:
-            if not other.unstarted_name or other.node.source_id is None or other.state != "paused":
+            if other.node.source_id is None or other.state != "paused":
                 return None
             job, other = other, job
-        if job.pending and job.pending.source is not None:
+        if not job.unstarted_name:
             return None
         if resume and other.state in TERMINAL:
             raise WebError("task_changed", 409)
@@ -570,7 +576,7 @@ class TaskRegistry:
             if stopped():
                 return
             n.source_id = src.id
-            if job.kind == "download" and job.scope == "one":
+            if job.single_download:
                 if job.pending and job.pending.resolved_peer not in (None, src.id):
                     job.pending.block("recovery_changed")
                 job.resolved = task_fingerprint(dict(spec, peer=src.id))
@@ -602,6 +608,7 @@ class TaskRegistry:
                     return
                 if job.pending:
                     job.pending.pin_source(src.id, message)
+                job.message_verified = True
                 begin_history(n, src, job.expression, "one")
                 verified = message
                 await prepare_topic(self.client, self.app, n, message)
@@ -915,6 +922,7 @@ class TaskRegistry:
         if resolved_peer is not None:
             job.resolved = task_fingerprint(dict(spec, peer=resolved_peer))
         if pending:
+            job.message_verified = pending.source is not None
             if pending.blocked:
                 job.error = pending.blocked
                 return job
@@ -1010,11 +1018,15 @@ class TaskRegistry:
             else:
                 job.forget_download()
                 node.stop_transmission()
+                # Release history retries and shared resumes without cancelling the SDK read.
+                job.source_ready.set()
+                if job.source_lookup is not None and not job.source_lookup.done():
+                    job.source_lookup.set_result(None)
             job.error = None
         elif job.kind == "listen" and job.source == "web":
             self.listeners.pause(node, action == "pause")
         else:
-            if action == "resume" and job.pending:
+            if action == "resume" and job.single_download:
                 joined = self._join_unstarted(job, resume=True)
                 if joined:
                     return {"ok": True, "id": joined.id}
