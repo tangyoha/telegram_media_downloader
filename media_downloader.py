@@ -36,8 +36,9 @@ from module.pyrogram_extension import (
 from module.user_client import LoginRequired, RustUserClient, delivery_feedback, user_problem
 from module.user_message import UserMessage
 from module.topic_scope import caption_key, eligible
+from module.topic_folders import topic_mode
 from module.web import init_web
-from module.web_transfers import WebTransfers
+from module.web_transfers import WebTransfers, wait_for_transfer
 from utils.format import truncate_filename, validate_title
 from utils.log import LogFilter
 from utils.meta import print_meta
@@ -203,34 +204,30 @@ def _is_exist(file_path: str) -> bool:
 # pylint: disable = R0912
 
 
+async def _message_directory(app, client, message, kind: str, group: str, date: str) -> str:
+    mode = topic_mode(getattr(app, "file_path_prefix", ()))
+    if not mode or not isinstance(message, UserMessage) or not message.chat.is_forum:
+        return app.get_file_save_path(kind, group, date)
+    folder = await client.topic_folders.resolve(
+        app.save_path, message.chat.id, message.message_thread_id, mode, client.forum_title,
+    )
+    return app.get_file_save_path(kind, group, date, folder)
+
+
 async def _get_media_meta(
     chat_id: Union[int, str],
     message: pyrogram.types.Message,
     media_obj: Union[Audio, Document, Photo, Video, VideoNote, Voice],
     _type: str,
-) -> Tuple[str, str, Optional[str]]:
-    """Extract file name and file id from media object.
-
-    Parameters
-    ----------
-    media_obj: Union[Audio, Document, Photo, Video, VideoNote, Voice]
-        Media object to be extracted.
-    _type: str
-        Type of media object.
-
-    Returns
-    -------
-    Tuple[str, str, Optional[str]]
-        file_name, file_format
-    """
-    if _type in ["audio", "document", "video"]:
+    client=None,
+    file_formats: dict | None = None,
+) -> Tuple[str, str, Optional[str]] | None:
+    """Return final path, staging path and subtype, or None for a filtered format."""
+    file_format = None
+    if _type in ("audio", "document", "video"):
         mime = getattr(media_obj, "mime_type", None) or ""
-        file_format: Optional[str] = mime.rsplit("/", 1)[-1] or None
-    else:
-        file_format = None
+        file_format = mime.rsplit("/", 1)[-1] or None
 
-    file_name = None
-    temp_file_name = None
     dirname = validate_title(f"{chat_id}")
     if message.chat and message.chat.title:
         dirname = validate_title(f"{message.chat.title}")
@@ -245,17 +242,13 @@ async def _get_media_meta(
         # pylint: disable = C0209
         mime = getattr(media_obj, "mime_type", None) or ""
         file_format = mime.rsplit("/", 1)[-1] or ("ogg" if _type == "voice" else "mp4")
-        file_save_path = app.get_file_save_path(_type, dirname, datetime_dir_name)
         file_name = "{} - {}_{}.{}".format(
             message.id,
             _type,
             media_obj.date.isoformat(),  # type: ignore
             file_format,
         )
-        file_name = validate_title(file_name)
-        temp_file_name = os.path.join(app.temp_save_path, dirname, file_name)
-
-        file_name = os.path.join(file_save_path, file_name)
+        gen_file_name = validate_title(file_name)
     else:
         file_name = getattr(media_obj, "file_name", None)
         caption = getattr(message, "caption", None)
@@ -271,7 +264,7 @@ async def _get_media_meta(
                 )
             )
         else:
-            # file_name = file_name.split(".")[0]
+            # Preserve the original suffix for display even when MIME differs.
             _, file_name_without_suffix = os.path.split(os.path.normpath(file_name))
             file_name, file_name_suffix = os.path.splitext(file_name_without_suffix)
             if not file_name_suffix:
@@ -303,11 +296,14 @@ async def _get_media_meta(
             app.get_file_name(message.id, file_name, caption) + file_name_suffix
         )
 
-        file_save_path = app.get_file_save_path(_type, dirname, datetime_dir_name)
-
-        temp_file_name = os.path.join(app.temp_save_path, dirname, gen_file_name)
-
-        file_name = os.path.join(file_save_path, gen_file_name)
+    # Album captions are shared, including captions on attachments we skip.
+    if file_formats is not None and not _can_download(_type, file_formats, file_format, media_obj):
+        return None
+    file_save_path = await _message_directory(
+        app, client, message, _type, dirname, datetime_dir_name
+    )
+    temp_file_name = os.path.join(app.temp_save_path, dirname, gen_file_name)
+    file_name = os.path.join(file_save_path, gen_file_name)
     custom_prefix = app.file_name_prefix[:1] != ["message_id"]
     file_name = truncate_filename(file_name, distinguish=custom_prefix)
     temp_file_name = truncate_filename(temp_file_name, distinguish=custom_prefix)
@@ -399,7 +395,7 @@ def _same_attachment(target: Path, partial: Path, size: int) -> bool:
 
 
 async def save_msg_to_file(
-    app, chat_id: Union[int, str], message: pyrogram.types.Message, *, web_job=None
+    app, chat_id: Union[int, str], message: pyrogram.types.Message, *, client=None, node=None
 ):
     """Write message text into file"""
     dirname = validate_title(
@@ -408,13 +404,19 @@ async def save_msg_to_file(
     dirname = dirname.rstrip(". ") or str(chat_id)
     datetime_dir_name = message.date.strftime(app.date_format) if message.date else "0"
 
-    file_save_path = app.get_file_save_path("msg", dirname, datetime_dir_name)
+    file_save_path = await _message_directory(
+        app, client, message, "msg", dirname, datetime_dir_name
+    )
+    if node is not None:
+        await wait_for_transfer(node, starting=True)
+        if node.is_stop_transmission or not app.is_running:
+            return DownloadStatus.FailedDownload, None
     # Text output has no transfer receipt. Never overwrite an existing file.
     folder = Path(file_save_path).resolve()
     folder.relative_to(Path(app.save_path).resolve())
     target = folder / f"{message.id}.txt"
-    if web_job:
-        web_job.pin_output(target)
+    if node and node.web_job:
+        node.web_job.pin_output(target)
     folder.mkdir(parents=True, exist_ok=True)
     if target.is_symlink():
         raise ValueError("unsafe_path")
@@ -448,7 +450,7 @@ async def download_task(
 
     if app.enable_download_txt and message.text and not message.media:
         download_status, file_name = await save_msg_to_file(
-            app, node.chat_id, message, web_job=node.web_job
+            app, node.chat_id, message, client=client, node=node
         )
         if node.web_job and download_status is DownloadStatus.SkipDownload and file_name:
             node.web_job.verified_skip = True
@@ -571,44 +573,47 @@ async def download_media(
             _media = getattr(message, _type, None)
             if _media is None:
                 continue
-            file_name, temp_file_name, file_format = await _get_media_meta(
-                node.chat_id, message, _media, _type
+            paths = await _get_media_meta(
+                node.chat_id, message, _media, _type, client, file_formats
             )
+            if paths is None:
+                return DownloadStatus.SkipDownload, None
+            file_name, temp_file_name, _ = paths
             media_size = getattr(_media, "file_size", 0)
 
             ui_file_name = file_name
             if app.hide_file_name:
                 ui_file_name = f"****{os.path.splitext(file_name)[-1]}"
 
-            if _can_download(_type, file_formats, file_format, _media):
-                if media_id is not None:
-                    # The wheel owns verification, publication and the retry budget.
-                    # Never start a second download after a Rust error.
-                    if node.web_job:
-                        node.web_job.pin_output(file_name)
-                    return await rust.download(
-                        message,
-                        media_id,
-                        media_size,
-                        file_name,
-                        ui_file_name,
-                        node,
-                        app.save_path,
-                    )
-                # A rejected destination must supersede the last successful row.
-                attempt = begin_bot_attachment(
-                    node, message.id, ui_file_name, media_size, task_start_time
-                )
-                exists = _is_exist(file_name)
-                if not exists and os.path.lexists(file_name):
-                    raise ValueError("unsafe_path")
-                if exists and os.path.getsize(file_name) != media_size:
-                    logger.error(
-                        "Existing file size mismatch for message {}", message.id
-                    )
+            if media_id is not None:
+                await wait_for_transfer(node, starting=True)
+                if node.is_stop_transmission or not app.is_running:
                     return DownloadStatus.FailedDownload, None
-            else:
-                return DownloadStatus.SkipDownload, None
+                # The wheel owns verification, publication and the retry budget.
+                # Never start a second download after a Rust error.
+                if node.web_job:
+                    node.web_job.pin_output(file_name)
+                return await rust.download(
+                    message,
+                    media_id,
+                    media_size,
+                    file_name,
+                    ui_file_name,
+                    node,
+                    app.save_path,
+                )
+            # A rejected destination must supersede the last successful row.
+            attempt = begin_bot_attachment(
+                node, message.id, ui_file_name, media_size, task_start_time
+            )
+            exists = _is_exist(file_name)
+            if not exists and os.path.lexists(file_name):
+                raise ValueError("unsafe_path")
+            if exists and os.path.getsize(file_name) != media_size:
+                logger.error(
+                    "Existing file size mismatch for message {}", message.id
+                )
+                return DownloadStatus.FailedDownload, None
 
             break
     except Exception as e:
@@ -621,8 +626,6 @@ async def download_media(
         return DownloadStatus.SkipDownload, None
 
     message_id = message.id
-
-    from module.web_transfers import wait_for_transfer
 
     for retry in range(3):
         await wait_for_transfer(node)

@@ -37,6 +37,9 @@ export function sampleName(s, job) {
   const today = new Date();
   const values = {
     chat_title: 'MiniOS News',
+    topic: 'MiniOS_41',
+    topic_id: '41',
+    topic_title: 'MiniOS',
     media_datetime: s.date
       .replaceAll('%Y', String(today.getFullYear()))
       .replaceAll('%m', String(today.getMonth() + 1).padStart(2, '0'))
@@ -77,6 +80,9 @@ export function settingsText(t) {
   };
   const prefixNames = {
     chat_title: t('prefix.chat'),
+    topic: t('prefix.topic'),
+    topic_id: t('prefix.topicId'),
+    topic_title: t('prefix.topicTitle'),
     media_datetime: t('prefix.date'),
     media_type: t('prefix.type'),
     message_id: t('details.message'),

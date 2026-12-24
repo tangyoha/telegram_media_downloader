@@ -46,6 +46,8 @@ file_formats:
   audio: [all]
   video: [all]
   document: [all]
+# Optional forum folders (choose one): topic = title_ID, topic_id = ID, topic_title = title.
+# file_path_prefix: [chat_title, topic, media_type]
 file_path_prefix: [chat_title, media_datetime]
 file_name_prefix: [message_id, file_name]
 file_name_prefix_split: " - "

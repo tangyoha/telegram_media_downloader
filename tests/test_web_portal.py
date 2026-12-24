@@ -416,6 +416,21 @@ class WebConfigTests(Files, unittest.TestCase):
             self.assertNotIn(b"\r\r", raw)
             self.assertNotIn(b"\n", raw.replace(b"\r\n", b""))
 
+    def test_topic_folders_survive_web_reload(self):
+        app, path = self.make(BASE + "chat: []\n")
+        for mode in ("topic", "topic_title", "topic_id", None):
+            value = ["chat_title", *([mode] if mode else []), "media_type"]
+            view = settings(app)
+            app.store.change(path, view["revision"], lambda doc: apply_patch(doc, {"dir": value}))
+            app.load_config()
+            self.assertEqual(settings(app)["settings"]["dir"], value)
+            self.assertEqual(config_yaml().load(path)["file_path_prefix"], value)
+        before = path.read_bytes()
+        with self.assertRaises(ConfigError):
+            app.store.change(path, settings(app)["revision"],
+                             lambda doc: apply_patch(doc, {"dir": ["topic", "topic_id"]}))
+        self.assertEqual(before, path.read_bytes())
+
     def test_flat_folder_and_trailing_format_separator_survive_reload(self):
         app, path = self.make(BASE + "chat: []\n")
         view = settings(app)

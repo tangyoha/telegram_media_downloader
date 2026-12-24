@@ -42,11 +42,14 @@ def current_gate():
     return active[1].gate if active else None
 
 
-async def wait_for_transfer(node):
+async def wait_for_transfer(node, *, starting=False):
     active = _current.get()
     if active and active[1].node is node:
         queue, work = active
-        while not work.gate.is_set() and not node.is_stop_transmission:
+        while not node.is_stop_transmission and (
+            not work.gate.is_set()
+            or (starting and get_download_state() == DownloadState.StopDownload)
+        ):
             await queue.park(work)
     else:
         await node.wait_resume()

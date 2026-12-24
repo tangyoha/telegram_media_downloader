@@ -9,6 +9,7 @@ const { AxeBuilder } = require('@axe-core/playwright');
 
 const cwd = path.resolve(__dirname, '..');
 async function test() {
+  const testTopicSettings = require('./test-topic-folders.cjs');
   const notices = fs.readFileSync(path.join(cwd, 'module/static/app/notices.txt'), 'utf8').split('\n');
   for (const name of ['@base-ui/react','@base-ui/utils','@floating-ui/react-dom','@floating-ui/core','@floating-ui/dom','@floating-ui/utils'])
     assert.ok(notices.includes(name), 'Missing notice for ' + name);
@@ -457,6 +458,7 @@ async function test() {
       if (name === 'Bot 与转发') await text('同一条消息发往同一目标时，改用另一种方式可能触发防重复投递保护。请先核对目标中的消息。');
       assert.ok(await page.locator('.settings-main').isVisible());
     }
+    await testTopicSettings({ page, get, btn, title, text, read });
     await btn('下载与筛选');
     await snap('12-settings');
     await languages.limits();

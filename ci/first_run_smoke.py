@@ -27,6 +27,7 @@ def check(folder, command, cwd):
     cfg = folder / "config.yaml"
     data = folder / "data.yaml"
     assert not cfg.exists() and not data.exists()
+    topic_dir = ["chat_title", "topic", "media_type"]
     before = None
     for run in range(2):
         log = folder / f"output-{run}.log"
@@ -55,6 +56,16 @@ def check(folder, command, cwd):
                 b.call("/api/session")
                 b.call("/api/unlock", {"password": secret})
                 b.wait(proc, "setup")
+                current = b.call("/api/settings")
+                if run == 0:
+                    assert "topic" not in current["settings"]["dir"]
+                    saved = b.call("/api/settings", {
+                        "revision": current["revision"], "patch": {"dir": topic_dir},
+                    })
+                    assert saved["settings"]["dir"] == topic_dir
+                else:
+                    assert current["settings"]["dir"] == topic_dir
+                    assert settings["file_path_prefix"] == topic_dir
                 snapshot = (cfg.read_bytes(), data.read_bytes())
                 if before is not None:
                     assert snapshot == before
@@ -77,6 +88,7 @@ def check(folder, command, cwd):
         if cwd != folder:
             assert not (cwd / "config.yaml").exists()
     print("Fresh install, private configuration, unlock, restart and redaction passed")
+    print("Topic folder setting saved via HTTP and survived restart")
 
 
 if __name__ == "__main__":

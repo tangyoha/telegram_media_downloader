@@ -13,6 +13,8 @@ from enum import Enum
 from typing import Callable, List, Optional, Union
 
 from loguru import logger
+
+from module.topic_folders import TOPIC_PREFIXES, checked_join, topic_mode
 from ruamel import yaml
 
 from module.cloud_drive import CloudDrive, CloudDriveConfig
@@ -613,6 +615,10 @@ class Application:
         self.file_path_prefix = (
             ["chat_title", "media_datetime"] if folders is None else folders
         )
+        try:
+            topic_mode(self.file_path_prefix)
+        except (TypeError, ValueError):
+            raise ConfigError("Choose at most one topic folder in file_path_prefix") from None
         self.file_name_prefix = _config.get("file_name_prefix") or [
             "message_id",
             "file_name",
@@ -808,7 +814,7 @@ class Application:
         )
 
     def get_file_save_path(
-        self, media_type: str, chat_title: str, media_datetime: str
+        self, media_type: str, chat_title: str, media_datetime: str, topic_folder: str | None = None
     ) -> str:
         """Get file save path prefix.
 
@@ -833,6 +839,8 @@ class Application:
         for prefix in self.file_path_prefix:
             if prefix == "chat_title":
                 res = os.path.join(res, chat_title)
+            elif prefix in TOPIC_PREFIXES and topic_folder:
+                res = checked_join(res, topic_folder)
             elif prefix == "media_datetime":
                 res = os.path.join(res, media_datetime)
             elif prefix == "media_type":

@@ -222,12 +222,22 @@ class DownloadProgressTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_bot_retry_requires_verified_bytes_even_without_callbacks(self):
         import media_downloader as md
+        from module.app import Application
 
-        output = self.root / "test.mp4"
+        app = Application("", "", runtime=False)
+        app.save_path = str(self.root)
+        app.temp_save_path = str(self.root / "staging")
+        app.file_path_prefix = ["topic"]
+        app.file_name_prefix = ["message_id"]
+        self.enterContext(patch.object(md, "app", app))
+        output = self.root / "11.mp4"
         msg = SimpleNamespace(
             id=11,
-            chat=SimpleNamespace(id=self.node.chat_id),
-            video=SimpleNamespace(file_size=4),
+            chat=SimpleNamespace(id=self.node.chat_id, title="Test group"),
+            date=None,
+            media_group_id=None,
+            photo=None,
+            video=SimpleNamespace(file_size=4, mime_type="video/mp4", file_name="sample.mp4"),
         )
         calls = []
 
@@ -242,12 +252,8 @@ class DownloadProgressTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(self.rows(True), [])
             return file_name
 
-        async def paths(*args):
-            return str(output), str(self.root / "temp.mp4"), "mp4"
-
         client = SimpleNamespace(get_messages=fetch, download_media=receive)
         self.node.client = self.node.bot = client
-        self.enterContext(patch.object(md, "_get_media_meta", paths))
 
         async def download(allowed="mp4"):
             state, _ = await md.download_media(

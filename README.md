@@ -19,6 +19,27 @@
   <a href="https://t.me/TeegramMediaDownload">Telegram Community</a>
 </h3>
 
+> **Topic-folder fork.** Add one forum group task and save filtered messages in separate topic folders. See the branch summary below, the [English project guide](./README_TOPIC_EN.md) or [中文项目说明](./README_TOPIC.md).
+
+## Topic-folder changes in this branch
+
+This fork is based on upstream master at commit [761c8b8](https://github.com/tangyoha/telegram_media_downloader/commit/761c8b807a7192376633956288f63db4ec13b5cb). Upstream keeps its existing folder rules. This branch adds optional per-topic routing for messages from a Telegram forum group.
+
+| Area | Upstream master | Topic-folder branch |
+| --- | --- | --- |
+| Folder routing | Uses the configured source, date and media-type layers | Adds a topic folder based on each source message's Telegram topic ID |
+| Filtering | Applies the existing download filters | Preserves the filters and only routes messages accepted for download |
+| Web settings | Has no topic-folder selector | Adds name_ID, ID-only and name-only modes with previews in four languages |
+| Topic title lookup | The original engine does not provide the needed title query | Adds a matching engine patch and keeps a numbered folder-name fallback |
+
+The main changes are in the downloader and folder persistence code, the Settings page and four locale files, the generated Web bundle, the paired Telegram engine patch, the Windows x64 build script and regression tests. Key files are media_downloader.py, module/topic_folders.py, module/user_client.py, frontend/src/Settings.jsx, frontend/src/settingsModel.js, frontend/src/locales/, module/static/app/app.js, tools/topic-engine.patch, tools/build_topic_windows.py and tests/test_topic_folders.py.
+
+**Verification** includes 325 Python tests passed, 1 platform-specific test skipped and 212 passing subtests. Topic-path previews passed for all three naming modes and four interface languages. A limited Windows forum-group trial observed downloaded output in seven topic folders.
+
+**Build scope** is Windows x64. The branch contains the source and build script. It does not include a portable ZIP or EXE. The local label 3.0.2-topic.3 is not an upstream release.
+
+Read the [English implementation guide](./README_TOPIC_EN.md) or [中文改版说明](./README_TOPIC.md) for setup, changed files, compatibility requirements and test details.
+
 Paste a Telegram message link into the web app to save photos, videos and files. You can also download channel history, send tasks to your own bot or upload files to cloud storage.
 
 **[Windows](#windows) · [Docker](#docker) · [Linux and macOS](#linux-and-macos) · [Source](#from-source) · [First download](#first-download) · [Upgrade to 3.0](https://github.com/tangyoha/telegram_media_downloader/wiki/Upgrade-3.0-EN) · [Guides](https://github.com/tangyoha/telegram_media_downloader/wiki/Home)**

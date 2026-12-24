@@ -24,6 +24,7 @@
 !module/pyrogram_extension.py
 !module/runtime_check.py
 !module/state_files.py
+!module/topic_folders.py
 !module/topic_scope.py
 !module/user_client.py
 !module/user_delivery.py

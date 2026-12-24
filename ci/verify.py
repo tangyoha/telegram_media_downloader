@@ -208,12 +208,13 @@ def build_bundle(folder, python, out, target, worker_sha):
     test_bundle(folder, python, archive, target, worker_sha)
 
 
-def test_bundle(folder, python, archive, target, worker_sha=None):
+def test_bundle(folder, python, archive, target, worker_sha=None, *, windows_profile=None):
     bundles.verify_checksum(archive)
     root = bundles.unpack(archive, folder / "TMD 测试 (local) & 100%!")
     exe = bundles.check_tree(root, target, worker_sha)
     run(exe, "--check-runtime", cwd=folder)
-    run(python, ROOT / "ci/web_smoke.py", "--exe", exe, cwd=folder)
+    profile = ("--windows-profile", windows_profile) if windows_profile else ()
+    run(python, ROOT / "ci/web_smoke.py", "--exe", exe, *profile, cwd=folder)
     run(python, ROOT / "ci/first_run_smoke.py", "--exe", exe, cwd=folder)
     print(f"Verified {archive.name} ({bundles.sha256(archive)})", flush=True)
 
