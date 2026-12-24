@@ -15,6 +15,11 @@ if TYPE_CHECKING:
     from module.user_message import UserMessage
 
 
+def caption_rank(anchor: int, mid: int) -> int:
+    """Prefer the nearest prior caption, then the first following one."""
+    return -mid if mid <= anchor else mid
+
+
 class CaptionJournal:
     """Remember known caption sources without persisting text or authorizing downloads."""
 
@@ -46,28 +51,21 @@ class CaptionJournal:
             db.executemany("DELETE FROM caption_sources WHERE route=? AND mid=?", settled)
 
     def observe(self, rows: Iterable[UserMessage]) -> None:
-        """Only a current, verified caption is a candidate for a future sibling."""
-        values = list(rows)
-        if not values:
+        """Reconcile each group before pruning candidates in observation order."""
+        groups: dict[tuple[int, str], list[UserMessage]] = {}
+        for m in rows:
+            groups.setdefault((self._topic(m), m.media_group_id), []).append(m)
+        if not groups:
             return
         with self.log.transaction():
-            db = self.log.db
-            db.executemany(
-                "DELETE FROM caption_sources WHERE route=? AND topic=? AND album=? AND provider=?",
-                ((self.route, self._topic(m), m.media_group_id, m.id) for m in values if not m.caption),
-            )
-            db.executemany(
-                "INSERT OR REPLACE INTO caption_sources VALUES(?,?,?,?,?)",
-                ((self.route, self._topic(m), m.media_group_id, m.id, m.id) for m in values if m.caption),
-            )
-            for message in values:
-                if not message.caption:
-                    self._bind(message)
-            # Keep a bounded overlap across scans, never evict a dependency.
-            db.execute(
-                """DELETE FROM caption_sources WHERE route=? AND mid=provider AND mid<(
-                       SELECT mid FROM caption_sources WHERE route=? AND mid=provider
-                       ORDER BY mid DESC LIMIT 1 OFFSET 99)""",
+            for (topic, album), members in groups.items():
+                self._observe_group(topic, album, members)
+            # REPLACE refreshes rowid even for an old message just read in a
+            # retry. Neither pinned sources nor unresolved targets count here.
+            self.log.db.execute(
+                """DELETE FROM caption_sources WHERE route=? AND mid=provider AND rowid<(
+                       SELECT rowid FROM caption_sources WHERE route=? AND mid=provider
+                       ORDER BY rowid DESC LIMIT 1 OFFSET 99)""",
                 (self.route, self.route),
             )
 
@@ -75,18 +73,36 @@ class CaptionJournal:
     def _topic(message: UserMessage) -> int:
         return message.message_thread_id if message.chat.is_forum else 0
 
-    def _bind(self, message: UserMessage) -> None:
-        # A verified sibling can precede its history page. Pin its dependency
-        # without adding it to the retry list or bypassing this run's limit.
-        mid = message.id
-        if mid not in self.retry and (mid < self.start or (self.end and mid > self.end)):
-            return
-        self.log.db.execute(
-            """INSERT OR REPLACE INTO caption_sources
-               SELECT route,topic,album,?,provider FROM caption_sources
-               WHERE route=? AND topic=? AND album=? AND (mid=provider OR mid=?)
-               ORDER BY CASE WHEN provider<=? THEN -provider ELSE provider END LIMIT 1""",
-            (mid, self.route, self._topic(message), message.media_group_id, mid, mid),
+    def _observe_group(self, topic: int, album: str, rows: list[UserMessage]) -> None:
+        db = self.log.db
+        key = (self.route, topic, album)
+        saved = dict(db.execute(
+            "SELECT mid,provider FROM caption_sources WHERE route=? AND topic=? AND album=?", key
+        ))
+        # Reconsider older targets when a later response supplies a caption.
+        # A missing row is not an edit. Only verified empty text revokes it.
+        fresh = [m.id for m in rows if m.caption]
+        empty = {m.id for m in rows if not m.caption}
+        providers = set(saved.values()).union(fresh) - empty - {0}
+        targets = {mid for mid, provider in saved.items() if mid != provider}
+        targets.update(
+            mid for mid in empty
+            if mid in self.retry or (mid >= self.start and (not self.end or mid <= self.end))
+        )
+        updates = [(mid, mid) for mid in fresh]
+        for mid in targets.difference(fresh):
+            # Zero marks an already-authorized retry seen before its provider.
+            # It neither grants admission nor forces a retry on a truly empty album.
+            provider = min(providers, key=lambda n: caption_rank(mid, n), default=0)
+            if provider or mid in self.retry:
+                updates.append((mid, provider))
+        db.executemany(
+            "DELETE FROM caption_sources WHERE route=? AND mid=?",
+            ((self.route, mid) for mid in saved if mid in empty or saved[mid] in empty),
+        )
+        db.executemany(
+            "INSERT OR REPLACE INTO caption_sources VALUES(?,?,?,?,?)",
+            ((*key, mid, provider) for mid, provider in updates),
         )
 
     def expected(self, message: UserMessage) -> int | None:
@@ -96,7 +112,7 @@ class CaptionJournal:
             """SELECT provider FROM caption_sources WHERE route=? AND topic=? AND album=? AND mid=?""",
             (self.route, self._topic(message), message.media_group_id, message.id),
         ).fetchone()
-        return row[0] if row else None
+        return row[0] if row and row[0] else None
 
 
 class AlbumJournal:

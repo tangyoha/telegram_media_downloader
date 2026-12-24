@@ -7,7 +7,7 @@ from collections import deque
 from typing import TYPE_CHECKING, AsyncIterator, Awaitable, Iterable
 from dataclasses import dataclass, field
 
-from module.album_journal import CaptionJournal
+from module.album_journal import CaptionJournal, caption_rank
 from module.topic_scope import caption_key, eligible, in_source
 from module.user_message import UserMessage
 from utils.format import validate_title
@@ -250,10 +250,6 @@ async def album_context(
     return _provider(node, album, rows[0], local_download=False)
 
 
-def _rank(anchor: int, mid: int) -> int:
-    return -mid if mid <= anchor else mid
-
-
 def _provider(
     node: TaskNode, album: Iterable[UserMessage], message: UserMessage, *, local_download: bool
 ) -> UserMessage | None:
@@ -263,7 +259,7 @@ def _provider(
     if local_download:
         # Pick the nearest preceding caption, then the first later one.
         anchor = message.id
-        album = sorted(album, key=lambda m: _rank(anchor, m.id))
+        album = sorted(album, key=lambda m: caption_rank(anchor, m.id))
     return next(
         (
             m for m in album
@@ -323,7 +319,7 @@ async def resolve_caption(
         ):
             # A short snapshot cannot turn a known missing caption into an
             # empty caption. Only a higher-priority provider can supersede it.
-            if not provider or _rank(message.id, provider.id) > _rank(message.id, expected):
+            if not provider or caption_rank(message.id, provider.id) > caption_rank(message.id, expected):
                 raise MissingAlbumMember
         if provider:
             message.download_caption = provider.caption

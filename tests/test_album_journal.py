@@ -115,6 +115,39 @@ class AlbumJournalTests(IpcFixture):
         self.assertFalse(self.sent())
         self.assertEqual(self.pending(), [8, 9])
 
+    async def test_old_caption_candidates_survive_newer_ids_and_split_retries(self) -> None:
+        self.rule(last_read_message_id=50, end_message_id=180, download_filter="caption == 'ok' && id == 41")
+        self.app.assign_app_data({"chat": [dict(chat_id="source", ids_to_retry=list(range(8, 42)))]})
+        self.engine.content = [row(i, group_id=str(500 + i)) for i in range(50, 150)]
+        await self.scan()
+        a, b = row(39, group_id="42", text="ok"), row(41, group_id="42", text="")
+        self.engine.content = [b]
+        self.engine.messages.side_effect = [[None] * 31 + [a], [None, b], [None]]
+        self.assertIn(41, (await self.scan()).ids_to_retry)
+        await self.client.stop()
+        await self.connected()
+        self.app.load_config()
+        self.engine.content = [b]
+        self.assertIn(41, (await self.scan()).ids_to_retry)
+        self.engine.content.insert(0, a)
+        await md.download_all_chat(self.client)
+        message, node = md.queue.get_nowait()
+        self.assertEqual(message.id, 41)
+        await md.consume_download(self.client, message, node)
+        md.queue.task_done()
+        self.assertTrue(md.queue.empty())
+
+    async def test_retry_target_binds_a_later_provider_before_a_third_page_timeout(self) -> None:
+        self.rule(last_read_message_id=73, end_message_id=73, download_filter="caption == 'ok' && id == 39")
+        self.app.assign_app_data({"chat": [dict(chat_id="source", ids_to_retry=list(range(8, 73)))]})
+        self.app.update_config()
+        a, b = row(39, group_id="42", text=""), row(40, group_id="42", text="ok")
+        self.engine.messages.side_effect = [[None] * 31 + [a], [b] + [None] * 31, TimeoutError()]
+        await self.scan()
+        db = self.client.journal.db
+        self.assertEqual(list(db.execute("SELECT provider FROM caption_sources WHERE mid=39")), [(40,)])
+        self.assertTrue(md.queue.empty())
+
     async def test_unverified_retry_page_never_reaches_the_observer(self) -> None:
         seen: list[list[UserMessage]] = []
         first = row(8, group_id="42")
