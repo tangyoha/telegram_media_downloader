@@ -976,6 +976,12 @@ class WebFilterTests(IpcFixture):
             with self.assertRaises(WebError):
                 await self.produce(msg=8, archive=bad)
 
+    def test_archive_defaults_match_valid_requests_without_rewriting_yaml(self):
+        parts = ["chat_title", "media_type", "chat_title"]
+        doc = settings(file_path_prefix=list(parts))
+        self.assertEqual(_view(doc)["dir"], ["chat_title", "media_type"])
+        self.assertEqual(doc["file_path_prefix"], parts)
+
     def test_archive_settings_are_opt_in(self):
         doc = settings()
         original = doc.copy()

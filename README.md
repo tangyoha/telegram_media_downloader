@@ -148,6 +148,8 @@ With web management enabled, `sessions/user-v2.db` stores download history per a
 
 Configured tasks show a separate pending retry count when an earlier message cannot be read or an album or file is confirmed missing before delivery. The scan continues without counting these messages as processed. Download history preserves the count for each run. The next run of that configuration reads the messages and applies the filters again. For pending album uploads, `retry_albums` in `data.yaml` tracks the known members so the app can wait for the whole group. Manual Web and Bot tasks leave the configuration’s retries unchanged.
 
+The `end_message_id` limit also applies to earlier retries. Lowering it keeps out-of-range items pending until you raise the limit again. Album uploads wait for all known members. Local downloads use the message's own caption for filters and file names. If it is empty, the app looks for the nearest earlier caption in the same album and topic, then the first later one. Both `caption` and `message_caption` read that text. Looking up a caption never queues the other files.
+
 New retries store the numeric source and destination in `retry_route` in `data.yaml`. A null destination indicates a local download. Pending album uploads retain the album ID even if only one member was visible. Switching either peer or changing to downloads only pauses the rule until the original route is restored. Legacy plain `ids_to_retry` lists follow the current configuration. For old `retry_albums` without a route, stop the app and back up `data.yaml`. Confirm both original IDs before adding `retry_route: [numeric_source_id, numeric_destination_id]` to the matching chat entry. Leave it paused if unsure. If all members of a legacy album are unavailable, new albums wait until the original group can be identified. Standalone messages can still go through.
 
 `caption` filters read the original caption, including URLs and line breaks. File names still replace unsafe path characters. Update any expressions that relied on underscores replacing punctuation.
@@ -158,7 +160,7 @@ An rclone dry run does not count as a successful upload. The app skips existing 
 
 Choose an entire channel in the new download dialog and enter a forum group. Search topics by name or ID and select across pages. Enter `2026` to match titles containing those digits as well as topic ID 2026. Enter `#2026` to look up the ID alone. All topics are included by default. Combine a selection with other download filters. If Telegram cannot list topics, enter IDs manually. Single messages use their source topic.
 
-Enable topic folders for one task, or change the default layout in settings. Topic folders are off by default. This example produces paths such as `Photography/Landscapes (42)/2026_12/`. Ordinary channels skip the topic level.
+Each Web download keeps the directory order and topic naming mode confirmed at creation, even if you later change the defaults. Enable topic folders for one task, or change the default layout in settings. Topic folders are off by default. This example produces paths such as `Photography/Landscapes (42)/2026_12/`. Ordinary channels skip the topic level.
 
 ```yaml
 file_path_prefix: [chat_title, topic, media_datetime]

@@ -10,13 +10,6 @@ export const archiveDefaults = (settings) => ({
   mode: settings.topicMode || 'both',
 });
 
-export function archiveOverride(archive, defaults) {
-  return archive.order.join('|') !== defaults.order.join('|') ||
-    (archive.order.includes('topic') && archive.mode !== defaults.mode)
-    ? archive
-    : undefined;
-}
-
 // These are illustrative paths, never a list of downloaded files.
 export function archiveExample(value, settings, source, t) {
   const { order, mode } = value;

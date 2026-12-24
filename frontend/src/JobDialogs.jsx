@@ -7,7 +7,7 @@ import { isMessageId } from './filterRules';
 import { parseMessageLink, peerOK } from './settingsModel';
 import { FilterField, summary } from './DownloadFilter';
 import { TaskTopics, useTopics } from './TopicPicker';
-import { archiveDefaults, archiveOverride } from './ArchiveEditor';
+import { archiveDefaults } from './ArchiveEditor';
 
 const kinds = [
   ['download', 'kind.newDownload', Download],
@@ -58,11 +58,10 @@ export function NewTask({
   const source = parsed?.peer || value;
   const saved = d && source && settings.chats?.find((c) => normalize(c.id) === normalize(source));
   const topics = useTopics(d ? source : '');
-  const defaults = archiveDefaults(settings);
   const archive =
     archiveChoice.value && normalize(archiveChoice.peer) === normalize(source)
       ? archiveChoice.value
-      : defaults;
+      : archiveDefaults(settings);
   const changedSource = rulePeer && normalize(rulePeer) !== normalize(source) && /\btopic_id\b/.test(filter);
   const issue =
     !parsed && !peerOK(value)
@@ -93,7 +92,8 @@ export function NewTask({
             ...(d ? {} : { dest: peer, mode, confirm: true }),
           };
     if (d && filter) body.filter = filter;
-    if (d && archiveOverride(archive, defaults)) body.archive = archive;
+    // The running worker may still have the defaults from before the last save.
+    if (d) body.archive = archive;
     const fingerprint = JSON.stringify(body);
     if (last.current?.fingerprint !== fingerprint) last.current = { key: requestKey(), fingerprint };
     create({ ...body, key: last.current.key });

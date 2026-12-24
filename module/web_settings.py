@@ -133,6 +133,7 @@ def _view(doc):
     app = Application("", "", runtime=False)
     app.assign_config(doc)
     proxy = app.proxy
+    archive = archive_spec(app)
     p = dict(DIRECT)
     if proxy:
         p.update(
@@ -162,8 +163,8 @@ def _view(doc):
         formats={k: ", ".join(app.file_formats.get(k) or ["all"]) for k in FILE_TYPES},
         keep=not app.after_upload_telegram_delete,
         txt=app.enable_download_txt,
-        dir=list(app.file_path_prefix),
-        topicMode=archive_spec(app)["mode"],
+        dir=archive["order"],
+        topicMode=archive["mode"],
         name=list(app.file_name_prefix),
         sep=app.file_name_prefix_split,
         date=app.date_format,

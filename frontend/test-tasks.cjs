@@ -78,6 +78,14 @@ module.exports = async function taskEdges({ page, visible, snap, languages }) {
       done();
     };
   };
+  // The user has saved new defaults but the worker still runs the old config.
+  const savedOrder = ['chat_title', 'topic', 'media_datetime'];
+  await page.route('**/api/settings', async (route) => {
+    const response = await route.fetch();
+    const json = await response.json();
+    Object.assign(json.settings, { dir: savedOrder, topicMode: 'id' });
+    await route.fulfill({ response, json: { ...json, restart: true } });
+  }, { times: 1 });
   let release = hold();
   await page.reload();
   await ui('.create-button:disabled').waitFor();
@@ -294,6 +302,7 @@ module.exports = async function taskEdges({ page, visible, snap, languages }) {
   failRead = false;
   await ui('.details').waitFor();
   assert.equal(writes.filter((d) => d.kind === 'download').length, 1);
+  assert.deepEqual(writes.find((d) => d.kind === 'download').archive, { order: savedOrder, mode: 'id' });
   assert.equal(writes.filter((d) => d.action === 'retry').length, 2);
   await btn('关闭详情').click();
   await page.setViewportSize({ width: 360, height: 740 });
