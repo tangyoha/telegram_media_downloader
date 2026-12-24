@@ -63,15 +63,24 @@ class PausedAliasTests(_HistoryFixture):
         self.addCleanup(set_download_state, get_download_state())
         await super().asyncSetUp()
 
-    async def paused_aliases(self) -> tuple[Job, Job]:
+    async def resolving_aliases(self) -> tuple[Job, Job, asyncio.Event]:
         resolving, proceed = asyncio.Event(), asyncio.Event()
-        transferring, pause = asyncio.Event(), asyncio.Event()
 
         async def resolve(key: str | int, **kwargs: Any) -> dict:
             if key == "source":
                 resolving.set()
                 await proceed.wait()
             return self.engine.resolve(key, **kwargs)
+
+        self.engine.resolve_chat.side_effect = resolve
+        link = await self.create(**self.link)
+        await asyncio.wait_for(resolving.wait(), 2)
+        self.pause(link)
+        numeric = self.tasks.jobs[(await self.retry_history())["ids"][0]]
+        return link, numeric, proceed
+
+    async def paused_aliases(self) -> tuple[Job, Job]:
+        transferring, pause = asyncio.Event(), asyncio.Event()
 
         async def transfer(*args: Any, **kwargs: Any) -> Any:
             if transferring.is_set():
@@ -82,7 +91,6 @@ class PausedAliasTests(_HistoryFixture):
             self.assertTrue(kwargs["cancelled"]())
             raise DownloadCancelled("cancelled")
 
-        self.engine.resolve_chat.side_effect = resolve
         self.engine.download.side_effect = transfer
         self.queue = self.app.web_transfers = WebTransfers(
             1, lambda message, node: md.consume_download(self.client, message, node)
@@ -90,10 +98,7 @@ class PausedAliasTests(_HistoryFixture):
         self.worker = asyncio.create_task(self.queue.run())
         self.addAsyncCleanup(self.close_worker)
         async with asyncio.timeout(2):
-            link = await self.create(**self.link)
-            await resolving.wait()
-            self.pause(link)
-            numeric = self.tasks.jobs[(await self.retry_history())["ids"][0]]
+            link, numeric, proceed = await self.resolving_aliases()
             await numeric.runner
             await transferring.wait()
             self.pause(numeric)
@@ -176,6 +181,25 @@ class PausedAliasTests(_HistoryFixture):
         self.assertEqual(numeric.state, "done")
         self.assertEqual(numeric.node.success_download_task, 1)
 
+    async def test_numeric_resume_joins_resolved_link_before_numeric_lookup(self) -> None:
+        link, numeric, proceed = await self.resolving_aliases()
+        self.pause(numeric)
+        proceed.set()
+        await asyncio.sleep(0)
+        self.assertEqual(link.node.source_id, SRC)
+        self.assertIsNone(numeric.node.source_id)
+        self.assertEqual((await self.resume(numeric))["id"], numeric.id)
+        self.assertNotIn(link.id, self.tasks.jobs)
+        self.tasks.requests.clear()
+        self.engine.resolve_chat.reset_mock()
+        self.assertIs(await self.create(**self.link), numeric)
+        self.engine.resolve_chat.assert_not_awaited()
+        await asyncio.wait_for(asyncio.gather(link.runner, numeric.runner), 2)
+        self.assertEqual(md.queue.qsize(), 1)
+        await md.consume_download(self.client, *md.queue.get_nowait())
+        self.engine.download.assert_awaited_once()
+        self.assertIsNone(self.client.journal.db.execute("SELECT 1 FROM web_downloads").fetchone())
+
     async def test_distinct_resolved_name_does_not_resume_a_paused_candidate(self) -> None:
         link = await self.create(link="https://t.me/target/8")
         self.pause(link)
@@ -192,19 +216,7 @@ class PausedAliasTests(_HistoryFixture):
         self.assertEqual(md.queue.qsize(), 2)
 
     async def test_pending_resume_does_not_override_a_newer_pause(self) -> None:
-        resolving, proceed = asyncio.Event(), asyncio.Event()
-
-        async def resolve(key: str | int, **kwargs: Any) -> dict:
-            if key == "source":
-                resolving.set()
-                await proceed.wait()
-            return self.engine.resolve(key, **kwargs)
-
-        self.engine.resolve_chat.side_effect = resolve
-        link = await self.create(**self.link)
-        await asyncio.wait_for(resolving.wait(), 2)
-        self.pause(link)
-        numeric = self.tasks.jobs[(await self.retry_history())["ids"][0]]
+        link, numeric, proceed = await self.resolving_aliases()
         await numeric.runner
         self.pause(numeric)
         self.engine.resolve_chat.reset_mock()

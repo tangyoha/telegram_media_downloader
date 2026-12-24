@@ -510,7 +510,10 @@ class TaskRegistry:
         self.jobs.pop(job.id, None)
 
     def _join_unstarted(self, job: Job, *, resume: bool = False) -> Job | None:
-        other = self._matching_job(job.fingerprint, job.resolved, exclude=job)
+        # Numeric requests already identify the route while their lookup is pending.
+        if job.node.source_id is None and isinstance(job.request["peer"], str):
+            return None
+        other = self._matching_job(job.fingerprint, job.resolved or job.fingerprint, exclude=job)
         if not other or (job.pending and not other.pending):
             return None
         # Either row may receive the resume. Retire only a resolved name
@@ -992,7 +995,7 @@ class TaskRegistry:
         elif job.kind == "listen" and job.source == "web":
             self.listeners.pause(node, action == "pause")
         else:
-            if action == "resume" and job.pending and node.source_id is not None:
+            if action == "resume" and job.pending:
                 joined = self._join_unstarted(job, resume=True)
                 if joined:
                     return {"ok": True, "id": joined.id}
