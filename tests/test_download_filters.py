@@ -705,6 +705,26 @@ class WebFilterTests(IpcFixture):
             (store.owner, SRC, topic, mode, folder, folder.casefold()),
         )
 
+    async def test_stop_while_reserving_a_text_folder_skips_the_write(self):
+        self.forum()
+        self.engine.content = [forum_row(8, 42, kind=None, text="own")]
+        self.app.enable_download_txt = True
+        job = await self.produce(
+            range="channel", confirm=True, archive=dict(mode="id", order=["topic"])
+        )
+        prepare = md.prepare_topic
+
+        async def stop_on_reserve(*args, **kwargs):
+            await prepare(*args, **kwargs)
+            if kwargs.get("reserve"):
+                self.tasks.control(dict(action="stop", id=job.id, version=job.snapshot()["version"]))
+
+        with patch.object(md, "prepare_topic", stop_on_reserve):
+            await self.drain()
+        self.assertEqual(job.state, "stopped")
+        self.assertFalse(any(Path(self.app.save_path).rglob("*.txt")))
+        self.assertEqual(sum(job.snapshot()["results"].values()), 0)
+
     async def test_folder_failure_stops_text_and_media_until_retry(self):
         self.forum()
         self.legacy_folder(5, "Topic_42")

@@ -359,7 +359,7 @@ async def run_upload_history(client, app, node, rule, download, save_text):
     async for fragment in batches(scan.rows(client)):
         if await stopped():
             return
-        rows = await scan.assemble(client, fragment)
+        rows = await scan.assemble(client, fragment, stopped)
         if rows is None or await stopped():
             return
         if not scan.ready(rows):
@@ -370,6 +370,8 @@ async def run_upload_history(client, app, node, rule, download, save_text):
                 client, app, node, rows, verify_missing=True, check_tail=True, retry_ids=scan.ids
             )
         except MissingAlbumMember as exc:
+            if await stopped():
+                return
             defer(exc.unread)
             continue
         states = {row.id: DownloadStatus.SkipDownload for row in rows}
@@ -403,6 +405,8 @@ async def run_upload_history(client, app, node, rule, download, save_text):
                 state, _ = result
             elif row.text and app.enable_download_txt:
                 await prepare_topic(client, app, node, row, reserve=True)
+                if await stopped():
+                    return
                 state, _ = await save_text(app, node.chat_id, row)
             if state not in (
                 DownloadStatus.SuccessDownload,

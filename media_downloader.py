@@ -366,6 +366,10 @@ async def download_task(
         and message.text
         and not message.media
     ):
+        # Reserving a forum folder can await Telegram after the dequeue check.
+        await node.wait_resume()
+        if not app.is_running or node.is_stop_transmission:
+            return
         download_status, file_name = await save_msg_to_file(
             app, node.chat_id, message, web_job=node.web_job
         )

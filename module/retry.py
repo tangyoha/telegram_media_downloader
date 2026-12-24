@@ -42,7 +42,25 @@ def load_retry_context(row, ids_to_retry):
             raise ConfigError("Invalid pending album identity")
         remaining.difference_update(ids)
         albums[key] = tuple(group)
-    return tuple(route) if route else None, albums
+    # Hints only constrain an already-pending upload. They are never sent
+    # without a real read, identity check and the matching pending members.
+    gaps = row.get("retry_album_gaps", {})
+    if not isinstance(gaps, dict):
+        raise ConfigError("Invalid pending album gaps")
+    used = set(ids_to_retry)
+    waiting = {}
+    for key, values in gaps.items():
+        ids = retry_ids(values)
+        members = albums.get(key)
+        if (
+            not route or not isinstance(key, str) or not members or not ids
+            or ids & used or min(ids) <= min(members)
+            or len(members) + len(ids) > 10 or sorted(ids) != values
+        ):
+            raise ConfigError("Invalid pending album gap")
+        waiting[key] = ids
+        used.update(ids)
+    return tuple(route) if route else None, albums, waiting
 
 
 def save_retry_context(rule, row, completed):
@@ -64,6 +82,11 @@ def save_retry_context(rule, row, completed):
     for album, group in list(rule.retry_albums.items()):
         if not unfinished_ids.issuperset(group):
             del rule.retry_albums[album]
+            rule.retry_album_gaps.pop(album, None)
+    if rule.retry_album_gaps:
+        row["retry_album_gaps"] = {k: sorted(ids) for k, ids in rule.retry_album_gaps.items()}
+    else:
+        row.pop("retry_album_gaps", None)
     if rule.retry_albums:
         row["retry_albums"] = [
             dict(group_id=album, ids=list(group)) if isinstance(album, str) else list(group)
@@ -96,6 +119,8 @@ class RetryScan:
         )
         self._albums = rule.retry_albums
         self._group = {mid: key for key, members in self._albums.items() for mid in members}
+        self._gaps = rule.retry_album_gaps
+        self._group.update((mid, key) for key, ids in self._gaps.items() for mid in ids)
         self._legacy = {key for key in self._albums if isinstance(key, int)}
         self._checked_legacy = False
         self._waiting = {}
@@ -113,7 +138,12 @@ class RetryScan:
         """Older IDs are explicit reads. History alone admits new members."""
         node = self.node
         in_range = {mid for mid in self.ids if not node.end_offset_id or mid <= node.end_offset_id}
-        older = sorted(mid for mid in in_range if mid < self.cursor)
+        # A skipped history position can be checked directly on a later run.
+        # Ahead of the cursor, only history can admit it, subject to limit.
+        older = sorted(
+            mid for mid in self.ids.union(self._group)
+            if mid < self.cursor and (not node.end_offset_id or mid <= node.end_offset_id)
+        )
         if older:
             logger.info("{}...", _t("Downloading files failed during last run"))
         for start in range(0, len(older), 128):
@@ -171,7 +201,7 @@ class RetryScan:
             elif key != album:
                 raise ValueError("source_changed")
 
-    async def assemble(self, client, fragment):
+    async def assemble(self, client, fragment, stopped):
         """Join actual reads across gaps, retry pages and the history boundary."""
         # Once an expected member has been skipped, this scan cannot complete
         # its group. Keep the checkpoint and release the buffered messages.
@@ -196,8 +226,7 @@ class RetryScan:
                 and (not end or mid <= end)
             )
             for start in range(0, len(later), 128):
-                await self.node.wait_resume()
-                if self.node.is_stop_transmission:
+                if await stopped():
                     return None
                 await self._lookup(client, later[start : start + 128])
         _, waiting = self._waiting.pop(album, (None, []))
@@ -211,18 +240,29 @@ class RetryScan:
         if not album:
             return True
         ids = {row.id for row in rows}
-        return not self._legacy and ids.issuperset(self._albums.get(album, ()))
+        return (
+            not self._legacy and ids.issuperset(self._albums.get(album, ()))
+            and ids.issuperset(self._gaps.get(album, ()))
+        )
 
     def defer(self, rows, unread=()):
-        """Only scanned IDs and earlier pending IDs may reach data.yaml."""
+        """Keep unscanned siblings separate from admitted retry IDs."""
         album = rows[0].media_group_id
         ids = {row.id for row in rows}
         if album:
-            previous = self.ids.intersection(unread)
-            if any(self._group.get(mid, album) != album for mid in previous):
+            if any(self._group.get(mid, album) != album for mid in unread):
                 raise ValueError("source_changed")
-            self._remember(album, ids | previous)
-            missing = set(self._albums[album]).union(unread) - ids
+            known = ids.union(self._albums.get(album, ()), self.ids.intersection(unread))
+            gaps = set(unread).union(self._gaps.get(album, ())) - known
+            if len(known) + len(gaps) > 10 or (gaps and min(gaps) <= min(known)):
+                raise ValueError("source_changed")
+            self._remember(album, known)
+            if gaps:
+                self._gaps[album] = gaps
+                self._group.update(dict.fromkeys(gaps, album))
+            else:
+                self._gaps.pop(album, None)
+            missing = known.union(gaps) - ids
             # Hold messages only while a later read could complete the group.
             # A sibling seen only in the album snapshot is never a candidate.
             next_id = min(missing, default=None)

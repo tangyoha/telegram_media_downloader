@@ -6,7 +6,7 @@ from uuid import uuid4
 import media_downloader as md
 from module import bot
 from module.web_tasks import TaskRegistry
-from tests.test_user_ipc import IpcFixture, SRC, row
+from tests.test_user_ipc import Error, IpcFixture, SRC, row
 
 
 class AlbumResolutionTests(IpcFixture):
@@ -87,6 +87,31 @@ class AlbumResolutionTests(IpcFixture):
         self.engine.album.side_effect = lambda *_: [
             first, dict(edited, text="old", edit_date=1), last
         ]
+        await md.download_all_chat(self.client)
+        self.assertTrue(self.app.download_failed)
+        self.assertTrue(md.queue.empty())
+
+    async def test_unreadable_anchor_does_not_hide_a_later_caption(self):
+        rule = self.rule(last_read_message_id=9, download_filter="caption == 'own'")
+        self.app.assign_app_data({"chat": [dict(chat_id="source", ids_to_retry=[8])]})
+        self.engine.content = [
+            row(8, group_id="A", text=""), row(9, group_id="A", text="own"),
+            row(10, group_id="A", text=""), row(11, text="own"),
+        ]
+        self.engine.album.side_effect = Error("no_album")
+        await md.download_all_chat(self.client)
+        await self.drain()
+        self.assertEqual(rule.node.pending_retry_ids, {8})
+        self.assertEqual([c.args[1] for c in self.engine.download.await_args_list], [9, 10, 11])
+        self.engine.album.assert_awaited_once()
+
+    async def test_new_snapshot_cannot_replace_an_already_read_caption(self):
+        self.rule(download_filter="id == 11 && caption == 'old'")
+        first = row(8, group_id="A", text="new", edit_date=2)
+        middle = row(9, group_id="A", text="")
+        last = row(11, group_id="A", text="")
+        self.engine.content = [first, middle, last]
+        self.engine.album.side_effect = lambda *_: [dict(first, text="old", edit_date=1), middle, last]
         await md.download_all_chat(self.client)
         self.assertTrue(self.app.download_failed)
         self.assertTrue(md.queue.empty())

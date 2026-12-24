@@ -1,7 +1,7 @@
 """Verified album reads shared by user downloads and delivery."""
 
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from module.topic_scope import caption_key, eligible, in_source
 from module.user_message import UserMessage
@@ -18,9 +18,9 @@ class MissingAlbumMember(Exception):
 
 @dataclass
 class _Album:
-    previous: UserMessage | None = None
+    seen: list[UserMessage] = field(default_factory=list)
     snapshot: dict[int, UserMessage] | None = None
-    missing: bool = False
+    missing: int | None = None
 
 
 class AlbumScan:
@@ -100,9 +100,11 @@ async def album_context(
         seen = {row.id for row in rows}
         unread = [
             m.id for m in album
-            if (m.id >= node.start_offset_id or m.id in retry_ids)
+            # Old retries remain part of the group even beyond a lowered end.
+            if (m.id in retry_ids or (
+                m.id >= node.start_offset_id and (not node.end_offset_id or m.id <= node.end_offset_id)
+            ))
             and m.id not in seen
-            and (not node.end_offset_id or m.id <= node.end_offset_id)
             and in_source(node, m)
         ]
         if unread:
@@ -147,24 +149,33 @@ async def resolve_caption(client, app, node, message, expression, *, scan=None):
                 return None
 
     group = scan.group(node, message) if scan else _Album()
-    if group.missing:
+    # An unavailable anchor only explains the following uncaptioned run.
+    # A new caption is usable on its own, even if an earlier retry failed.
+    if not message.caption and group.missing == message.id - 1:
+        group.missing = message.id
         raise MissingAlbumMember
     # Only consecutive IDs prove there is no unseen caption between rows.
-    previous = group.previous
+    previous = group.seen[-1] if group.seen else None
     if group.snapshot is None and previous and previous.id + 1 == message.id:
         message.download_caption = message.caption or previous.download_caption
     elif group.snapshot is not None or not message.caption:
         try:
+            # Validate every previously seen member when taking the first
+            # snapshot. The previous row may itself have inherited its text.
             album = await _verified_album(
-                client, node, [message], verify_missing=scan is not None, cache=group
+                client, node, [message, *group.seen], verify_missing=scan is not None, cache=group
             )
+            group.seen.clear()
         except MissingAlbumMember:
-            group.missing = True
+            group.missing = message.id
             raise
         provider = _provider(node, album, message, local_download=True)
         if provider:
             message.download_caption = provider.caption
-    group.previous = message
+    if group.snapshot is None:
+        if len(group.seen) >= 10:
+            raise ValueError("invalid_album")
+        group.seen.append(message)
     if scan and message.download_caption:
         app.set_caption_name(
             caption_key(node.chat_id, message), message.media_group_id,

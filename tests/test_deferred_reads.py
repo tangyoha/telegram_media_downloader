@@ -285,6 +285,28 @@ class DeferredReads(IpcFixture):
         self.assertEqual(self.sent(), [[4, 5], [8, 9]])
         self.assertFalse(self.reload().ids_to_retry)
 
+    async def test_shutdown_stops_legacy_album_lookahead_between_pages(self):
+        self.rule(upload_telegram_chat_id=DST, end_message_id=0)
+        ids = list(range(10, 140))
+        self.app.assign_app_data({"chat": [dict(
+            chat_id="source", ids_to_retry=ids, retry_route=[SRC, DST],
+            retry_albums=[ids[i:i + 2] for i in range(0, len(ids), 2)],
+        )]})
+        self.engine.content = [row(8, group_id="A"), row(9)]
+
+        def shutdown_after_page(peer, batch):
+            if batch[-1] == ids[127]:
+                self.app.is_running = False
+            return self.engine.lookup_ids(peer, batch)
+
+        self.engine.messages.side_effect = shutdown_after_page
+        await md.download_all_chat(self.client)
+        self.assertFalse(self.app.download_failed)
+        self.assertEqual(self.sent(), [])
+        self.assertEqual(
+            [mid for call in self.engine.messages.await_args_list for mid in call.args[1]], ids[:128]
+        )
+
     async def test_legacy_missing_group_waits_before_claiming_a_new_member(self):
         self.rule(upload_telegram_chat_id=DST, last_read_message_id=10)
         self.app.assign_app_data({"chat": [dict(
@@ -375,11 +397,70 @@ class DeferredReads(IpcFixture):
         self.assertEqual(saved.retry_albums, {"A": (8,)})
         self.assertEqual(saved.retry_route, (SRC, DST))
 
+    async def test_stop_during_album_gap_lookup_does_not_checkpoint(self):
+        rule = self.rule(upload_telegram_chat_id=DST)
+        self.engine.content = [row(8, group_id="A"), row(9), row(10, group_id="A")]
+
+        async def stop_on_lookup(chat, mid):
+            rule.node.stop_transmission()
+            return self.engine.group(chat, mid)
+
+        self.engine.album.side_effect = stop_on_lookup
+        await md.download_all_chat(self.client)
+        self.assertEqual(self.sent(), [])
+        self.assertFalse(rule.node.pending_retry_ids)
+        self.assertFalse(rule.finish_task)
+        self.assertFalse(self.reload().ids_to_retry)
+
+    async def test_snapshot_gap_is_not_an_admission_and_survives_paging(self):
+        self.rule(upload_telegram_chat_id=DST, limit=2)
+        first, last = row(8, group_id="A"), row(10, group_id="A")
+        self.engine.content = [first, row(9), last, row(11)]
+        await md.download_all_chat(self.client)
+        saved = self.reload()
+        self.assertEqual(saved.ids_to_retry, [8])
+        self.assertEqual(self.sent(), [[9]])
+        self.engine.messages.assert_not_awaited()
+
+        # The next page and the album API both temporarily lose member 10.
+        self.engine.content = [first, row(9), row(11)]
+        await md.download_all_chat(self.client)
+        saved = self.reload()
+        self.assertEqual(self.sent(), [[9], [11]])
+        self.assertEqual(saved.last_read_message_id, 12)
+        self.assertEqual(saved.ids_to_retry, [8])
+
+        self.engine.content.insert(2, last)
+        await md.download_all_chat(self.client)
+        self.assertEqual(self.sent(), [[9], [11], [8, 10]])
+        self.assertFalse(self.reload().ids_to_retry)
+
+    async def test_snapshot_only_member_missed_by_history_does_not_split_delivery(self):
+        self.rule(upload_telegram_chat_id=DST)
+        first, last = row(8, group_id="A"), row(10, group_id="A")
+        self.engine.content = [first, row(9), row(11)]
+        self.engine.album.side_effect = lambda *_: [first, last]
+        await md.download_all_chat(self.client)
+        self.assertEqual(self.reload().ids_to_retry, [8])
+        self.assertEqual(self.sent(), [[9], [11]])
+        self.engine.messages.assert_not_awaited()
+        self.engine.content.insert(2, last)
+        await md.download_all_chat(self.client)
+        self.assertEqual(self.sent(), [[9], [11], [8, 10]])
+        self.assertFalse(self.reload().ids_to_retry)
+
+    async def test_shorter_end_keeps_plain_retry_album_together(self):
+        await self.check_shorter_end({})
+
     async def test_shorter_end_keeps_outside_retries_and_does_not_split_an_album(self):
+        await self.check_shorter_end(dict(
+            retry_route=[SRC, DST], retry_albums=[dict(group_id="A", ids=[8, 10])]
+        ))
+
+    async def check_shorter_end(self, context):
         self.rule(upload_telegram_chat_id=DST, last_read_message_id=13, end_message_id=9)
         self.app.assign_app_data({"chat": [dict(
-            chat_id="source", ids_to_retry=[8, 9, 10, 11], retry_route=[SRC, DST],
-            retry_albums=[dict(group_id="A", ids=[8, 10])],
+            chat_id="source", ids_to_retry=[8, 9, 10, 11], **context,
         )]})
         self.engine.content = [row(8, group_id="A"), row(9), row(10, group_id="A"), row(11)]
         await md.download_all_chat(self.client)
@@ -664,6 +745,25 @@ class DeferredReads(IpcFixture):
                 self.app.assign_app_data(
                     {"chat": [dict(chat_id="source", ids_to_retry=[4, 5, 6], retry_albums=groups)]}
                 )
+
+        for gaps in (False, {"A": [4]}, {"A": [2]}, {"B": [5]}, {"A": [5, 5]}, {"A": [True]}):
+            with self.subTest(gaps=gaps), self.assertRaises(ConfigError):
+                self.app.assign_app_data({"chat": [dict(
+                    chat_id="source", ids_to_retry=[4], retry_route=[SRC, DST],
+                    retry_albums=[dict(group_id="A", ids=[4])], retry_album_gaps=gaps,
+                )]})
+
+    async def test_album_gap_requires_the_pinned_group_on_a_later_read(self):
+        self.rule(upload_telegram_chat_id=DST, last_read_message_id=12)
+        self.app.assign_app_data({"chat": [dict(
+            chat_id="source", ids_to_retry=[8], retry_route=[SRC, DST],
+            retry_albums=[dict(group_id="A", ids=[8])], retry_album_gaps={"A": [10]},
+        )]})
+        self.engine.content = [row(8, group_id="A"), row(10, group_id="B")]
+        await md.download_all_chat(self.client)
+        self.assertTrue(self.app.download_failed)
+        self.assertEqual(self.sent(), [])
+        self.assertEqual(self.reload().ids_to_retry, [8])
 
     async def test_bot_listener_stops_at_maximum_after_restart(self):
         end = 2**31 - 1

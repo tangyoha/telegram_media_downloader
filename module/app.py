@@ -373,6 +373,7 @@ class ChatDownloadConfig:
         # Telegram album IDs are strings. Legacy member lists use the first
         # numeric message ID until the album can be identified on a retry.
         self.retry_albums: dict[str | int, tuple[int, ...]] = {}
+        self.retry_album_gaps: dict[str, set[int]] = {}
         self.retry_route: tuple[int, int | None] | None = None
         self.last_read_message_id = 0
         self.end_message_id = 0
@@ -807,7 +808,9 @@ class Application:
         by_peer = {peer_key(row["chat_id"]): row for row in rows}
         for peer, rule in self.chat_download_config.items():
             row = by_peer.get(peer_key(peer), {})
-            rule.retry_route, rule.retry_albums = load_retry_context(row, rule.ids_to_retry)
+            rule.retry_route, rule.retry_albums, rule.retry_album_gaps = load_retry_context(
+                row, rule.ids_to_retry
+            )
         self.app_data = app_data
         return True
 
