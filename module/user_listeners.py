@@ -1,6 +1,6 @@
 """Persist only explicit listen rules, under the verified user journal's lease."""
 
-from module.album_journal import AlbumJournal
+from module.scan_state import ScanState
 from module.app import TaskNode, TaskType
 from module.user_client import operator_can_access
 
@@ -123,7 +123,7 @@ class ListenerStore:
                     (*key, expression, mode, cursor, node.reply_message_id),
                 )
         node.listener_cursor = cursor
-        node.listener_albums = AlbumJournal(self.client, "bot", self.key(node))
+        node.listener_albums = ScanState(self.client, "bot", self.key(node))
         node.listener_mode = mode
         node.source_id = node.chat_id
 
@@ -197,7 +197,7 @@ class ListenerStore:
             node.upload_user = self.client
             node.source_id = source
             node.listener_cursor = cursor
-            node.listener_albums = AlbumJournal(self.client, "bot", self.key(node))
+            node.listener_albums = ScanState(self.client, "bot", self.key(node))
             node.listener_needs_check = True
             node.listener_mode = mode
             node.listener_blocked = blocked

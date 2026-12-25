@@ -16,6 +16,7 @@ import media_downloader as md
 import module.bot as bot
 from module.app import Application, DownloadStatus, TaskNode
 from module.pyrogram_extension import parse_link, set_meta_data
+from module.scan_state import Work
 from module.user_client import LoginRequired, RustUserClient, StartupError
 from module.user_delivery import forward_batch, render_text
 from module.user_listeners import ListenerStore
@@ -732,14 +733,15 @@ class UserTests(IpcFixture):
             10,
         )
 
-    async def test_unknown_delivery_keeps_file_and_cursor_out_of_download_retries(self):
+    async def test_unknown_delivery_keeps_its_file_and_is_not_a_download_retry(self):
         e = await self.connected()
         rule = self.rule(upload_telegram_chat_id=DST)
         e.deliver.side_effect = Error("send_unknown")
         await md.download_all_chat(self.client)
         self.app.update_config(False)
         self.assertTrue(self.app.download_failed)
-        self.assertEqual(self.app.config["chat"][0]["last_read_message_id"], 8)
+        self.assertEqual(self.app.config["chat"][0]["last_read_message_id"], 9)
+        self.assertEqual({m.mid: m.work for m in rule.state.members.values()}, {8: Work.SENT})
         self.assertEqual(rule.ids_to_retry, [])
         self.assertTrue(Path(e.download.await_args.args[4]).exists())
 

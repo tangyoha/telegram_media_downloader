@@ -500,8 +500,9 @@ class TaskTests(unittest.IsolatedAsyncioTestCase):
         )
 
         async def rows(*args, **kwargs):
-            yield NS(id=124, media_group_id="test")
-            yield NS(id=125, media_group_id="test")
+            chat = NS(is_forum=False)
+            yield NS(id=124, media_group_id="test", chat=chat)
+            yield NS(id=125, media_group_id="test", chat=chat)
 
         self.client.history = rows
 

@@ -9,8 +9,8 @@ from unittest.mock import AsyncMock, patch
 
 import media_downloader as md
 from module import bot
-from module.album_journal import AlbumJournal, CaptionJournal
 from module.albums import AlbumScan
+from module.scan_state import ScanState, Work
 from module.user_message import UserMessage
 from module.app import TaskNode
 from module.web_listeners import WebListeners
@@ -67,11 +67,12 @@ class AlbumJournalTests(IpcFixture):
         self.engine.album.side_effect = lambda *_: [first, last]
         await self.scan()
         self.engine.content.insert(1, last)
-        with patch.object(AlbumJournal, "completed", side_effect=SimulatedExit):
+        with patch.object(ScanState, "exported", side_effect=[None, SimulatedExit]):
             with self.assertRaises(BaseExceptionGroup) as caught:
                 await md.download_all_chat(self.client)
         self.assertIsInstance(caught.exception.exceptions[0], SimulatedExit)
-        self.assertEqual(self.pending(), [8, 9])
+        # Outcomes and the start were committed together, before the YAML files.
+        self.assertFalse(self.pending())
         await self.client.stop()
         await self.connected()
         self.app.load_config()
@@ -86,8 +87,8 @@ class AlbumJournalTests(IpcFixture):
         node.source_id = SRC
         node.listener_mode = "copy"
         listeners.register(node, 7)
-        node.listener_albums.remember("42", [8, 9])
-        listeners.db.execute("""CREATE TEMP TRIGGER fail_clear BEFORE DELETE ON album_pending
+        node.listener_albums.observe([UserMessage(row(i, group_id="42")) for i in (8, 9)])
+        listeners.db.execute("""CREATE TEMP TRIGGER fail_clear BEFORE DELETE ON scan_members
             BEGIN SELECT RAISE(ABORT, 'interrupted'); END""")
         with self.assertRaises(sqlite3.IntegrityError):
             listeners.advance(node, 9)
@@ -101,11 +102,11 @@ class AlbumJournalTests(IpcFixture):
     async def test_failed_commit_keeps_in_memory_gap_until_the_next_poll(self) -> None:
         listeners, node = self.web_listener()
         db = listeners.db
-        node.listener_albums.remember("42", [8, 9])
+        node.listener_albums.observe([UserMessage(row(i, group_id="42")) for i in (8, 9)])
         db.execute("PRAGMA foreign_keys=ON")
         db.execute("CREATE TABLE parent_item(id INTEGER PRIMARY KEY)")
         db.execute("CREATE TABLE child_item(id INTEGER REFERENCES parent_item(id) DEFERRABLE INITIALLY DEFERRED)")
-        db.execute("""CREATE TEMP TRIGGER abort_commit AFTER DELETE ON album_pending
+        db.execute("""CREATE TEMP TRIGGER abort_commit AFTER DELETE ON scan_members
             BEGIN INSERT INTO child_item VALUES(1); END""")
         with self.assertRaises(sqlite3.IntegrityError):
             listeners.advance(node, 9)
@@ -219,8 +220,10 @@ class AlbumJournalTests(IpcFixture):
         self.engine.messages.side_effect = [[None] * 31 + [a], [b] + [None] * 31, TimeoutError()]
         await self.scan()
         db = self.client.journal.db
-        self.assertEqual(list(db.execute("SELECT mid FROM caption_targets WHERE mid=39")), [(39,)])
-        self.assertEqual(list(db.execute("SELECT mid FROM caption_providers WHERE album='42'")), [(40,)])
+        self.assertEqual(
+            list(db.execute("SELECT mid,captioned FROM scan_members WHERE album='42' ORDER BY mid")),
+            [(39, 0), (40, 1)],
+        )
         self.assertTrue(md.queue.empty())
 
     async def test_unverified_retry_page_never_reaches_the_observer(self) -> None:
@@ -278,16 +281,17 @@ class AlbumJournalTests(IpcFixture):
         md.queue.task_done()
         self.assertTrue(md.queue.empty())
 
-    def test_retry_page_write_failure_rolls_back_all_groups(self) -> None:
-        book = AlbumJournal(self.client, "config", ("source", SRC, DST))
+    def test_page_write_failure_rolls_back_every_row(self) -> None:
+        book = ScanState(self.client, "config", ("source", SRC, DST))
         self.client.journal.db.execute(
-            """CREATE TEMP TRIGGER fail_second BEFORE INSERT ON album_pending
+            """CREATE TEMP TRIGGER fail_second BEFORE INSERT ON scan_members
                WHEN NEW.mid = 10 BEGIN SELECT RAISE(ABORT,'write interrupted'); END"""
         )
+        page = [UserMessage(row(i, group_id="A" if i < 10 else "B")) for i in (8, 9, 10)]
         with self.assertRaisesRegex(sqlite3.IntegrityError, "write interrupted"):
-            book.merge({"A": {8, 9}, "B": {10}}, {8, 9, 10})
+            book.observe(page, Work.READ)
         self.assertEqual(self.pending(), [])
-        self.assertFalse(book.scanned)
+        self.assertFalse(book.members)
         self.assertFalse(book.groups)
 
     async def test_retry_page_is_observed_before_its_first_standalone_delivery(self) -> None:
@@ -513,7 +517,7 @@ class AlbumJournalTests(IpcFixture):
         return [
             mid
             for (mid,) in self.client.journal.db.execute(
-                "SELECT mid FROM album_pending ORDER BY mid"
+                "SELECT mid FROM scan_members WHERE album<>'' ORDER BY mid"
             )
         ]
 
@@ -623,7 +627,7 @@ class AlbumJournalTests(IpcFixture):
         # bounded caches turn over. It gains no admission to the download.
         node = TaskNode("source")
         node.source_id = SRC
-        scan = AlbumScan.for_task(self.client, self.app, node, saved)
+        scan = AlbumScan(ScanState.open(self.client, node, saved, captions=True))
         for mid in range(30, 135):
             message = UserMessage(row(mid, group_id=str(1000 + mid)))
             scan.group(node, message)
@@ -631,10 +635,13 @@ class AlbumJournalTests(IpcFixture):
         self.assertEqual(len(scan._groups), 10)
         db = self.client.journal.db
         ordinary = db.execute(
-            "SELECT count(*) FROM caption_providers WHERE album <> '42'"
+            "SELECT count(*) FROM scan_members WHERE album <> '42'"
         ).fetchone()[0]
         self.assertEqual(ordinary, 100)
-        self.assertEqual(list(db.execute("SELECT mid FROM caption_targets")), [(10,)])
+        self.assertEqual(
+            list(db.execute("SELECT mid,work FROM scan_members WHERE album='42' ORDER BY mid")),
+            [(7, Work.KNOWN), (10, Work.KNOWN)],
+        )
         self.assertEqual(scan.sources.expected(UserMessage(last)), 7)
         self.engine.content = [last]
         self.assertEqual((await self.scan()).ids_to_retry, [10])
@@ -657,7 +664,9 @@ class AlbumJournalTests(IpcFixture):
         # The direct read is newer, so the first run can already decide.
         self.assertFalse(self.app.download_failed)
         db = self.client.journal.db
-        self.assertEqual(list(db.execute("SELECT mid FROM caption_providers")), [(last,)])
+        self.assertEqual(
+            list(db.execute("SELECT mid FROM scan_members WHERE captioned AND album='42'")), [(last,)]
+        )
         self.assertEqual(md.queue.qsize(), int(fresh == "ok"))
         if fresh == "ok":
             message, node = md.queue.get_nowait()
@@ -671,39 +680,35 @@ class AlbumJournalTests(IpcFixture):
     async def test_stale_snapshot_cannot_admit_a_file_before_the_last_retry_row(self) -> None:
         await self.check_retry_snapshot("no", "ok", 135)
 
-    async def test_caption_preview_upgrade_and_edit_rollback_preserve_pending_targets(self) -> None:
+    async def test_earlier_preview_tables_move_into_the_single_record(self) -> None:
+        db = self.client.journal.db
+        db.execute("""CREATE TABLE album_pending(route TEXT, album TEXT, mid INTEGER,
+            scanned INTEGER, PRIMARY KEY(route,mid)) WITHOUT ROWID""")
+        send = json.dumps([OWNER, "config", "source", SRC, DST], separators=(",", ":"))
+        db.executemany("INSERT INTO album_pending VALUES(?,?,?,?)", [(send, "A", 8, 1), (send, "A", 9, 0)])
+        for name in ("caption_targets", "caption_providers"):
+            db.execute(f"CREATE TABLE {name}(route TEXT, topic INTEGER, album TEXT, mid INTEGER)")
+        read = json.dumps([OWNER, "source", SRC, None])
+        db.execute("INSERT INTO caption_targets VALUES(?,0,'42',10)", (read,))
+        db.execute("INSERT INTO caption_providers VALUES(?,0,'42',8)", (read,))
+
         rule = self.rule(last_read_message_id=12, download_filter="caption == 'ok'")
-        rule.ids_to_retry = [10, 11]
+        rule.ids_to_retry = [10]
         node = TaskNode("source")
         node.source_id = SRC
-        db = self.client.journal.db
-        db.execute("""CREATE TABLE caption_sources(
-            route TEXT, topic INTEGER, album TEXT, mid INTEGER, provider INTEGER)""")
-        route = json.dumps([self.client.me.id, "source", SRC, node.source_topic_id])
-        db.execute("INSERT INTO caption_sources VALUES(?,0,'42',10,8)", (route,))
-        book = CaptionJournal(self.client, node, rule)
-        photo = UserMessage(row(10, group_id="42", text=""))
-        self.assertEqual(book.expected(photo), 8)
-
-        db.execute("""CREATE TEMP TRIGGER reject_new_target BEFORE INSERT ON caption_targets
-            WHEN NEW.mid=11 BEGIN SELECT RAISE(ABORT, 'interrupted'); END""")
-        with self.assertRaises(sqlite3.IntegrityError):
-            book.observe([
-                UserMessage(row(8, group_id="42", text="")),
-                UserMessage(row(11, group_id="42", text="ok")),
-            ])
-        db.execute("DROP TRIGGER reject_new_target")
-        self.assertEqual(book.expected(photo), 8)
-        book.observe([UserMessage(row(8, group_id="42", text=""))])
-        self.assertIsNone(CaptionJournal(self.client, node, rule).expected(photo))
-        self.assertEqual(list(db.execute("SELECT mid FROM caption_targets")), [(10,)])
+        state = ScanState.open(self.client, node, rule, captions=True)
+        self.assertEqual(state.expected(UserMessage(row(10, group_id="42", text=""))), 8)
+        self.assertEqual(state.members[10].work, Work.OWED)
+        waiting = ScanState(self.client, "config", ("source", SRC, DST))
+        self.assertEqual({m.mid: m.work for m in waiting.members.values()}, {8: Work.READ, 9: Work.KNOWN})
+        names = {name for name, in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        self.assertTrue(names.isdisjoint({"album_pending", "caption_targets", "caption_providers"}))
 
     async def test_empty_album_caption_does_not_create_a_dependency(self) -> None:
         self.rule(download_filter="caption == 'ok'")
         self.engine.content = [row(8, group_id="42", text=""), row(9, group_id="42", text="")]
         self.assertEqual((await self.scan()).ids_to_retry, [])
-        self.assertFalse(self.client.journal.db.execute("SELECT * FROM caption_targets").fetchall())
-        self.assertFalse(self.client.journal.db.execute("SELECT * FROM caption_providers").fetchall())
+        self.assertFalse(self.client.journal.db.execute("SELECT * FROM scan_members").fetchall())
         self.assertTrue(md.queue.empty())
 
     async def test_snapshot_outside_config_end_is_not_a_retry(self) -> None:

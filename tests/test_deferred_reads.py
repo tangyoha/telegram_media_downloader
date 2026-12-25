@@ -284,7 +284,8 @@ class DeferredReads(IpcFixture):
         )]})
         self.engine.content = [row(i, group_id="A" if i < 8 else "B") for i in (4, 5, 8, 9)]
         await md.download_all_chat(self.client)
-        self.engine.messages.assert_awaited_once_with(SRC, [8, 9])
+        # The history page already identifies both unnumbered groups.
+        self.engine.messages.assert_not_awaited()
         self.assertEqual(self.sent(), [[4, 5], [8, 9]])
         self.assertFalse(self.reload().ids_to_retry)
 
@@ -395,7 +396,8 @@ class DeferredReads(IpcFixture):
         self.assertEqual(self.sent(), [[9]])
         self.app.load_config()
         saved = self.app.chat_download_config["source"]
-        self.assertEqual(saved.last_read_message_id, 9)
+        # Message 9 waits for a person to check its send. It is not a retry.
+        self.assertEqual(saved.last_read_message_id, 10)
         self.assertEqual(saved.ids_to_retry, [8])
         self.assertEqual(saved.retry_albums, {"A": (8,)})
         self.assertEqual(saved.retry_route, (SRC, DST))
@@ -712,7 +714,6 @@ class DeferredReads(IpcFixture):
             ("download", Error("rpc_bad_request")),
             ("download", Error("no_album")),
             ("download", ValueError("no_message")),
-            ("deliver", Error("send_unknown")),
             ("deliver", Error("message_id_invalid")),
         ):
             with self.subTest(operation=operation, error=error):
@@ -731,6 +732,16 @@ class DeferredReads(IpcFixture):
                 self.assertEqual(rule.finish_task, 0)
                 self.assertNotIn(9, [call.args[1] for call in engine.download.await_args_list])
                 self.assertEqual(engine.deliver.await_count, int(operation == "deliver"))
+
+    async def test_two_unknown_sends_in_a_row_stop_before_a_third(self):
+        self.rule(upload_telegram_chat_id=DST)
+        self.engine.content = [row(8), row(9), row(10)]
+        self.engine.deliver.side_effect = Error("send_unknown")
+        await md.download_all_chat(self.client)
+        self.assertTrue(self.app.download_failed)
+        self.assertEqual(self.sent(), [[8], [9]])
+        saved = self.reload()
+        self.assertEqual((saved.last_read_message_id, saved.ids_to_retry), (10, []))
 
     def test_invalid_pending_album_data_does_not_expand_retry_scope(self):
         self.rule()

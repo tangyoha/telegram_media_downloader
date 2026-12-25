@@ -3,13 +3,14 @@
 import asyncio
 import copy
 import os
+import sqlite3
 import time
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
-from typing import Callable, List, Optional, Union
+from typing import TYPE_CHECKING, Callable, List, Optional, Union
 
 from loguru import logger
 from ruamel import yaml
@@ -19,7 +20,7 @@ from module.filter import Filter
 from module.forum_topics import FORMATS
 from module.language import Language, set_language
 from module.mounted_yaml import read_yaml_bytes
-from module.retry import load_retry_context, save_retry_context
+from module.retry_file import load_retry_context, save_progress
 from module.state_files import atomic_yaml
 from module.config_store import ConfigStore
 from utils.format import replace_date_time, validate_title
@@ -36,6 +37,9 @@ from module.config_yaml import (
     retry_ids,
     runtime_peer,
 )
+
+if TYPE_CHECKING:
+    from module.scan_state import ScanState
 
 _yaml = config_yaml()
 # pylint: disable = R0902
@@ -168,8 +172,6 @@ class TaskNode:
         self.skip_download_task = 0
         self.filtered_before_queue = 0
         self.pending_retry_ids: set[int] = set()
-        # Rows a configured scan has received but not settled. None until it starts.
-        self.unsettled_reads: set[int] | None = None
         self.last_reply_time = time.time()
         self.last_edit_msg: str = ""
         self.reply_lock = asyncio.Lock()
@@ -281,10 +283,6 @@ class TaskNode:
     def record_download(self, mid: int, status: DownloadStatus):
         """Only config tasks use this map to checkpoint and rebuild retry lists."""
         self.download_status[mid] = status
-        if self.unsettled_reads and status in (
-            DownloadStatus.SuccessDownload, DownloadStatus.SkipDownload
-        ):
-            self.unsettled_reads.discard(mid)
         if self.web_origin == "config":
             return
         self._recent_status.pop(mid, None)
@@ -402,9 +400,9 @@ class ChatDownloadConfig:
         # need storage
         self.download_filter: str = None
         self.ids_to_retry: list = []
-        # Received from history but not reached before the last run ended.
-        self.pending_reads: set[int] = set()
-        # A vanished member must not turn a pending upload into a partial album.
+        # The durable record of this task's scan. Set once a scan has opened it.
+        self.state: "ScanState | None" = None
+        # The rest is only read from data.yaml, for a task without a record.
         # Telegram album IDs are strings. Legacy member lists use the first
         # numeric message ID until the album can be identified on a retry.
         self.retry_albums: dict[str | int, tuple[int, ...]] = {}
@@ -843,7 +841,6 @@ class Application:
             rule.retry_route, rule.retry_albums, rule.retry_album_gaps = load_retry_context(
                 row, rule.ids_to_retry
             )
-            rule.pending_reads = retry_ids(row.get("pending_reads", []))
         self.app_data = app_data
         return True
 
@@ -975,14 +972,12 @@ class Application:
         # pylint: disable = R1733
         cursors = {}
         for key, value in self.chat_download_config.items():
-            if value.finish_task:
-                cursors[peer_key(key)] = value.last_read_message_id + 1
+            cursor = value.last_read_message_id + bool(value.finish_task)
+            if value.finish_task or value.state:
+                cursors[peer_key(key)] = cursor
             row = persisted.pop(peer_key(key), {})
             row.setdefault("chat_id", key)
-            save_retry_context(
-                value, row, (DownloadStatus.SuccessDownload, DownloadStatus.SkipDownload),
-                cursors.get(peer_key(key), value.last_read_message_id),
-            )
+            save_progress(value, row, cursor)
             active.append(row)
         self.app_data["chat"] = active + list(persisted.values())
 
@@ -1000,6 +995,9 @@ class Application:
                 lambda doc: atomic_yaml(_yaml, doc, self.config_file),
             )
         if immediate:
+            for value in self.chat_download_config.values():
+                if value.state:
+                    value.state.exported(value.state.start, value.ids_to_retry)
             self._pending_language = None
             self._since_checkpoint = 0
             for rule in self.chat_download_config.values():
@@ -1130,7 +1128,7 @@ class Application:
             if self._since_checkpoint >= 100:
                 try:
                     self.update_config()
-                except (OSError, ConfigError) as exc:
+                except (OSError, ConfigError, sqlite3.Error) as exc:
                     logger.error("Checkpoint failed ({})", type(exc).__name__)
                     self.download_failed = True
                     self.is_running = False

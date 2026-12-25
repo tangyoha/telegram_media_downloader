@@ -88,6 +88,11 @@ def caption_key(chat_id, row):
     return chat_id
 
 
+def album_key(row):
+    """Telegram may reuse an album number in another topic of the same forum."""
+    return (row.message_thread_id or 0) if row.chat.is_forum else 0, row.media_group_id or ""
+
+
 def scope_label(topic):
     if topic == 1:
         return "General (1)"

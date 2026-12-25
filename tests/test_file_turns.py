@@ -12,6 +12,7 @@ from tmd_grammers import DownloadCancelled
 import media_downloader as md
 from module.app import DownloadStatus, TaskNode
 from module.download_stat import DownloadState, get_download_state, set_download_state
+from module.scan_state import Work
 from module.user_message import UserMessage
 from module.web_tasks import Job
 from module.web_transfers import WebTransfers, reserve_outputs, wait_for_transfer
@@ -426,7 +427,9 @@ class TestDeliveryTurns(IpcFixture):
         await q.join()
         e.deliver.assert_awaited_once()
         self.assertTrue(self.app.download_failed)
-        self.assertEqual(rule.finish_task, 0)
+        # The scan moves on. Only a receipt can settle this send, never a retry.
+        self.assertEqual(rule.state.owed, set())
+        self.assertEqual({m.work for m in rule.state.members.values()}, {Work.SENT})
         self.assertEqual(rule.ids_to_retry, [])
         self.assertTrue(Path(e.download.await_args.args[4]).is_file())
 

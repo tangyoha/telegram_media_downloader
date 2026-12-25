@@ -5,6 +5,7 @@ import logging
 import os
 import shutil
 import signal
+import sqlite3
 import threading
 import stat
 import sys
@@ -23,7 +24,7 @@ from module.app import Application, ChatDownloadConfig, DownloadStatus, TaskNode
 from module.config_yaml import ConfigError
 from module.bot import quiesce_bot, start_download_bot, stop_download_bot
 from module.retry import RetryScan
-from module.albums import AlbumConflict, AlbumScan, MissingAlbumMember, resolve_caption
+from module.albums import AlbumConflict, AlbumScan, MissingAlbumMember, needs_caption, resolve_caption
 from module.download_results import begin_history, receipt, rejected
 from module.download_paths import media_format, media_paths, text_path
 from module.forum_topics import prepare_topic
@@ -778,18 +779,15 @@ async def download_chat_task(
     begin_history(node, source, chat_download_config.download_filter, "channel")
     chat_download_config.node = node
 
-    candidates = RetryScan(chat_download_config, node, client)
-    scan = AlbumScan.for_task(client, app, node, chat_download_config)
+    captions = needs_caption(app, chat_download_config.download_filter)
+    candidates = RetryScan(chat_download_config, node, client, captions=captions)
+    scan = AlbumScan(candidates.state if captions else None)
     registry = getattr(app, "task_registry", None)
 
     def stopped():
         return node.is_stop_transmission or not app.is_running or getattr(registry, "closing", False)
 
-    def observe(rows: list[UserMessage]) -> None:
-        if scan.sources:
-            scan.sources.observe(m for m in rows if m.media_group_id and eligible(node, m))
-
-    async for message in candidates.rows(observe):
+    async for message in candidates.rows():
         if stopped():
             return
         allowed = eligible(node, message)
@@ -811,8 +809,6 @@ async def download_chat_task(
                 if stopped():
                     return
                 if not node.bot and node.web_origin == "config":
-                    if scan.sources:
-                        scan.sources.retain(message)
                     node.pending_retry_ids.add(message.id)
                     app.set_download_id(node, message.id, DownloadStatus.FailedDownload)
                 else:
@@ -829,8 +825,6 @@ async def download_chat_task(
         if stopped():
             return
         if allowed:
-            if scan.sources:
-                scan.sources.retain(message)
             if not await add_download_task(message, node) and (
                 node.is_stop_transmission or not app.is_running
             ):
@@ -930,6 +924,13 @@ async def _cancel_tasks(tasks):
 async def stop_server(client: pyrogram.Client, workers=()):
     """Let the engine flush checkpoints before cancelling its callers."""
     await _cancel_tasks(workers)
+    if any(rule.state for rule in getattr(app, "chat_download_config", {}).values()):
+        # The last outcomes belong in the journal, which closes with the client.
+        try:
+            app.update_config()
+        except (OSError, ConfigError, sqlite3.Error) as exc:
+            app.download_failed = True
+            logger.error("Checkpoint failed ({})", type(exc).__name__)
     await client.stop()
 
 

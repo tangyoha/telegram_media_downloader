@@ -11,7 +11,9 @@ from tmd_grammers import Journal, UserClient, UserError
 from module import bot
 from module.albums import ManualHistory
 from module.app import TaskNode
+from module.scan_state import Work
 from module.user_delivery import batches, forward_batch
+from module.user_message import UserMessage
 from module.web_listeners import WebListeners
 from tests.test_user_ipc import DISC, DST, OWNER, SRC, Engine, IpcFixture, row
 
@@ -137,6 +139,14 @@ class AlbumEvidence(IpcFixture):
         self.app.load_config()
         return self.app.chat_download_config["source"], error
 
+    def recorded(self):
+        """What the durable record says about every message, whoever owns it."""
+        return {
+            mid: Work(work) for mid, work in self.client.journal.db.execute(
+                "SELECT mid,work FROM scan_members ORDER BY mid"
+            )
+        }
+
     def short_once(self):
         """The first album lookup omits all siblings. History stays complete."""
         calls = []
@@ -225,12 +235,12 @@ class AlbumEvidence(IpcFixture):
         self.world.rows = [photo(8), photo(9), single(10)]
         self.world.lose_reply = True
         _, error = await self.run_and_reopen()
-        self.assertEqual((error, self.world.sent), ("send_unknown", [[8, 9]]))
+        self.assertEqual((error, self.world.sent), ("send_unknown", [[8, 9], [10]]))
         for _ in range(3):
             rule, error = await self.run_and_reopen()
             self.assertEqual(error, "send_unknown")
         self.assertEqual(self.world.sent, [[8, 9], [10]])
-        self.assertEqual(rule.ids_to_retry, [8, 9])
+        self.assertEqual(rule.ids_to_retry, [])
         # A person confirms the result. Nothing is sent again.
         log = self.client.journal
         key, = [item["operation"] for item in log.unresolved()]
@@ -253,12 +263,12 @@ class AlbumEvidence(IpcFixture):
 
                 self.world.rows, self.world.album = full, interrupt
                 rule, _ = await self.run_and_reopen()
-                self.assertEqual((rule.last_read_message_id, rule.pending_reads), (9, {10, 11}))
+                self.assertEqual((rule.last_read_message_id, self.recorded()), (9, {8: Work.KNOWN, 10: Work.READ, 11: Work.READ}))
                 self.world.album = None
                 self.world.rows = [full[0], full[2]]
                 rule, _ = await self.run_and_reopen()
                 self.assertEqual(rule.ids_to_retry, [10])
-                self.assertEqual(rule.pending_reads, set())
+                self.assertEqual(self.recorded()[10], Work.OWED)
                 self.world.rows = full
                 rule, _ = await self.run_and_reopen()
                 self.assertEqual((self.world.downloads, rule.ids_to_retry), ([10], []))
@@ -276,7 +286,7 @@ class AlbumEvidence(IpcFixture):
                 await self.configure(upload_telegram_chat_id=DST)
                 self.world.album = lambda mid: TimeoutError()
                 rule, _ = await self.run_and_reopen()
-                self.assertEqual(rule.pending_reads, {9, 10, 11})
+                self.assertEqual(self.recorded(), dict.fromkeys((9, 10, 11), Work.READ))
                 self.world.album = None
                 data = self.app.app_data
                 self.rule(**{"end_message_id": 0, "upload_telegram_chat_id": DST, **change})
@@ -402,5 +412,5 @@ class AlbumEvidence(IpcFixture):
         node.source_id, node.listener_mode = SRC, "copy"
         listeners.register(node, 7)
         listeners.remove(node)
-        node.listener_albums.remember("100", {8, 9})
-        self.assertFalse(self.client.journal.db.execute("SELECT * FROM album_pending").fetchall())
+        node.listener_albums.observe([UserMessage(photo(8)), UserMessage(photo(9))])
+        self.assertFalse(self.recorded())

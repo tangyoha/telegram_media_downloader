@@ -1,14 +1,12 @@
 """Web-owned persistent listeners share the verified account's delivery journal."""
 
 import time
-from functools import partial
 
-from module.album_journal import AlbumJournal
 from module.app import ChatDownloadConfig, TaskNode, TaskType
+from module.scan_state import ScanState
 from module.user_client import operator_can_access
 from module.user_listeners import _closes_cycle
 from module.user_delivery import DeliveryNotStarted, batches, forward_batch
-from module.albums import observe_delivery
 
 
 async def check_endpoints(client, source, target):
@@ -81,7 +79,7 @@ class WebListeners:
                 (*self.key(node), cursor, node.listener_mode),
             )
         node.listener_cursor = cursor
-        node.listener_albums = AlbumJournal(self.client, "web", self.key(node))
+        node.listener_albums = ScanState(self.client, "web", self.key(node))
 
     def restore(self):
         graph = self.graph()
@@ -98,7 +96,7 @@ class WebListeners:
             node.source_id = src
             node.web_origin = "web"
             node.listener_cursor = cursor
-            node.listener_albums = AlbumJournal(self.client, "web", self.key(node))
+            node.listener_albums = ScanState(self.client, "web", self.key(node))
             node.listener_mode = mode
             node.upload_user = self.client
             node.is_running = True
@@ -213,7 +211,7 @@ class WebListeners:
         count = 0
         stream = self.client.history(
             node.source_id, cursor=node.listener_cursor + 1,
-            observe=partial(observe_delivery, node, node.listener_albums),
+            observe=node.listener_albums.observe,
         )
         node.before_delivery = self.mark_pending
         tail = None
