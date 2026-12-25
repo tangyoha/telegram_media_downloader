@@ -33,9 +33,10 @@ class Work(IntEnum):
     """Only OWED authorizes a direct read later. Nothing here authorizes a send."""
 
     KNOWN = 0  # Seen beside another message. Completes an album or lends a caption.
-    READ = 1  # Returned by history. This run has not reached a decision.
-    OWED = 2  # Accepted for processing and unfinished.
-    SENT = 3  # Submitted with an unproven result. Only the receipt can settle it.
+    DONE = 1  # Decided for this target. Seeing it beside another message changes nothing.
+    READ = 2  # Returned by history. This run has not reached a decision.
+    OWED = 3  # Accepted for processing and unfinished.
+    SENT = 4  # Submitted with an unproven result. Only the receipt can settle it.
 
 
 @dataclass(frozen=True, slots=True)
@@ -67,6 +68,12 @@ def _initialize(db: sqlite3.Connection) -> None:
     """Create the tables once and move the rows of earlier previews into them."""
     tables = {name for name, in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     if "scan_members" in tables:
+        if "floor" in {row[1] for row in db.execute("PRAGMA table_info(scan_tasks)")}:
+            # The first version did not remember decided rows, so nothing
+            # before its cursor may be admitted by an album lookup.
+            db.execute("ALTER TABLE scan_tasks RENAME COLUMN floor TO horizon")
+            db.execute("UPDATE scan_tasks SET horizon=cursor")
+            db.execute("UPDATE scan_members SET work=work+1 WHERE work>=1")
         return
     db.execute("""CREATE TABLE scan_members(
         route TEXT NOT NULL, mid INTEGER NOT NULL, work INTEGER NOT NULL,
@@ -74,12 +81,13 @@ def _initialize(db: sqlite3.Connection) -> None:
         captioned INTEGER NOT NULL, PRIMARY KEY(route,mid))""")
     db.execute("""CREATE TABLE scan_tasks(
         task TEXT PRIMARY KEY, route TEXT NOT NULL,
-        floor INTEGER NOT NULL, cursor INTEGER NOT NULL,
+        horizon INTEGER NOT NULL, cursor INTEGER NOT NULL,
         exported_cursor INTEGER NOT NULL, exported_ids TEXT NOT NULL) WITHOUT ROWID""")
     if "album_pending" in tables:
         db.execute(
-            """INSERT INTO scan_members SELECT route,mid,scanned,album,?,0,0 FROM album_pending""",
-            (UNKNOWN_TOPIC,),
+            """INSERT INTO scan_members SELECT route,mid,CASE scanned WHEN 0 THEN ? ELSE ? END,album,?,0,0
+               FROM album_pending""",
+            (Work.KNOWN, Work.READ, UNKNOWN_TOPIC),
         )
         db.execute("DROP TABLE album_pending")
     for table, captioned in (("caption_providers", 1), ("caption_targets", 0)):
@@ -100,21 +108,25 @@ class ScanState:
     """The members of one account and route. Memory changes only after a commit."""
 
     RECENT_CAPTIONS = 100
+    RECENT_DONE = 200
 
     def __init__(
         self, client: RustUserClient, kind: str, key: tuple, *,
+        source: int | None = None, target: int | None = None,
         node: TaskNode | None = None, captions: bool = False,
     ) -> None:
         self.log = client.journal
         if not self.log or self.log.account != client.me.id:
             raise ValueError("account_mismatch")
         self.route = _dump([client.me.id, kind, *key])
-        self.source, self.target = key[-2:]
+        # Only configured tasks set these. A target means that rows are forwarded.
+        self.source, self.target = source, target
         self.listener = kind != "config"
         self.node = node
         self.captions = captions and not self.target
-        # The user's own start. Progress moves only the second value.
-        self.floor = self.start = self.end = 0
+        # From the horizon on, every decided album member is remembered as DONE.
+        # Before it, an unknown member may have been decided and is not admitted.
+        self.horizon = self.start = self.end = 0
         self.task: str | None = None
         self.problem: str | None = None
         # Set when a listener is removed. A late read must not recreate its rows.
@@ -143,18 +155,21 @@ class ScanState:
         source, target = node.source_id or node.chat_id, node.upload_telegram_chat_id or None
         peer = peer_key(node.chat_id)
 
-        def load(*route: int | None) -> ScanState:
-            return cls(client, "config", (peer, *route), node=node, captions=captions)
+        def load(source: int, target: int | None) -> ScanState:
+            return cls(
+                client, "config", (peer, source, target), source=source, target=target,
+                node=node, captions=captions,
+            )
 
         state = load(source, target)
         task, listed = _dump([client.me.id, "config", peer]), set(rule.ids_to_retry)
         start, added, removed = rule.last_read_message_id, listed, set()
         saved = state.log.db.execute(
-            "SELECT route,floor,cursor,exported_cursor,exported_ids FROM scan_tasks WHERE task=?", (task,)
+            "SELECT route,horizon,cursor,exported_cursor,exported_ids FROM scan_tasks WHERE task=?", (task,)
         ).fetchone()
         old = state
         if saved:
-            route, floor, cursor, exported_cursor, exported = saved
+            route, horizon, cursor, exported_cursor, exported = saved
             exported = set(json.loads(exported))
             if route != state.route:
                 old = load(*json.loads(route)[-2:])
@@ -162,7 +177,7 @@ class ScanState:
             # holds beyond them was committed just before an interruption.
             # A new route has done nothing yet and begins where the file says.
             if old is state and (start in (exported_cursor, cursor) or rule.finish_task):
-                state.floor = min(floor, start)
+                state.horizon = min(horizon, start)
                 if start == exported_cursor and not rule.finish_task:
                     start = cursor
             if listed in (exported, old.owed):
@@ -189,7 +204,12 @@ class ScanState:
                 logger.warning("Sends to the previous target still need verification")
             state.receipts()
         listing = None if rule.finish_task else (rule.last_read_message_id, sorted(listed))
-        state._adopt(rule, task, start, added, removed, listing)
+        ahead = rule.pending_reads
+        if ahead and rule.retry_route != (source, target):
+            logger.warning("Rows read by an earlier version have no known target and are not sent")
+            ahead = set()
+        state._adopt(rule, task, start, added, removed, ahead, listing)
+        rule.pending_reads = set()
         rule.last_read_message_id = node.start_offset_id = start
         rule.ids_to_retry = sorted(state.owed)
         rule.state = state
@@ -197,10 +217,17 @@ class ScanState:
 
     def _adopt(
         self, rule: ChatDownloadConfig, task: str, start: int, added: set[int], removed: set[int],
-        listing: tuple[int, list[int]] | None,
+        ahead: set[int], listing: tuple[int, list[int]] | None,
     ) -> None:
         """Import listed IDs and apply a start the user moved by hand."""
         changes: dict[int, Member | None] = {}
+        if not self.horizon:
+            # A start set by hand asks for a new decision on whatever follows it.
+            changes = {m.mid: None for m in self.members.values() if m.work is Work.DONE}
+            self.horizon = start
+        for mid in ahead - self.members.keys() - added:
+            if mid >= start:
+                changes[mid] = Member(mid, Work.READ)
         albums, gaps = (rule.retry_albums, rule.retry_album_gaps) if self.target else ({}, {})
         names = {
             mid: name if isinstance(name, str) else f"?{name}"
@@ -222,10 +249,11 @@ class ScanState:
             skipped = mid < start and mid not in changes and member.key not in anchored and (
                 member.work is Work.READ or (self.target and member.work is Work.KNOWN)
             )
-            if skipped or mid in removed:
+            if mid in removed:
+                changes[mid] = self._finished(member)
+            elif skipped:
                 changes[mid] = None
         self.task, self.start, self.end = task, start, rule.end_message_id
-        self.floor = self.floor or start
         self._commit(changes, position=True)
         # What both files say now. Only a later difference is a user's edit.
         self.exported(*listing or (start, sorted(self.owed)))
@@ -233,6 +261,15 @@ class ScanState:
     @property
     def owed(self) -> set[int]:
         return {m.mid for m in self.members.values() if m.work is Work.OWED}
+
+    def _finished(self, member: Member) -> Member | None:
+        """Keep the decision on an album member. A later sibling must not reopen it."""
+        return replace(member, work=Work.DONE) if self.target and member.key else None
+
+    def stale(self, row: UserMessage) -> bool:
+        """An earlier read already returned a later edit of this message."""
+        member = self.members.get(row.id)
+        return bool(member and member.edited > (row.edit_timestamp or 0))
 
     def receipts(self, ids: Iterable[int] | None = None) -> str | None:
         """Let delivery receipts settle, hold or release rows. Return what a person must check."""
@@ -252,7 +289,7 @@ class ScanState:
                 if problem != "send_unknown":
                     problem = "send_rejected" if state == "rejected" else "send_unknown"
             elif state == "confirmed" and m.work is not Work.READ:
-                changes[m.mid] = None
+                changes[m.mid] = self._finished(m)
             elif m.work is Work.SENT:
                 # Verified absent, or never submitted.
                 changes[m.mid] = replace(m, work=Work.OWED)
@@ -276,10 +313,13 @@ class ScanState:
     def checkpoint(self, done: set[int], unfinished: set[int], cursor: int) -> None:
         """Commit outcomes and the next start together, before either YAML file."""
         changes: dict[int, Member | None] = {}
+        # A filter may skip a row whose send is unproven. That answers nothing.
+        self.receipts([mid for mid in done if mid in self.members and self.members[mid].work is Work.SENT])
         for mid in done:
-            if member := self.members.get(mid):
+            member = self.members.get(mid)
+            if member and member.work is not Work.SENT:
                 keep = self.captions and member.captioned and member.key
-                changes[mid] = replace(member, work=Work.KNOWN) if keep else None
+                changes[mid] = replace(member, work=Work.KNOWN) if keep else self._finished(member)
         for mid in unfinished:
             member = self.members.get(mid) or Member(mid, Work.OWED)
             changes[mid] = replace(member, work=max(member.work, Work.OWED))
@@ -367,12 +407,17 @@ class ScanState:
         return not (self.target and any(self.members[mid].work >= Work.OWED for mid in siblings))
 
     def required(self, key: AlbumKey) -> set[int]:
-        return set(self.groups.get(key, ()))
+        """Members this album still has to wait for, including imported ones of any topic."""
+        ids = self.groups.get(key, set()) | self.groups.get((UNKNOWN_TOPIC, key[1]), set())
+        return {mid for mid in ids if self.members[mid].work is not Work.DONE}
 
     @property
     def anonymous(self) -> set[int]:
         """Old lists whose album is still unknown. Any new album could be theirs."""
-        return {mid for key, ids in self.groups.items() if key[1].startswith("?") for mid in ids}
+        return {
+            mid for key, ids in self.groups.items() if key[1].startswith("?")
+            for mid in ids if self.members[mid].work is not Work.DONE
+        }
 
     def expected(self, message: UserMessage) -> int | None:
         """The caption this message inherits, even if its source is unavailable now."""
@@ -426,12 +471,12 @@ class ScanState:
             if member.key:
                 self.groups.setdefault(member.key, set()).add(member.mid)
 
-    def _retire(self, changes: dict[int, Member | None]) -> None:
-        """Drop identities that no unfinished message depends on."""
+    def _retire(self, changes: dict[int, Member | None]) -> int:
+        """Drop identities that no unfinished message depends on. Return the new horizon."""
         after = {**self.members, **changes}
         waiting = {
             m.key for m in after.values() if m and m.key and (
-                m.work is not Work.KNOWN
+                m.work >= Work.READ
                 or (self.captions and m.mid >= self.start and (not self.end or m.mid <= self.end))
             )
         }
@@ -439,6 +484,13 @@ class ScanState:
         recent = [m for m in idle if m.captioned and m.key] if self.captions else []
         keep = {m.mid for m in recent[-self.RECENT_CAPTIONS:]}
         changes.update((m.mid, None) for m in idle if m.mid not in keep)
+        done = sorted(m.mid for m in after.values() if m and m.work is Work.DONE)
+        horizon = self.horizon
+        if len(done) > self.RECENT_DONE:
+            # Forget the oldest decisions only together with their range.
+            horizon = max(horizon, done[-self.RECENT_DONE])
+        changes.update((mid, None) for mid in done if mid < horizon)
+        return horizon
 
     def _commit(self, changes: dict[int, Member | None], *, position: bool = False) -> None:
         if self.closed:
@@ -446,23 +498,24 @@ class ScanState:
         changes = {mid: m for mid, m in changes.items() if self.members.get(mid) != m}
         if not changes and not position:
             return
-        if not self.listener:
-            self._retire(changes)
+        horizon = self.horizon if self.listener else self._retire(changes)
+        position = position or horizon != self.horizon
         sizes: dict[AlbumKey, set[int]] = {}
         for mid, m in changes.items():
             if m and m.key:
-                sizes.setdefault(m.key, self.required(m.key)).add(mid)
+                sizes.setdefault(m.key, set(self.groups.get(m.key, ()))).add(mid)
         for key, ids in sizes.items():
             gone = {mid for mid in ids & changes.keys() if not changes[mid] or changes[mid].key != key}
             if len(ids - gone) > 10:
                 raise ValueError("invalid_album")
         if self._writable():
             with self.log.transaction():
-                self._write(changes, position)
+                self._write(changes, position, horizon)
+        self.horizon = horizon
         for mid, member in changes.items():
             self._put(member, mid)
 
-    def _write(self, changes: dict[int, Member | None], position: bool) -> None:
+    def _write(self, changes: dict[int, Member | None], position: bool, horizon: int) -> None:
         db = self.log.db
         db.executemany(
             "DELETE FROM scan_members WHERE route=? AND mid=?",
@@ -478,6 +531,6 @@ class ScanState:
         if position and self.task:
             db.execute(
                 """INSERT INTO scan_tasks VALUES(?,?,?,?,-1,'[]') ON CONFLICT(task)
-                   DO UPDATE SET route=excluded.route,floor=excluded.floor,cursor=excluded.cursor""",
-                (self.task, self.route, self.floor, self.start),
+                   DO UPDATE SET route=excluded.route,horizon=excluded.horizon,cursor=excluded.cursor""",
+                (self.task, self.route, horizon, self.start),
             )

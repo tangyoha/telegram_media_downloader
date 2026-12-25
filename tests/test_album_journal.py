@@ -282,7 +282,7 @@ class AlbumJournalTests(IpcFixture):
         self.assertTrue(md.queue.empty())
 
     def test_page_write_failure_rolls_back_every_row(self) -> None:
-        book = ScanState(self.client, "config", ("source", SRC, DST))
+        book = ScanState(self.client, "config", ("source", SRC, DST), source=SRC, target=DST)
         self.client.journal.db.execute(
             """CREATE TEMP TRIGGER fail_second BEFORE INSERT ON scan_members
                WHEN NEW.mid = 10 BEGIN SELECT RAISE(ABORT,'write interrupted'); END"""
@@ -517,7 +517,7 @@ class AlbumJournalTests(IpcFixture):
         return [
             mid
             for (mid,) in self.client.journal.db.execute(
-                "SELECT mid FROM scan_members WHERE album<>'' ORDER BY mid"
+                "SELECT mid FROM scan_members WHERE album<>'' AND work<>? ORDER BY mid", (Work.DONE,)
             )
         ]
 
@@ -699,7 +699,7 @@ class AlbumJournalTests(IpcFixture):
         state = ScanState.open(self.client, node, rule, captions=True)
         self.assertEqual(state.expected(UserMessage(row(10, group_id="42", text=""))), 8)
         self.assertEqual(state.members[10].work, Work.OWED)
-        waiting = ScanState(self.client, "config", ("source", SRC, DST))
+        waiting = ScanState(self.client, "config", ("source", SRC, DST), source=SRC, target=DST)
         self.assertEqual({m.mid: m.work for m in waiting.members.values()}, {8: Work.READ, 9: Work.KNOWN})
         names = {name for name, in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         self.assertTrue(names.isdisjoint({"album_pending", "caption_targets", "caption_providers"}))

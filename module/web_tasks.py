@@ -392,7 +392,7 @@ class TaskRegistry:
                         break
         return job
 
-    def detach(self, node):
+    def detach(self, node: TaskNode) -> None:
         """Forget a job whose node was replaced before it did any work."""
         job = self.jobs.pop(node.web_job.id, None) if node.web_job else None
         if job:

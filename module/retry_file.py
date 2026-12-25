@@ -27,7 +27,9 @@ def load_retry_context(
     groups = row.get("retry_albums", [])
     if not isinstance(groups, list):
         raise ConfigError("Invalid pending album list")
-    remaining = set(ids_to_retry)
+    # Users edit the ID list alone. An album hint for an ID they removed is
+    # dropped with it, and the scan record settles that member.
+    listed, claimed = set(ids_to_retry), set()
     albums = {}
     for item in groups:
         legacy = isinstance(item, list)
@@ -39,13 +41,15 @@ def load_retry_context(
         group = item if legacy else item["ids"]
         ids = retry_ids(group)
         minimum = 2 if legacy else 1
-        if not minimum <= len(ids) <= 10 or sorted(ids) != group or not ids <= remaining:
+        if not minimum <= len(ids) <= 10 or sorted(ids) != group or ids & claimed:
             raise ConfigError("Invalid pending album members")
         key = group[0] if legacy else item["group_id"]
         if key in albums or (route and route[1] is None):
             raise ConfigError("Invalid pending album identity")
-        remaining.difference_update(ids)
-        albums[key] = tuple(group)
+        claimed.update(ids)
+        albums[key] = tuple(mid for mid in group if mid in listed)
+    empty = {key for key, members in albums.items() if not members}
+    albums = {key: members for key, members in albums.items() if members}
     # Hints only constrain an already-pending upload. They are never sent
     # without a real read, identity check and the matching pending members.
     gaps = row.get("retry_album_gaps", {})
@@ -55,6 +59,8 @@ def load_retry_context(
     waiting = {}
     for key, values in gaps.items():
         ids = retry_ids(values)
+        if key in empty:
+            continue
         members = albums.get(key)
         if (
             not route or not isinstance(key, str) or not members or not ids
@@ -71,8 +77,9 @@ def save_progress(rule: ChatDownloadConfig, row: dict, cursor: int) -> None:
     """Commit this run's outcomes, then describe the owed messages in data.yaml."""
     outcomes = rule.node.download_status
     done = {mid for mid, status in outcomes.items() if status.name in ("SuccessDownload", "SkipDownload")}
-    row.pop("pending_reads", None)
     if rule.state:
+        # Opening the record imported the rows an earlier preview had listed here.
+        row.pop("pending_reads", None)
         rule.state.checkpoint(done, outcomes.keys() - done, cursor)
         rule.ids_to_retry = rule.state.export(row)
         return

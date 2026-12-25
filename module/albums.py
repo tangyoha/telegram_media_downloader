@@ -229,7 +229,9 @@ async def _verified_album(
             raise MissingAlbumMember
     if contradictory:
         raise AlbumConflict("source_changed")
-    if unread:
+    record = sources or (window.state if window else None)
+    if unread or record and any(record.stale(m) for m in known.values() if caption_key(source, m) == key):
+        # An outdated copy is as good as no copy. Wait for the edit already seen.
         raise MissingAlbumMember
     # A row edited since it was read must not be judged or sent by its old text.
     # A download has already decided the earlier rows. Only its own row matters.
@@ -289,6 +291,8 @@ async def resolve_caption(
 ) -> str | None:
     """Resolve raw text for filtering and pin it to the row for later naming."""
     message.download_caption = message.caption
+    if scan and scan.sources and scan.sources.stale(message):
+        raise MissingAlbumMember
     if not message.media_group_id or not eligible(node, message):
         return message.caption
     if not needs_caption(app, expression) or (scan is None and message.caption):

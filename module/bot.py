@@ -1520,7 +1520,7 @@ async def set_listen_forward_msg(
         return
 
     if _bot.listeners is None:
-        _bot.remove_task_node(node.task_id)
+        _bot.discard_task_node(node)
         raise ValueError("uninitialized_listener")
     try:
         cursor = 0
@@ -1529,12 +1529,12 @@ async def set_listen_forward_msg(
         ):
             cursor = row.id
         if node.is_stop_transmission or not _bot.is_running:
-            _bot.remove_task_node(node.task_id)
+            _bot.discard_task_node(node)
             return
         _bot.listeners.register(node, cursor)
         key = _bot.listeners.key(node)
     except Exception as exc:
-        _bot.remove_task_node(node.task_id)
+        _bot.discard_task_node(node)
         await client.edit_message_text(
             message.from_user.id,
             node.reply_message_id,

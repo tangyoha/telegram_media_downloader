@@ -12,6 +12,8 @@ from ruamel.yaml import YAML
 import media_downloader as md
 import module.app
 from tmd_grammers import UserError
+from module.app import DownloadStatus
+from module.scan_state import Work
 from tests.test_album_evidence import AlbumEvidence, photo, single
 from tests.test_user_ipc import DISC, DST
 
@@ -51,6 +53,9 @@ class RandomForward(AlbumEvidence):
         # Rows this route has really read, and siblings it has only seen.
         self.read, self.seen, self.faults = set(), set(), True
         self.floor = 8
+        # Rows the filter excluded in a run that reached them. Only a start
+        # moved back by the user may bring them up again.
+        self.wanted, self.skipped = lambda mid: True, {DST: set(), DISC: set()}
         self.trail, self.broken = [], []
 
     def edit(self, **changes):
@@ -103,6 +108,14 @@ class RandomForward(AlbumEvidence):
                 (self.unknown if lost else self.accepted)[self.target].update(ids)
             return answer
 
+        settle = self.app.set_download_id
+
+        def outcome(node, mid, status):
+            if status is DownloadStatus.SkipDownload and not self.wanted(mid) \
+                    and mid not in self.unknown[self.target]:
+                self.skipped[self.target].add(mid)
+            return settle(node, mid, status)
+
         def write(*args):
             self.fault(0.02)
             yaml_write(*args)
@@ -110,6 +123,7 @@ class RandomForward(AlbumEvidence):
 
         engine._query, engine._call = page, send
         engine.album.side_effect, engine.messages.side_effect = lookup, rows
+        self.app.set_download_id = outcome
         module.app.atomic_yaml = write
 
     def check_send(self, ids):
@@ -117,10 +131,15 @@ class RandomForward(AlbumEvidence):
         # The task reports errors instead of raising them, so collect these.
         if ids & sent:
             self.broken.append(("sent twice", ids))
+        if ids & self.skipped[self.target]:
+            self.broken.append(("skipped before, and the start did not move back", ids))
+        if not all(map(self.wanted, ids)):
+            self.broken.append(("excluded by the filter", ids))
         if ids - self.allowed:
             self.broken.append(("outside the range and the retry list", ids))
         for album in {frozenset(self.album_of.get(mid, ())) for mid in ids}:
             waiting = (album & (self.read | self.seen) & self.allowed) - ids - sent
+            waiting = {mid for mid in waiting - self.skipped[self.target] if self.wanted(mid)}
             if waiting:
                 self.broken.append(("album split although the rest was known", ids, waiting))
 
@@ -130,7 +149,7 @@ class RandomForward(AlbumEvidence):
         start, owed, route = rule.last_read_message_id, set(rule.ids_to_retry), f"%{self.target}]"
         if db.execute("SELECT 1 FROM sqlite_master WHERE name='scan_tasks'").fetchone():
             owed |= {m for m, in db.execute(
-                "SELECT mid FROM scan_members WHERE work=2 AND route LIKE ?", (route,)
+                "SELECT mid FROM scan_members WHERE work=? AND route LIKE ?", (Work.OWED, route)
             )}
             for cursor, in db.execute(
                 "SELECT cursor FROM scan_tasks WHERE exported_cursor=? AND route LIKE ?", (start, route)
@@ -148,6 +167,7 @@ class RandomForward(AlbumEvidence):
             # The former target's reads do not carry over.
             self.route, self.read, self.seen = self.target, set(), set()
             self.floor = start
+            self.reopen(start)
         self.app.is_running, self.app.download_failed = True, False
         self.instrument()
         error = None
@@ -198,11 +218,29 @@ class RandomForward(AlbumEvidence):
                 self.read = {m for m in self.read if m >= start or m in keep}
                 self.seen = {m for m in self.seen if m >= start or m in keep}
             self.floor = start
+            self.reopen(start)
             self.edit(last_read_message_id=start)
         elif roll < 0.5:
             self.edit(limit=self.rng.choice((0, 0, 1, 2, 3)))
         elif roll < 0.65:
             self.reconcile()
+        elif roll < 0.8:
+            self.choose_filter()
+
+    def reopen(self, start):
+        """A new scan from here knows only what Telegram returns to it."""
+        again = {m for m in self.skipped[self.target] if m >= start}
+        self.skipped[self.target] -= again
+        self.read, self.seen = self.read - again, self.seen - again
+
+    def choose_filter(self, everything=False):
+        rule, self.wanted = ("id > 0", lambda mid: True) if everything else self.rng.choice((
+            ("id > 0", lambda mid: True),
+            ("id > 13", lambda mid: mid > 13),
+            ("id < 13", lambda mid: mid < 13),
+            ("id != 10 && id != 15", lambda mid: mid not in (10, 15)),
+        ))
+        self.edit(download_filter=rule)
 
     async def scenario(self, seed):
         await self.asyncSetUp()
@@ -217,6 +255,7 @@ class RandomForward(AlbumEvidence):
         # Everything becomes readable and every open question is answered.
         self.faults, self.world.rows = False, self.full
         self.reconcile(everything=True)
+        self.choose_filter(everything=True)
         rule = self.app.chat_download_config["source"]
         route = self.app.app_data["chat"][0].get("retry_route") if self.app.app_data.get("chat") else None
         self.target = route[1] if route else self.target
@@ -236,9 +275,11 @@ class RandomForward(AlbumEvidence):
         self.assertIsNone(error)
         rule = self.app.chat_download_config["source"]
         self.assertEqual(rule.ids_to_retry, [])
-        self.assertFalse(self.promised - self.accepted[self.target], "read but never sent")
+        self.assertFalse(
+            self.promised - self.accepted[self.target] - self.skipped[self.target], "read but never sent"
+        )
         left = self.client.journal.db.execute(
-            "SELECT mid,work FROM scan_members WHERE route LIKE ?", (f'%{self.target}]',)
+            "SELECT mid,work FROM scan_members WHERE work!=? AND route LIKE ?", (Work.DONE, f'%{self.target}]')
         ).fetchall()
         self.assertEqual(left, [], "finished messages still take space")
 

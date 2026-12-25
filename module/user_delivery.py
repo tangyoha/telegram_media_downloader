@@ -1,5 +1,7 @@
 """Python selects source rows. Only the owning Rust user may send them."""
 
+from __future__ import annotations
+
 import time
 from functools import partial
 from html.parser import HTMLParser
@@ -10,7 +12,7 @@ from loguru import logger
 
 from module.albums import AlbumConflict, AlbumWindow, ManualHistory, MissingAlbumMember, album_context
 from module.forum_topics import prepare_topic
-from module.app import DownloadStatus, ForwardStatus, UploadProgressStat
+from module.app import DownloadStatus, ForwardStatus, TaskNode, UploadProgressStat
 from module.pyrogram_extension import set_meta_data
 from module.retry import RetryScan
 from module.topic_scope import album_key, caption_key, eligible, in_source
@@ -313,12 +315,14 @@ async def send_selected(client, app, node, rows, mode):
                 node.upload_stat_dict.pop(row.id, None)
 
 
-def delivery_target(node):
+def delivery_target(node: TaskNode) -> tuple[int, int]:
     """The same source and destination the journal uses for this node's sends."""
     return node.source_id or node.chat_id, node.upload_telegram_chat_id
 
 
-def unsent(client, node, rows):
+def unsent(
+    client: RustUserClient, node: TaskNode, rows: list[UserMessage]
+) -> tuple[list[UserMessage], str | None]:
     """Drop members confirmed in another send. Report any outcome a person must check."""
     states = client.journal.delivery_states(
         *delivery_target(node), [row.id for row in rows], topic=node.topic_id or None
@@ -391,32 +395,32 @@ async def run_upload_history(client, app, node, rule, download, save_text):
     rule.node = node
     transfers = getattr(app, "web_transfers", None)
 
-    async def stopped():
+    async def stopped() -> bool:
         await node.wait_resume()
         return node.is_stop_transmission or not app.is_running
 
     scan = RetryScan(rule, node, client)
     record = scan.state
 
-    def delivered(ids):
+    def delivered(ids: set[int]) -> set[int]:
         found = client.journal.delivery_states(
             *delivery_target(node), sorted(ids), topic=node.topic_id or None
         ) if ids else {}
         return {mid for mid, (state, _) in found.items() if state == "confirmed"}
 
-    window = AlbumWindow(record.floor, node.end_offset_id, record, delivered, lambda: scan.page)
+    window = AlbumWindow(record.horizon, node.end_offset_id, record, delivered, lambda: scan.page)
     # An earlier send that a person must check stays visible under any filter.
     held = record.problem
     unproven = 0
 
-    def unfinished(rows):
+    def unfinished(rows: list[UserMessage]) -> None:
         """Move the start past these rows. The scan record keeps what each one needs."""
         for row in rows:
             app.set_download_id(node, row.id, DownloadStatus.FailedDownload)
         node.pending_retry_ids |= record.owed & {row.id for row in rows}
         app.update_config()
 
-    def defer():
+    def defer() -> None:
         scan.defer(rows)
         unfinished(fragment)
 

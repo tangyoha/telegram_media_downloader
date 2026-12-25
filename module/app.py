@@ -407,6 +407,7 @@ class ChatDownloadConfig:
         # numeric message ID until the album can be identified on a retry.
         self.retry_albums: dict[str | int, tuple[int, ...]] = {}
         self.retry_album_gaps: dict[str, set[int]] = {}
+        self.pending_reads: set[int] = set()
         self.retry_route: tuple[int, int | None] | None = None
         self.last_read_message_id = 0
         self.end_message_id = 0
@@ -841,6 +842,7 @@ class Application:
             rule.retry_route, rule.retry_albums, rule.retry_album_gaps = load_retry_context(
                 row, rule.ids_to_retry
             )
+            rule.pending_reads = retry_ids(row.get("pending_reads", []))
         self.app_data = app_data
         return True
 

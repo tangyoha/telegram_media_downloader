@@ -751,14 +751,23 @@ class DeferredReads(IpcFixture):
                     {"chat": [dict(chat_id="source", ids_to_retry=[4], retry_route=route)]}
                 )
         for groups in (
-            [[4]], [[4, 7]], [[4, 4]], [[4, 5], [5, 6]], [[5, 4]], True,
-            [{"group_id": "", "ids": [4]}], [{"group_id": "A", "ids": [7]}],
+            [[4]], [[4, 4]], [[4, 5], [5, 6]], [[5, 4]], True,
+            [{"group_id": "", "ids": [4]}],
             [{"group_id": "A", "ids": [4]}, {"group_id": "A", "ids": [5]}],
         ):
             with self.subTest(groups=groups), self.assertRaises(ConfigError):
                 self.app.assign_app_data(
                     {"chat": [dict(chat_id="source", ids_to_retry=[4, 5, 6], retry_albums=groups)]}
                 )
+
+        # A user may shorten the ID list alone. Leftover hints add nothing to it.
+        for groups in ([[4, 7]], [{"group_id": "A", "ids": [7]}]):
+            self.app.assign_app_data(
+                {"chat": [dict(chat_id="source", ids_to_retry=[4], retry_albums=groups)]}
+            )
+            rule = self.app.chat_download_config["source"]
+            self.assertNotIn(7, {mid for ids in rule.retry_albums.values() for mid in ids})
+            self.assertNotIn(7, rule.ids_to_retry)
 
         for gaps in (False, {"A": [4]}, {"A": [2]}, {"B": [5]}, {"A": [5, 5]}, {"A": [True]}):
             with self.subTest(gaps=gaps), self.assertRaises(ConfigError):
