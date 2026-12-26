@@ -91,6 +91,44 @@ class TestDownloadRecovery(unittest.IsolatedAsyncioTestCase):
     def count(self):
         return self.db.execute("SELECT count(*) FROM web_downloads").fetchone()[0]
 
+    async def test_stop_during_account_wait_cancels_the_pending_lookup(self):
+        started = asyncio.Event()
+
+        async def waiting(*args):
+            started.set()
+            await asyncio.Future()
+
+        self.client.engine = NS(cooldown_seconds=601)
+        self.client.get_messages.side_effect = waiting
+        job = self.submit(request())
+        await asyncio.wait_for(started.wait(), 1)
+        view = await self.r.dispatch("tasks", {})
+        self.assertEqual(view["cooldownSeconds"], 601)
+        self.assertFalse(view["paused"])
+        self.control(job, "stop")
+        await asyncio.wait_for(asyncio.gather(job.runner, return_exceptions=True), 1)
+        self.client.engine.cooldown_seconds = 0
+        self.assertEqual((await self.r.dispatch("tasks", {}))["cooldownSeconds"], 0)
+        self.assertEqual(job.state, "stopped")
+        self.assertEqual(self.count(), 0)
+        self.queue.assert_not_awaited()
+
+    async def test_stop_before_the_first_wait_frame_also_cancels_lookup(self):
+        started = asyncio.Event()
+
+        async def resolving(*args):
+            started.set()
+            await asyncio.Future()
+
+        self.client.configured_chat.side_effect = resolving
+        job = self.submit(request())
+        await asyncio.wait_for(started.wait(), 1)
+        self.control(job, "stop")
+        await asyncio.wait_for(job.runner, 1)
+        self.assertEqual(job.state, "stopped")
+        self.client.get_messages.assert_not_awaited()
+        self.queue.assert_not_awaited()
+
     async def test_aliases_share_one_intent_even_after_reopen(self):
         original = request()
         job = self.submit(original)

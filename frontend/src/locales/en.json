@@ -222,6 +222,7 @@
   "tasks.clear": "Clear filters",
   "tasks.dismiss": "Dismiss error",
   "tasks.held": "The download queue is paused. Resume it to start downloading.",
+  "tasks.cooldown": "Telegram rate limit. Downloads will retry automatically in about {n} s.",
   "tasks.sync": "Syncing tasks…",
   "tasks.noMatches": "No matching tasks",
   "tasks.empty": "No tasks yet",

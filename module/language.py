@@ -70,6 +70,16 @@ translations = {
         "Telegram Media Downloader",
     ],
     "Version": ["版本", "Версия", "Версія"],
+    "This link is already queued as task {}.": [
+        "此链接已在队列中，任务编号为 {}。",
+        "Эта ссылка уже в очереди. Номер задачи {}.",
+        "Це посилання вже в черзі. Номер завдання {}.",
+    ],
+    "Telegram rate limit. Resuming automatically in {} s.": [
+        "Telegram 限流，{} 秒后自动继续。",
+        "Ограничение Telegram. Автоматическое продолжение через {} с.",
+        "Обмеження Telegram. Автоматичне продовження через {} с.",
+    ],
     "Downloading": ["下载", "Скачивание", "Скачування"],
     "Available commands:": ["可用命令:", "Доступные команды:", "Доступні команди:"],
     "Show available commands": [

@@ -975,6 +975,9 @@ def main():
         if web:
             web.controller.stopping = True
             web.controller.wake.set()
+        # Both the user probe and Bot operator lookups can be in a long SDK wait.
+        if not ready and control_tasks:
+            control_tasks[-1].cancel()
 
     app.download_failed = False
     try:

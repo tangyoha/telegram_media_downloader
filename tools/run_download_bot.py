@@ -157,17 +157,21 @@ async def heartbeat(engine):
             worker=pid, worker_start=stamp, schedule=engine.schedule, **counters(raw)
         )
     except Exception as exc:
-        if not transient(exc):
+        if not transient(exc, engine):
             raise
         return None
 
 
-def transient(exc):
+def transient(exc, engine=None):
     # A read failure can recover. Account and protocol errors must surface.
     return isinstance(exc, (OSError, asyncio.TimeoutError)) or (
         type(exc).__module__.startswith("tmd_grammers.")
         and (
             type(exc).__name__ == "PipeLost"
+            or (
+                str(exc) in {"flood_wait", "transport_flood"}
+                and getattr(engine, "cooldown_seconds", 0) > 0
+            )
             or str(exc) in {
                 "network", "rpc_timeout", "sender_dropped", "dc_timeout",
                 "login_timeout", "startup_timeout", "restart_budget", "timeout",
@@ -186,10 +190,10 @@ async def restart_worker(engine):
         raise EngineMismatch()
 
 
-def finish_restart(task):
+def finish_restart(task, engine=None):
     if not task.cancelled():
         exc = task.exception()
-        if exc is not None and not transient(exc):
+        if exc is not None and not transient(exc, engine):
             raise exc
 
 
@@ -282,7 +286,14 @@ async def serve(md, bot):
     retry_at = 0
     try:
         status("user_starting")
-        await md.start_server(client)
+        # A saved Telegram cooldown can outlast a normal startup by hours.
+        restart = asyncio.create_task(md.start_server(client))
+        while not restart.done():
+            done, _ = await asyncio.wait((restart,), timeout=1)
+            if not done and STOP.exists():
+                return
+        await restart
+        restart = None
         status("bot_starting", worker=client.engine.pid)
         await asyncio.wait_for(
             md.start_download_bot(
@@ -313,12 +324,13 @@ async def serve(md, bot):
             # A cold restart can take longer than the heartbeat. Keep serving
             # stop requests while the SDK restores the existing authorization.
             if restart is not None and restart.done():
-                finish_restart(restart)
+                finish_restart(restart, client.engine)
                 restart = None
                 retry_at = time.monotonic() + 30
             snapshot = await heartbeat(client.engine)
             if (
                 not client.engine.pid
+                and not getattr(client.engine, "cooldown_seconds", 0)
                 and restart is None
                 and time.monotonic() >= retry_at
             ):

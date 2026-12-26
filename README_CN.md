@@ -150,6 +150,8 @@ python3 -m venv .venv
 
 ## 常见问题
 
+**Bot 提示 Telegram 限流，要重发链接吗？** 不用。保持 Bot 运行，等待结束后会自动继续查询或从已校验的分片续传。要取消任务，请发送 `/stop`。
+
 **怎么让 Bot 跳过超过 100 MB 的文件？** 在 `config.yaml` 顶层设置 `bot_download_filter: "file_size <= 100MB"` 后重启。这个限制适用于发给 Bot 的消息链接、`/download` 和附件。能识别来源时，Bot 还会应用对应频道的 `download_filter`。命令末尾的条件可以进一步缩小范围。
 
 **打不开管理页？** 核对启动输出的端口。容器里的 `127.0.0.1` 指容器本身。需要访问宿主机代理时请看[网络配置](https://github.com/tangyoha/telegram_media_downloader/wiki/Network)。

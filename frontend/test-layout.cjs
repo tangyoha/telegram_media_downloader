@@ -85,16 +85,21 @@ module.exports = async function layout({ page, render, languages, snap }) {
   }
   assert.match(await detail.innerText(), /296\.0 MiB/);
   await ui('.details header button').click();
-  await show([saved]);
+  await render({ jobs: [saved], paused: false, samples, cooldownSeconds: 601 });
   for (const lang of ['ru', 'uk', 'zh', 'en']) {
     await size(320, 568);
     await languages.select(lang === 'zh' ? 'zh-CN' : lang);
-    const label = require('./src/locales/' + lang + '.json')['tasks.restoredProgress'];
+    const messages = require('./src/locales/' + lang + '.json');
+    const label = messages['tasks.restoredProgress'];
+    const wait = ui('.paused-alert').getByText(messages['tasks.cooldown'].replace('{n}', '601'));
+    await wait.waitFor();
     const note = row('saved').getByText(label, { exact: true });
     await note.waitFor();
-    for (const [width, height] of [[320, 568], [880, 540]]) {
+    for (const [width, height] of [[320, 568], [879, 540], [880, 540]]) {
       await size(width, height);
       await checkViewport();
+      assert.ok(await wait.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+      if (lang === 'zh' && width === 320) await snap('15c-mobile-wait-zh');
       assert.ok(await note.evaluate((el) =>
         el.scrollWidth <= el.clientWidth + 1 &&
         el.scrollHeight <= 2 * parseFloat(getComputedStyle(el).lineHeight) + 1,

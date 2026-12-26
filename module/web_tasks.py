@@ -296,6 +296,10 @@ class TaskRegistry:
         self.downloads = WebDownloads(app, client)
         self.closing = False
 
+    @property
+    def cooldown_seconds(self) -> int:
+        return getattr(getattr(self.client, "engine", None), "cooldown_seconds", 0)
+
     def attach(self, node, source, request=None):
         if node.web_job:
             return node.web_job
@@ -463,6 +467,9 @@ class TaskRegistry:
             if n.total_forward_task == 0:
                 raise ValueError("message_unavailable")
             n.web_done = True
+        except asyncio.CancelledError:
+            if not n.is_stop_transmission:
+                raise
         except Exception as exc:
             if n.is_stop_transmission or self.closing or not self.app.is_running:
                 return
@@ -669,6 +676,9 @@ class TaskRegistry:
             else:
                 job.forget_download()
                 node.stop_transmission()
+                # A pending link lookup has no transfer cancellation callback yet.
+                if job.kind == "download" and job.runner:
+                    job.runner.cancel()
             job.error = None
         elif job.kind == "listen" and job.source == "web":
             self.listeners.pause(node, action == "pause")
@@ -699,5 +709,6 @@ class TaskRegistry:
         return {
             "jobs": views,
             "samples": list(self.samples),
+            "cooldownSeconds": self.cooldown_seconds,
             "paused": get_download_state() == DownloadState.StopDownload,
         }
