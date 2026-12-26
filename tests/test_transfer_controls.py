@@ -675,6 +675,14 @@ class TransferControls(IpcFixture):
         self.assertIn(node.scan_error, node.last_edit_msg)
         self.assertFalse(self.owner.task_node)
 
+    async def test_message_that_already_shows_the_status_is_not_edited_again(self) -> None:
+        # A listener restored after a restart does not know what its message shows.
+        self.bot.edit_message_text.side_effect = bot.pyrogram.errors.MessageNotModified()
+        node = TaskNode(OWNER, bot=self.bot, reply_message_id=21, task_id=1)
+        for _ in range(3):
+            self.assertTrue(await md.report_bot_status(self.bot, node, True))
+        self.bot.edit_message_text.assert_awaited_once()
+
     async def test_terminal_edit_retries_are_bounded_without_repeating_work(
         self,
     ) -> None:

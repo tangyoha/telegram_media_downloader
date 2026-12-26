@@ -288,12 +288,15 @@ async def _report_bot_status(
         if node.scan_error:
             new_msg_str += f"\n{_t('Error type')} ({node.scan_error})"
         if new_msg_str != node.last_edit_msg:
-            await client.edit_message_text(
-                node.from_user_id,
-                node.reply_message_id,
-                new_msg_str,
-                parse_mode=pyrogram.enums.ParseMode.MARKDOWN,
-            )
+            try:
+                await client.edit_message_text(
+                    node.from_user_id,
+                    node.reply_message_id,
+                    new_msg_str,
+                    parse_mode=pyrogram.enums.ParseMode.MARKDOWN,
+                )
+            except pyrogram.errors.MessageNotModified:
+                pass  # It already shows this, for example after a restart.
             node.last_edit_msg = new_msg_str
 
 
