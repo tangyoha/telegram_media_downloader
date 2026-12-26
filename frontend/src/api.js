@@ -32,8 +32,9 @@ export async function api(path, body, signal) {
   const record = (value) => value && typeof value === 'object' && !Array.isArray(value);
   const prefs = result.settings;
   if (
-    (['session', 'unlock', 'logout'].includes(path) &&
+    (['session', 'unlock', 'logout', 'setup'].includes(path) &&
       (typeof result.authenticated !== 'boolean' || typeof result.csrf !== 'string' || !result.csrf)) ||
+    (path === 'setup' && (!result.authenticated && result.setup !== true)) ||
     (path === 'tasks' &&
       body === undefined &&
       (!Array.isArray(result.jobs) ||

@@ -59,7 +59,7 @@ export function TextField({ label, hint, error, after, className = '', ...rest }
     </div>
   );
 }
-export function Secret({ label, hint, value = '', stored = false, ...props }) {
+export function Secret({ label, hint, value = '', stored = false, autoComplete = 'new-password', ...props }) {
   const { t } = useI18n();
 
   const [visible, set] = useState(false);
@@ -72,7 +72,7 @@ export function Secret({ label, hint, value = '', stored = false, ...props }) {
       label={label}
       hint={hint}
       type={visible ? 'text' : 'password'}
-      autoComplete="new-password"
+      autoComplete={autoComplete}
       value={value}
       placeholder={stored ? t('common.savedSecret') : props.placeholder}
       after={

@@ -43,47 +43,82 @@ const channels = {
   phrase: 'delivery.phrase',
 };
 
-export function Unlock({ unlock, feedback, busy, available, retry }) {
+export function Unlock({ unlock, feedback, busy, available, retry, passwordMode, clearError }) {
   const { t } = useI18n();
 
+  const settingPassword = passwordMode === 'setup';
+  const reconnect = !available && !!feedback;
+  const disabled = reconnect || (busy && available);
   const [password, set] = useState('');
+  const [confirmation, setConfirmation] = useState('');
+  const [attempted, mark] = useState(false);
+  const short = settingPassword && (!password.trim() || Array.from(password).length < 8);
+  const mismatch = settingPassword && password !== confirmation;
+  function submit(e) {
+    e.preventDefault();
+    if (busy || !available || !password) return;
+    mark(true);
+    if (short || mismatch) {
+      e.currentTarget.querySelectorAll('input')[short ? 0 : 1].focus();
+      return;
+    }
+    unlock(password);
+    if (!settingPassword) set('');
+  }
   return (
     <div className="login-screen">
       <header className="login-head">
         <Brand />
         <LanguageMenu />
       </header>
-      <main className="auth auth-unlock">
+      <main className={'auth auth-unlock' + (settingPassword ? ' auth-create-password' : '')}>
         <div className="lock-art">
           <img className="auth-art" src={logo} alt="" />
           <span>
             <LockKeyhole size={23} />
           </span>
         </div>
-        <h1>{t('unlock.title')}</h1>
-        <p className="auth-summary">{t('unlock.help')}</p>
-        <form
-          className="auth-fields"
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (!busy && password) {
-              unlock(password);
-              set('');
-            }
-          }}
-        >
+        <h1>{t(settingPassword ? 'setup.title' : 'unlock.title')}</h1>
+        <p className="auth-summary">
+          {t(settingPassword ? 'setup.help' : passwordMode === 'pending' ? 'setup.pending' : 'unlock.help')}
+        </p>
+        <form className="auth-fields" onSubmit={submit}>
           <Secret
-            label={t('unlock.password')}
-            stored={false}
-            autoComplete="current-password"
+            label={t(settingPassword ? 'setup.password' : 'unlock.password')}
+            autoComplete={settingPassword ? 'new-password' : 'current-password'}
             required
+            disabled={disabled}
             value={password}
-            onChange={(e) => set(e.target.value)}
+            hint={settingPassword ? t('setup.length') : undefined}
+            error={attempted && short ? t('validate.secret') : undefined}
+            onChange={(e) => {
+              clearError();
+              set(e.target.value);
+            }}
           />
+          {settingPassword && (
+            <Secret
+              label={t('setup.confirm')}
+              autoComplete="new-password"
+              required
+              disabled={disabled}
+              value={confirmation}
+              error={attempted && mismatch && !short ? t('setup.mismatch') : undefined}
+              onChange={(e) => {
+                clearError();
+                setConfirmation(e.target.value);
+              }}
+            />
+          )}
           <ErrorLine>{feedback}</ErrorLine>
-          {available ? (
-            <button className="btn primary auth-next" disabled={busy || !password}>
-              {busy ? t('unlock.busy') : t('unlock.action')}
+          {!reconnect ? (
+            <button
+              className="btn primary auth-next"
+              disabled={!available || busy || !password || (settingPassword && !confirmation)}
+            >
+              {settingPassword
+                ? t(busy ? 'setup.busy' : 'setup.action')
+                : t(busy ? 'unlock.busy' : 'unlock.action')}
             </button>
           ) : (
             <button className="btn primary auth-next" type="button" onClick={retry}>
@@ -91,7 +126,23 @@ export function Unlock({ unlock, feedback, busy, available, retry }) {
             </button>
           )}
         </form>
-        <p className="offline">{t('unlock.where')}</p>
+        {!settingPassword && (
+          <details className="password-help">
+            <summary>{t('unlock.forgot')}</summary>
+            <div>
+              <p>
+                <Message
+                  id="unlock.where"
+                  values={{ file: <code>config.yaml</code>, key: <code>web_login_secret</code> }}
+                />
+              </p>
+              <p>
+                <Message id="unlock.windows" values={{ exe: <code>tdl.exe</code> }} />
+              </p>
+              <p>{t('unlock.private')}</p>
+            </div>
+          </details>
+        )}
       </main>
     </div>
   );

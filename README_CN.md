@@ -45,11 +45,15 @@
 
 ## 快速开始
 
-新安装只选一种方式。程序会生成配置和一个 **8 位随机管理密码**，默认只允许本机访问。旧用户请先看[四平台升级指南](https://github.com/tangyoha/telegram_media_downloader/wiki/Upgrade-3.0)，保留原来的配置、进度和授权。
+新安装只选一种方式，默认只允许本机访问。Windows 桌面版首次启动时可自行设置管理密码。命令行、Docker 和关闭自动打开浏览器的全新安装会生成 **8 位随机管理密码**。旧用户请先看[四平台升级指南](https://github.com/tangyoha/telegram_media_downloader/wiki/Upgrade-3.0)，保留原来的配置、进度和授权。
 
 ### Windows
 
-下载 [Windows x64 ZIP](https://github.com/tangyoha/telegram_media_downloader/releases/download/v3.0.2/telegram-media-downloader-3.0.2-windows-x64.zip)，校验后完整解压到可写目录，双击 **`tdl.exe`**。保留终端窗口，浏览器会自动打开。管理密码在同目录的 `config.yaml` 中，找到 `web_login_secret` 即可。
+下载 [Windows x64 ZIP](https://github.com/tangyoha/telegram_media_downloader/releases/download/v3.0.2/telegram-media-downloader-3.0.2-windows-x64.zip)，校验后完整解压到可写目录，双击 **`tdl.exe`**，保持终端窗口开启。
+
+- **3.0.3 开发版全新安装**：在自动打开的页面输入两遍管理密码（至少 8 个字符），点击「保存并继续」进入 Telegram 配置。请单独设置管理密码，避免使用 Telegram 两步验证密码。
+- **中途关闭或链接失效**：首次设置链接有效期为 10 分钟。未完成设置时，关闭下载器并重新启动 `tdl.exe` 即可继续。若浏览器无法自动打开，可按终端显示的地址和配置文件路径，用临时密码解锁。解锁后可在设置中更改密码，重启生效。
+- **3.0.2、已有配置或忘记密码**：原密码仍然有效。用记事本打开 `tdl.exe` 旁的 `config.yaml`（自定义目录以终端显示的路径为准），复制 `web_login_secret` 的值，不含两侧引号。请勿分享该文件。
 
 [Windows 下载与校验](https://github.com/tangyoha/telegram_media_downloader/wiki/Windows) · [下一步，登录并下载](#第一次下载)
 
@@ -132,7 +136,7 @@ python3 -m venv .venv
 
 ## 第一次下载
 
-1. **解锁管理页**。打开启动时显示的地址，输入 `web_login_secret` 的值。它只用于本地管理，和 Telegram 两步验证密码分开。
+1. **解锁管理页**。刚设置好密码的用户可直接进行下一步。其他用户请打开启动时显示的地址，输入管理密码（`web_login_secret`）。
 2. **登录 Telegram**。在设置里填入自己的 [API ID 和 API Hash](https://my.telegram.org/apps)。在手机 Telegram 的「设置 → 设备 → 连接桌面设备」扫码，或改用手机号登录。
 3. **粘贴链接**。点击「新建任务」并选择下载。可以试试这条[公开文档消息](https://t.me/minios_news/354)。完成后在 `downloads/` 查看文件。
 

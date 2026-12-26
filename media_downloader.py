@@ -925,8 +925,9 @@ def main():
     try:
         if app.enable_web:
             app.pre_run(prepare_cloud=False)
-            web = init_web(app)
-            first_run.announce(app, desktop=_DESKTOP)
+            setup = first_run.desktop_setup(app, desktop=_DESKTOP)
+            web = init_web(app, setup=setup)
+            first_run.announce(app, desktop=_DESKTOP, setup=setup)
         else:
             app.pre_run()
             try:
@@ -1024,7 +1025,9 @@ def cli():
     if sys.argv[1:]:
         raise SystemExit("Usage: media_downloader.py [--check-runtime [--volumes]]")
     try:
-        first_run.prepare(Path.cwd(), Path(CONFIG_NAME).absolute().parent, os.environ)
+        first_run.prepare(
+            Path.cwd(), Path(CONFIG_NAME).absolute().parent, os.environ, desktop=_DESKTOP
+        )
     except ConfigError as exc:
         raise SystemExit(str(exc)) from None
     except OSError:

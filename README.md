@@ -45,11 +45,15 @@ Track progress, pause or resume a download. On desktop, the queue and details sc
 
 ## Quick start
 
-Pick one option for a fresh install. The app creates your configuration and an **8-character random password** for local access. If you have an existing setup, [follow the upgrade guide](https://github.com/tangyoha/telegram_media_downloader/wiki/Upgrade-3.0-EN) to keep your settings, progress and sessions.
+Pick one option for a fresh install. Access is local by default. The Windows desktop app lets you set a web password on first launch. Fresh command-line, Docker and browser-disabled installs generate an **8-character random password**. If you have an existing setup, [follow the upgrade guide](https://github.com/tangyoha/telegram_media_downloader/wiki/Upgrade-3.0-EN) to keep your settings, progress and sessions.
 
 ### Windows
 
-Download the [Windows x64 ZIP](https://github.com/tangyoha/telegram_media_downloader/releases/download/v3.0.2/telegram-media-downloader-3.0.2-windows-x64.zip), verify it and extract the entire archive to a writable folder. Double-click **`tdl.exe`** and keep its console open. Your browser opens automatically. Find `web_login_secret` in `config.yaml` beside the executable.
+Download the [Windows x64 ZIP](https://github.com/tangyoha/telegram_media_downloader/releases/download/v3.0.2/telegram-media-downloader-3.0.2-windows-x64.zip), verify it and extract the entire archive to a writable folder. Double-click **`tdl.exe`** and keep its console open.
+
+- **Fresh 3.0.3 development builds** open a setup page in your browser. Enter a web password of at least 8 characters twice. Choose **Save and continue** to go straight to Telegram setup. Use a separate password for Telegram two-step verification.
+- **Interrupted setup** can be resumed by restarting `tdl.exe`. The setup link expires after 10 minutes. If the browser cannot open automatically, use the address and configuration path printed in the console to unlock with the temporary password. You can change it in Settings and restart to apply the change.
+- **Version 3.0.2, existing installs or forgotten passwords** use the password already in `config.yaml`. Open the file beside `tdl.exe` in Notepad or use the exact path printed in the console. Copy the value of `web_login_secret` without the surrounding quotes. Keep the file private.
 
 [Download and verify the Windows bundle](https://github.com/tangyoha/telegram_media_downloader/wiki/Windows-EN) · [Sign in and download](#first-download)
 
@@ -132,7 +136,7 @@ Tell me the URL and how to find my password locally. I'll sign in to Telegram my
 
 ## First download
 
-1. **Unlock the web app.** Open the address shown at startup. Use the value of `web_login_secret`. Keep it separate from your Telegram two-step verification password.
+1. **Unlock the web app.** If you just set a password, skip to the next step. Otherwise, open the address shown at startup and enter the web password (`web_login_secret`).
 2. **Sign in to Telegram.** Enter your own [API ID and API Hash](https://my.telegram.org/apps) in Settings. On your phone, open Telegram → Settings → Devices → Link Desktop Device and scan the QR code, or sign in with your phone number.
 3. **Paste a link.** Create a download task. Try this [public document](https://t.me/minios_news/354). Look in `downloads/` when the task completes.
 

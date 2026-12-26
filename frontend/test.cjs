@@ -53,7 +53,7 @@ async function test() {
         throw Error('HTTP fixture failed');
       }),
     ]);
-    const { url, config } = JSON.parse(line);
+    const { url, config, desktop: setupUrl } = JSON.parse(line);
     browser = await chromium.launch({
       executablePath: process.env.Q_BROWSER || undefined,
       headless: true,
@@ -82,7 +82,7 @@ async function test() {
     });
     await context.route('**/*', (route) => {
       const addr = new URL(route.request().url());
-      if (addr.origin !== url) {
+      if (addr.origin !== url && addr.origin !== setupUrl) {
         problems.push('External request');
         return route.abort();
       }
@@ -102,6 +102,48 @@ async function test() {
     };
     const read = () => fs.readFileSync(config, 'utf8');
     const original = read();
+    const launch = setupUrl + '/#setup/' + 'a'.repeat(43);
+    await page.goto(setupUrl);
+    await text(require('./src/locales/zh.json')['setup.pending']);
+    await page.goto('about:blank');
+    await page.goto(launch);
+    await title('设置管理密码');
+    await get('button', '保存并继续').waitFor();
+    await page.locator('.auth-create-password input:enabled').first().waitFor();
+    assert.equal(page.url(), setupUrl + '/');
+    await snap('00-set-password');
+    await page.reload();
+    await title('设置管理密码');
+    await mobile();
+    await snap('00-set-password-mobile');
+    const newPassword = field('新管理密码');
+    const second = field('确认管理密码');
+    assert.equal(await newPassword.getAttribute('autocomplete'), 'new-password');
+    await newPassword.fill('123456🔐');
+    await second.fill('123456🔐');
+    await btn('保存并继续');
+    await text('新管理密码至少 8 个字符。');
+    await newPassword.fill('1234567🔐');
+    await text('两次输入的密码不一致。');
+    await second.fill('1234567🔐');
+    // Saving can succeed even when the first authenticated read is lost.
+    await page.route('**/api/settings', (route) => route.abort(), { times: 1 });
+    await second.press('Enter');
+    await get('button', '重新连接').waitFor();
+    assert.ok(await newPassword.isDisabled());
+    assert.equal(await newPassword.inputValue(), '');
+    assert.equal(await second.inputValue(), '');
+    await btn('重新连接');
+    await title('连接 Telegram');
+    assert.deepEqual(await page.evaluate(() => [localStorage.length, sessionStorage.length, document.cookie]), [0, 0, '']);
+    await context.clearCookies();
+    await page.goto('about:blank');
+    await page.goto(launch);
+    await title('解锁下载器');
+    await text(require('./src/locales/zh.json')['error.setup_expired']);
+    await unlock('1234567🔐');
+    await title('连接 Telegram');
+    await desktop();
     const languages = require('./test-languages.cjs')({ page, context, url, read, snap, title, text, field });
     await languages.defaults();
     const badResponse = async (path, json = {}) =>
@@ -110,10 +152,18 @@ async function test() {
     await badResponse('session');
     await page.goto(url);
     await retryHint();
+    assert.ok(await field('Web 管理密码').isDisabled());
     await btn('重新连接');
     await get('button', '解锁').waitFor();
     await title('解锁下载器');
     await snap('01-unlock');
+    assert.equal(await field('Web 管理密码').getAttribute('autocomplete'), 'current-password');
+    await page.locator('.password-help summary').click();
+    await text('config.yaml');
+    await text('web_login_secret');
+    await text('tdl.exe');
+    await snap('01-password-help');
+    await page.locator('.password-help summary').click();
     await page.evaluate(() => {
       location.hash = '#settings/account';
     });
