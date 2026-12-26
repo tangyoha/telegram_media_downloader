@@ -1,0 +1,217 @@
+"""Offline Bot requests, download receipts and the periodic reply loop."""
+
+import asyncio
+from pathlib import Path
+from types import SimpleNamespace as NS
+from unittest.mock import AsyncMock, patch
+
+import media_downloader as md
+from module import bot
+from module.app import DownloadStatus
+from module.config_yaml import ConfigError
+from module.web_login import Controller
+from module.web_tasks import TaskRegistry
+from tests.test_user_ipc import OWNER, IpcFixture, row, settings
+
+
+class BotDownloadNotifications(IpcFixture):
+    async def asyncSetUp(self) -> None:
+        await super().asyncSetUp()
+        await self.connected()
+        self.owner = self.attach_bot()
+        self.app.assign_config(settings(bot_download_notifications="final"))
+
+    async def poll(self) -> None:
+        """Run one pass without waiting for the next three-second tick."""
+        with patch.object(asyncio, "sleep", side_effect=asyncio.CancelledError):
+            with self.assertRaises(asyncio.CancelledError):
+                await self.owner.update_reply_message()
+
+    async def batch(self) -> None:
+        await bot.download_from_bot(
+            self.bot, self.command("/download https://t.me/source 8 10")
+        )
+        await asyncio.wait_for(asyncio.gather(*self.owner.producers), 2)
+
+    async def attachment(self, mid: int) -> None:
+        msg = self.command("")
+        msg.id, msg.empty = mid, False
+        msg.media, msg.photo = NS(value="photo"), object()
+        await bot.download_forward_media(self.bot, msg)
+
+    def test_yaml_setting_survives_unrelated_web_save(self) -> None:
+        path = Path(self.app.config_file)
+        path.write_text("chat: []\n", encoding="utf-8")
+        self.app.load_config()
+        self.assertEqual(self.app.bot_download_notifications, "progress")
+        path.write_text(
+            "chat: []\nbot_download_notifications: final\n", encoding="utf-8"
+        )
+        self.app.load_config()
+        self.assertEqual(self.app.bot_download_notifications, "final")
+        controller = Controller(self.app)
+        controller.phase = "connected"
+        revision = controller.configuration()["revision"]
+        controller.change({"revision": revision, "patch": {"txt": True}})
+        self.app.load_config()
+        self.assertTrue(self.app.enable_download_txt)
+        self.assertEqual(self.app.bot_download_notifications, "final")
+
+    def test_invalid_mode_rejected(self) -> None:
+        path = Path(self.app.config_file)
+        for value in ("null", "false", "1", "all", "FINAL", "[final]"):
+            path.write_text(f"bot_download_notifications: {value}\n", encoding="utf-8")
+            with (
+                self.subTest(value=value),
+                self.assertRaisesRegex(ConfigError, "bot_download_notifications"),
+            ):
+                self.app.load_config()
+
+    async def test_default_still_announces_and_edits(self) -> None:
+        self.app.assign_config(settings())
+        await bot.download_from_link(self.bot, self.command("https://t.me/source/8"))
+        self.bot.send_message.assert_awaited_once_with(
+            OWNER, "Direct download...", reply_to_message_id=19
+        )
+        message, node = md.queue.get_nowait()
+        node.last_reply_time = 0
+        await md.consume_download(self.client, message, node)
+        await self.poll()
+        self.bot.edit_message_text.assert_awaited_once()
+        self.assertEqual(self.bot.edit_message_text.await_args.args[:2], (OWNER, 321))
+        self.bot.send_message.assert_awaited_once()
+
+    async def test_flood_wait_cannot_prevent_queueing_or_later_replies(self) -> None:
+        self.app.assign_config(settings(bot_download_notifications="progress"))
+        self.bot.send_message.side_effect = bot.pyrogram.errors.FloodWait(14208)
+        await self.attachment(21)
+        await self.attachment(22)
+        await self.batch()
+        self.assertEqual(md.queue.qsize(), 3)
+        while not md.queue.empty():
+            _, node = md.queue.get_nowait()
+            await md.report_bot_download_status(
+                self.bot, node, DownloadStatus.FailedDownload
+            )
+        self.bot.send_message.reset_mock()
+        self.bot.send_message.side_effect = [
+            bot.pyrogram.errors.FloodWait(14208),
+            NS(id=42),
+            NS(id=43),
+        ]
+        await self.poll()
+        await self.poll()
+        replies = self.bot.send_message.await_args_list
+        self.assertEqual(
+            [c.kwargs["reply_to_message_id"] for c in replies], [21, 22, 19]
+        )
+        self.assertTrue(all("Failed: 1" in c.args[1] for c in replies))
+        self.bot.edit_message_text.assert_not_awaited()
+        self.assertFalse(self.owner.task_node)
+
+    async def test_internal_wait_on_first_reply_is_bounded(self) -> None:
+        async def stalled(*args: object, **kwargs: object) -> None:
+            await asyncio.Event().wait()
+
+        self.app.assign_config(settings())
+        self.bot.send_message.side_effect = stalled
+        with patch.object(bot, "DOWNLOAD_REPLY_TIMEOUT", 0.01):
+            await asyncio.wait_for(self.attachment(21), 1)
+        self.assertEqual(md.queue.qsize(), 1)
+
+    async def test_final_link_keeps_web_progress_and_reports_once(self) -> None:
+        registry = TaskRegistry(
+            self.app, self.client, md.add_download_task, md.download_chat_task
+        )
+        self.app.task_registry = registry
+        self.addAsyncCleanup(registry.close)
+        await bot.download_from_link(self.bot, self.command("https://t.me/source/8"))
+        message, node = md.queue.get_nowait()
+        node.last_reply_time = 0
+        await self.poll()
+        self.bot.send_message.assert_not_awaited()
+        await md.consume_download(self.client, message, node)
+        await self.poll()
+        await self.poll()
+        self.bot.edit_message_text.assert_not_awaited()
+        self.bot.send_message.assert_awaited_once()
+        reply = self.bot.send_message.await_args
+        self.assertEqual(
+            (reply.args[0], reply.kwargs["reply_to_message_id"]), (OWNER, 19)
+        )
+        self.assertIn("Success: 1", reply.args[1])
+        self.assertEqual(node.web_job.snapshot()["completed"], 1)
+        self.assertEqual(node.web_job.state, "done")
+
+    async def test_final_batch_waits_for_all_files_and_reports_mixed_results(
+        self,
+    ) -> None:
+        self.engine.content = [row(mid) for mid in (8, 9, 10)]
+        await self.batch()
+        for status in (
+            DownloadStatus.SuccessDownload,
+            DownloadStatus.SkipDownload,
+            DownloadStatus.FailedDownload,
+        ):
+            await self.poll()
+            self.bot.send_message.assert_not_awaited()
+            _, node = md.queue.get_nowait()
+            node.last_reply_time = 0
+            await md.report_bot_download_status(self.bot, node, status)
+        await self.poll()
+        await self.poll()
+        self.bot.send_message.assert_awaited_once()
+        summary = self.bot.send_message.await_args.args[1]
+        for field in ("Success: 1", "Failed: 1", "Skipped: 1"):
+            self.assertIn(field, summary)
+        self.bot.edit_message_text.assert_not_awaited()
+
+    async def test_final_attachments_are_independent_and_stop_is_not_success(
+        self,
+    ) -> None:
+        await self.attachment(21)
+        await self.attachment(22)
+        self.bot.send_message.assert_not_awaited()
+        _, first = md.queue.get_nowait()
+        _, second = md.queue.get_nowait()
+        first.stop_transmission()
+        await md.report_bot_download_status(
+            self.bot, second, DownloadStatus.SkipDownload
+        )
+        await self.poll()
+        self.bot.send_message.assert_awaited_once()
+        reply = self.bot.send_message.await_args
+        self.assertEqual(reply.kwargs["reply_to_message_id"], 22)
+        self.assertIn("Skipped: 1", reply.args[1])
+        self.bot.edit_message_text.assert_not_awaited()
+
+    async def test_empty_history_and_direct_filter_each_get_one_explanation(
+        self,
+    ) -> None:
+        self.app.assign_config(
+            settings(bot_download_notifications="final", bot_download_filter="id > 10")
+        )
+        await bot.download_from_link(self.bot, self.command("https://t.me/source/8"))
+        await self.batch()
+        await self.poll()
+        await self.poll()
+        self.assertTrue(md.queue.empty())
+        replies = self.bot.send_message.await_args_list
+        self.assertEqual(len(replies), 2)
+        self.assertIn("Skipped by download filter", replies[0].args[1])
+        self.assertIn("No matching messages", replies[1].args[1])
+        self.bot.edit_message_text.assert_not_awaited()
+
+    async def test_failed_history_reports_once_without_exposing_details(self) -> None:
+        self.owner.download_chat_task = AsyncMock(
+            side_effect=RuntimeError("private path")
+        )
+        await self.batch()
+        await self.poll()
+        await self.poll()
+        self.bot.send_message.assert_awaited_once()
+        summary = self.bot.send_message.await_args.args[1]
+        self.assertIn("Download failed (RuntimeError)", summary)
+        self.assertNotIn("private path", summary)
+        self.bot.edit_message_text.assert_not_awaited()
+        self.assertFalse(self.owner.task_node)

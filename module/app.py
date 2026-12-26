@@ -158,6 +158,7 @@ class TaskNode:
         self.upload_telegram_chat_id = upload_telegram_chat_id
         self.reply_message_id = reply_message_id
         self.reply_message = replay_message
+        self.final_reply_to: int | None = None
         self.has_protected_content = has_protected_content
         self.download_filter = download_filter
         self.limit = limit
@@ -455,6 +456,7 @@ class Application:
         self.api_id: str = ""
         self.api_hash: str = ""
         self.bot_token: str = ""
+        self.bot_download_notifications: str = "progress"
         self.media_types: List[str] = []
         self.file_formats: dict = {}
         self.proxy: dict = {}
@@ -580,6 +582,10 @@ class Application:
         self.api_id = _config.get("api_id")
         self.api_hash = _config.get("api_hash")
         self.bot_token = _config.get("bot_token", "")
+        notifications = _config.get("bot_download_notifications", "progress")
+        if notifications not in ("progress", "final"):
+            raise ConfigError("bot_download_notifications must be progress or final")
+        self.bot_download_notifications = notifications
         if self.api_id is not None and (
             isinstance(self.api_id, bool)
             or not str(self.api_id).isascii()
