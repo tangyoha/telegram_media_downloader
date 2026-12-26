@@ -1,0 +1,222 @@
+"""Exercise disk warnings through the Bot download entry point, without Telegram."""
+
+import asyncio
+import errno
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace as NS
+from unittest.mock import AsyncMock, call, patch
+
+import media_downloader as md
+from module.app import DownloadStatus, TaskNode
+from module.download_stat import get_download_result
+from module.user_client import RustUserClient
+from module.user_message import UserMessage
+from tests.test_user_ipc import row
+
+
+class BotAttachmentSpaceTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self) -> None:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.staging = root / "private-stage"
+        self.destination = root / "private-output"
+        self.staging.mkdir()
+        self.destination.mkdir()
+        self.target = self.destination / "new" / "album" / "private.jpg"
+        self.message = NS(id=23, chat=NS(id=91), photo=NS(file_size=5))
+        self.started: list[int] = []
+        self.client = NS(
+            get_messages=AsyncMock(return_value=self.message),
+            download_media=AsyncMock(side_effect=self.write),
+        )
+        self.node = TaskNode(chat_id=91, bot=self.client)
+        self.node.client = self.client
+        self.log = self.enterContext(patch.object(md, "logger"))
+        self.usage = self.enterContext(
+            patch.object(md.shutil, "disk_usage", return_value=NS(free=3))
+        )
+        paths = (str(self.target), str(self.staging / "chat" / "private.jpg"), "jpg")
+        self.enterContext(patch.object(md, "_get_media_meta", return_value=paths))
+
+    def separate_volumes(self) -> None:
+        find_volume = md._attachment_volume
+
+        def volume(directory: Path) -> tuple[Path, int] | None:
+            found = find_volume(directory)
+            if found and found[0].is_relative_to(self.destination):
+                return found[0], found[1] + 1
+            return found
+
+        self.enterContext(patch.object(md, "_attachment_volume", volume))
+
+    async def write(self, message: NS, *, file_name: str, **kwargs: object) -> str:
+        self.started.append(self.log.warning.call_count)
+        Path(file_name).write_bytes(b"photo")
+        return file_name
+
+    async def download(self) -> tuple[DownloadStatus, str | None]:
+        return await md.download_media(
+            self.client, self.message, ["photo"], {"photo": ["all"]}, self.node
+        )
+
+    async def test_shared_volume_warns_once_before_transfer_and_still_publishes(
+        self,
+    ) -> None:
+        self.assertEqual(
+            await self.download(), (DownloadStatus.SuccessDownload, str(self.target))
+        )
+        self.assertEqual(self.target.read_bytes(), b"photo")
+        self.assertEqual(self.started, [1])
+        self.usage.assert_called_once_with(self.staging)
+        self.log.warning.assert_called_once()
+        self.assertEqual(
+            self.log.warning.call_args.args[1:], ("temporary and destination", 5, 3)
+        )
+        self.assertNotIn("private", str(self.log.warning.call_args))
+        self.assertEqual(get_download_result(91)[91][23]["status"], "completed")
+
+    async def test_exactly_one_copy_fits_on_shared_volume(self) -> None:
+        self.usage.return_value = NS(free=5)
+        self.assertEqual(
+            await self.download(), (DownloadStatus.SuccessDownload, str(self.target))
+        )
+        self.usage.assert_called_once_with(self.staging)
+        self.log.warning.assert_not_called()
+
+    async def test_cross_volume_probes_nearest_parents_only_once_across_retries(
+        self,
+    ) -> None:
+        self.separate_volumes()
+        self.usage.side_effect = [NS(free=2), NS(free=1)]
+
+        async def retry(message: NS, *, file_name: str, **kwargs: object) -> str | None:
+            if self.client.download_media.await_count == 1:
+                self.started.append(self.log.warning.call_count)
+                return None
+            return await self.write(message, file_name=file_name)
+
+        self.client.download_media.side_effect = retry
+        self.assertEqual(
+            await self.download(), (DownloadStatus.SuccessDownload, str(self.target))
+        )
+        self.assertEqual(self.started, [2, 2])
+        self.assertEqual(
+            self.usage.call_args_list, [call(self.staging), call(self.destination)]
+        )
+        self.assertEqual(
+            [entry.args[1:] for entry in self.log.warning.call_args_list],
+            [("temporary", 5, 2), ("destination", 5, 1)],
+        )
+
+    async def test_cross_device_copy_can_precede_existing_target_comparison(
+        self,
+    ) -> None:
+        self.separate_volumes()
+        self.target.parent.mkdir(parents=True)
+        self.target.write_bytes(b"photo")
+        self.usage.side_effect = [NS(free=5), NS(free=1)]
+        publish = md._publish_attachment
+
+        def cross_device(source: Path, target: Path) -> None:
+            if source.is_relative_to(self.staging):
+                raise OSError(errno.EXDEV, "different filesystem")
+            # The destination volume already holds a full copy before EEXIST.
+            self.assertEqual(source.parent.parent, target.parent)
+            self.assertEqual(source.read_bytes(), b"photo")
+            publish(source, target)
+
+        with patch.object(
+            md, "_publish_attachment", side_effect=cross_device
+        ) as attempt:
+            self.assertEqual(await self.download(), (DownloadStatus.SkipDownload, None))
+        self.assertEqual(attempt.call_count, 2)
+        self.assertEqual(
+            self.usage.call_args_list, [call(self.staging), call(self.target.parent)]
+        )
+        self.assertEqual(self.started, [1])
+        self.log.warning.assert_called_once()
+        self.assertEqual(self.log.warning.call_args.args[1:], ("destination", 5, 1))
+        self.assertEqual(get_download_result(91)[91][23]["status"], "verified_skip")
+        self.assertEqual(list(self.target.parent.iterdir()), [self.target])
+        self.assertEqual(self.target.read_bytes(), b"photo")
+
+    async def test_inaccessible_probe_does_not_mask_another_volume_or_leak_paths(
+        self,
+    ) -> None:
+        self.separate_volumes()
+        self.usage.side_effect = [PermissionError("private-error"), NS(free=0)]
+        self.assertEqual(
+            await self.download(), (DownloadStatus.SuccessDownload, str(self.target))
+        )
+        self.log.warning.assert_called_once()
+        self.assertEqual(self.log.warning.call_args.args[1:], ("destination", 5, 0))
+        self.assertNotIn("private", str(self.log.warning.call_args))
+        self.log.error.assert_not_called()
+
+    async def test_unknown_size_does_not_probe_or_suppress_existing_retries(
+        self,
+    ) -> None:
+        self.client.download_media.side_effect = None
+        self.client.download_media.return_value = None
+        for size in (None, 0):
+            with self.subTest(size=size):
+                self.message.photo.file_size = size
+                self.client.download_media.reset_mock()
+                self.assertEqual(
+                    await self.download(), (DownloadStatus.FailedDownload, None)
+                )
+                self.assertEqual(self.client.download_media.await_count, 3)
+        self.usage.assert_not_called()
+        self.log.warning.assert_not_called()
+
+    async def test_pause_during_probe_is_honored_before_transfer(self) -> None:
+        loop = asyncio.get_running_loop()
+        wait_resume = self.node.wait_resume
+        parked = asyncio.Event()
+
+        def pause(directory: Path) -> NS:
+            loop.call_soon_threadsafe(self.node.pause, True)
+            return NS(free=5)
+
+        async def wait() -> None:
+            if self.node.is_paused:
+                parked.set()
+            await wait_resume()
+
+        self.usage.side_effect = pause
+        self.node.wait_resume = wait
+        task = asyncio.create_task(self.download())
+        try:
+            await asyncio.wait_for(parked.wait(), 3)
+            self.client.download_media.assert_not_awaited()
+        finally:
+            self.node.pause(False)
+            result = await task
+        self.assertEqual(result, (DownloadStatus.SuccessDownload, str(self.target)))
+
+    async def test_stop_during_probe_or_before_start_prevents_transfer(self) -> None:
+        loop = asyncio.get_running_loop()
+
+        def stop(directory: Path) -> NS:
+            loop.call_soon_threadsafe(self.node.stop_transmission)
+            return NS(free=0)
+
+        self.usage.side_effect = stop
+        interrupted = await self.download()
+        self.assertEqual(interrupted, await self.download())
+        self.usage.assert_called_once()
+        self.client.download_media.assert_not_awaited()
+        self.log.warning.assert_not_called()
+
+    async def test_rust_skip_never_checks_bot_storage(self) -> None:
+        message = UserMessage(row(kind="photo"))
+        client = RustUserClient(None)
+        client.download = AsyncMock(return_value=(DownloadStatus.SkipDownload, None))
+        result = await md.download_media(
+            client, message, ["photo"], {"photo": ["all"]}, TaskNode(message.chat.id)
+        )
+        self.assertEqual(result, (DownloadStatus.SkipDownload, None))
+        client.download.assert_awaited_once()
+        self.usage.assert_not_called()
+        self.log.warning.assert_not_called()

@@ -90,6 +90,38 @@ def _check_download_finish(media_size: int, download_path: str, ui_file_name: st
         raise pyrogram.errors.exceptions.bad_request_400.BadRequest()
 
 
+def _attachment_volume(directory: Path) -> tuple[Path, int] | None:
+    """Find the nearest existing directory without creating any output."""
+    for parent in (directory, *directory.parents):
+        try:
+            info = parent.stat()
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return None
+        return (parent, info.st_dev) if stat.S_ISDIR(info.st_mode) else None
+    return None
+
+
+def _attachment_space(staging: Path, destination: Path) -> dict[str, int]:
+    """Sample free space once per volume, without reserving any bytes."""
+    temporary = _attachment_volume(staging)
+    target = _attachment_volume(destination)
+    volumes = {"temporary": temporary, "destination": target}
+    if temporary and target and temporary[1] == target[1]:
+        volumes = {"temporary and destination": temporary}
+
+    available = {}
+    for role, volume in volumes.items():
+        if volume is not None:
+            try:
+                available[role] = shutil.disk_usage(volume[0]).free
+            except OSError:
+                # A probe is advisory. Actual I/O still determines the result.
+                continue
+    return available
+
+
 def _publish_attachment(source: Path, target: Path):
     """Do not replace a destination created while Telegram was downloading."""
     if os.name == "nt":
@@ -626,6 +658,27 @@ async def download_media(
 
     for retry in range(3):
         await wait_for_transfer(node)
+        if (
+            retry == 0
+            and not node.is_stop_transmission
+            and type(media_size) is int
+            and media_size > 0
+        ):
+            # EXDEV can trigger a copy before publication detects an existing target.
+            available = await asyncio.to_thread(
+                _attachment_space, Path(temp_file_name).parent, Path(file_name).parent
+            )
+            # A pause or stop may have arrived during the filesystem query.
+            await wait_for_transfer(node)
+            for role, free in available.items():
+                if not node.is_stop_transmission and free < media_size:
+                    logger.warning(
+                        "Low disk space on Bot attachment {} volume. "
+                        "Estimated {} bytes needed, {} bytes available",
+                        role,
+                        media_size,
+                        free,
+                    )
         if node.is_stop_transmission:
             return DownloadStatus.FailedDownload, None
         try:
