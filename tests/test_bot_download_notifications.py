@@ -293,6 +293,39 @@ class BotDownloadNotifications(IpcFixture):
         self.bot.send_message.assert_not_awaited()
         self.bot.edit_message_text.assert_not_awaited()
 
+    async def test_shutdown_before_a_valid_history_page_is_not_an_empty_result(
+        self,
+    ) -> None:
+        _, response = await self.pending_history()
+        self.app.is_running = False
+        response.set_result(row(8))
+        await asyncio.gather(*self.owner.producers)
+        await self.poll()
+        self.assertTrue(md.queue.empty())
+        self.assertFalse(self.owner.task_node)
+        self.bot.send_message.assert_not_awaited()
+        self.bot.edit_message_text.assert_not_awaited()
+
+    async def test_bot_stopping_mid_poll_skips_remaining_replies_without_app(
+        self,
+    ) -> None:
+        for mid in (21, 22):
+            await self.attachment(mid)
+            _, node = md.queue.get_nowait()
+            node.stat(DownloadStatus.SuccessDownload)
+
+        async def stop_bot(*args: object, **kwargs: object) -> NS:
+            self.owner.is_running = False
+            return NS(id=42)
+
+        self.owner.app = None
+        self.bot.send_message.side_effect = stop_bot
+        await self.poll()
+        self.bot.send_message.assert_awaited_once()
+        self.assertEqual(
+            self.bot.send_message.await_args.kwargs["reply_to_message_id"], 21
+        )
+
     async def test_failed_history_reports_once_without_exposing_details(self) -> None:
         node, response = await self.pending_history()
         response.set_exception(RuntimeError("private path"))

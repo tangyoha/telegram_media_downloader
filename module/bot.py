@@ -202,6 +202,9 @@ class DownloadBot:
     async def _reply_with_results(self, node: TaskNode) -> None:
         if node.final_reply_to is None or node.is_stop_transmission:
             return
+        # SIGTERM can interrupt a scan before the Bot itself is quiesced.
+        if not self.is_running or not getattr(self.app, "is_running", True):
+            return
         if node.total_download_task:
             counts = (
                 (_t("Success"), node.success_download_task),
