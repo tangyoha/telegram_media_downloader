@@ -3,16 +3,20 @@
 import asyncio
 import errno
 import tempfile
+import threading
 import unittest
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace as NS
-from unittest.mock import AsyncMock, call, patch
+from typing import Any, Callable
+from unittest.mock import AsyncMock, Mock, call, patch
 
 import media_downloader as md
 from module.app import DownloadStatus, TaskNode
 from module.download_stat import get_download_result
 from module.user_client import RustUserClient
 from module.user_message import UserMessage
+from tests.test_file_turns import schedule
 from tests.test_user_ipc import row
 
 
@@ -39,6 +43,18 @@ class BotAttachmentSpaceTests(unittest.IsolatedAsyncioTestCase):
         paths = (str(self.target), str(self.staging / "chat" / "private.jpg"), "jpg")
         self.enterContext(patch.object(md, "_get_media_meta", return_value=paths))
 
+    def running_app(self) -> None:
+        app = NS(
+            is_running=True,
+            media_types=["photo"],
+            file_formats={"photo": ["all"]},
+            enable_download_txt=False,
+            hide_file_name=True,
+            cloud_drive_config=NS(enable_upload_file=False),
+            upload_file=AsyncMock(return_value=False),
+        )
+        self.enterContext(patch.object(md, "app", app))
+
     def separate_volumes(self) -> None:
         find_volume = md._attachment_volume
 
@@ -49,6 +65,21 @@ class BotAttachmentSpaceTests(unittest.IsolatedAsyncioTestCase):
             return found
 
         self.enterContext(patch.object(md, "_attachment_volume", volume))
+
+    def force_copy(self) -> Mock:
+        publish = md._publish_attachment
+
+        def cross_device(source: Path, target: Path) -> None:
+            if source.is_relative_to(self.staging):
+                raise OSError(errno.EXDEV, "different filesystem")
+            # Even an existing target can be discovered only after a full copy.
+            self.assertEqual(source.parent.parent, target.parent)
+            self.assertEqual(source.read_bytes(), b"photo")
+            publish(source, target)
+
+        return self.enterContext(
+            patch.object(md, "_publish_attachment", side_effect=cross_device)
+        )
 
     async def write(self, message: NS, *, file_name: str, **kwargs: object) -> str:
         self.started.append(self.log.warning.call_count)
@@ -116,20 +147,8 @@ class BotAttachmentSpaceTests(unittest.IsolatedAsyncioTestCase):
         self.target.parent.mkdir(parents=True)
         self.target.write_bytes(b"photo")
         self.usage.side_effect = [NS(free=5), NS(free=1)]
-        publish = md._publish_attachment
-
-        def cross_device(source: Path, target: Path) -> None:
-            if source.is_relative_to(self.staging):
-                raise OSError(errno.EXDEV, "different filesystem")
-            # The destination volume already holds a full copy before EEXIST.
-            self.assertEqual(source.parent.parent, target.parent)
-            self.assertEqual(source.read_bytes(), b"photo")
-            publish(source, target)
-
-        with patch.object(
-            md, "_publish_attachment", side_effect=cross_device
-        ) as attempt:
-            self.assertEqual(await self.download(), (DownloadStatus.SkipDownload, None))
+        attempt = self.force_copy()
+        self.assertEqual(await self.download(), (DownloadStatus.SkipDownload, None))
         self.assertEqual(attempt.call_count, 2)
         self.assertEqual(
             self.usage.call_args_list, [call(self.staging), call(self.target.parent)]
@@ -141,11 +160,100 @@ class BotAttachmentSpaceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(list(self.target.parent.iterdir()), [self.target])
         self.assertEqual(self.target.read_bytes(), b"photo")
 
+    async def test_bind_mount_copy_rechecks_free_space_after_staging(self) -> None:
+        # Separate bind mounts can share st_dev and still reject a hard link.
+        self.force_copy()
+        self.usage.side_effect = [NS(free=7), NS(free=2)]
+        copy = md.shutil.copyfile
+        before_copy = []
+
+        def copy_file(source: Path, staged: Path) -> Path:
+            before_copy.append(self.log.warning.call_count)
+            return copy(source, staged)
+
+        with patch.object(md.shutil, "copyfile", copy_file):
+            self.assertEqual(
+                await self.download(),
+                (DownloadStatus.SuccessDownload, str(self.target)),
+            )
+        self.assertEqual(self.started, [0])
+        self.assertEqual(before_copy, [1])
+        self.assertEqual(
+            self.usage.call_args_list, [call(self.staging), call(self.target.parent)]
+        )
+        self.log.warning.assert_called_once()
+        self.assertEqual(
+            self.log.warning.call_args.args[1:], ("destination copy", 5, 2)
+        )
+        self.assertEqual(self.target.read_bytes(), b"photo")
+
+    async def test_copy_probe_error_still_publishes(self) -> None:
+        self.force_copy()
+        self.usage.side_effect = [NS(free=7), ValueError("private-error")]
+        self.assertEqual(
+            await self.download(), (DownloadStatus.SuccessDownload, str(self.target))
+        )
+        self.assertEqual(self.usage.call_count, 2)
+        self.log.warning.assert_not_called()
+        self.log.error.assert_not_called()
+        self.assertEqual(self.target.read_bytes(), b"photo")
+
+    async def test_probe_thread_failure_still_downloads_and_publishes(self) -> None:
+        to_thread = asyncio.to_thread
+
+        async def run(func: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+            if func is md._attachment_space:
+                raise RuntimeError("private-error")
+            return await to_thread(func, *args, **kwargs)
+
+        self.running_app()
+        with patch.object(asyncio, "to_thread", run):
+            await md.consume_download(self.client, self.message, self.node)
+        self.assertEqual(self.node.success_download_task, 1)
+        self.assertEqual(self.node.failed_download_task, 0)
+        self.client.download_media.assert_awaited_once()
+        self.log.warning.assert_not_called()
+        self.log.error.assert_not_called()
+
+    async def test_stalled_probe_releases_queue_after_stop(self) -> None:
+        self.running_app()
+        queue = schedule(self, partial(md.consume_download, self.client), slots=3)
+        loop = asyncio.get_running_loop()
+        entered, exited = asyncio.Event(), asyncio.Event()
+        release = threading.Event()
+
+        def blocked(directory: Path) -> NS:
+            loop.call_soon_threadsafe(entered.set)
+            release.wait(8)
+            loop.call_soon_threadsafe(exited.set)
+            return NS(free=0)
+
+        self.usage.side_effect = blocked
+        await queue.put((self.message, self.node))
+        try:
+            await asyncio.wait_for(entered.wait(), 3)
+            self.node.stop_transmission()
+            following = AsyncMock(return_value="ready")
+            result = await asyncio.wait_for(queue.submit(TaskNode(92), following), 2)
+            self.assertEqual(result, "ready")
+            self.assertFalse(exited.is_set())
+        finally:
+            release.set()
+            await asyncio.wait_for(exited.wait(), 3)
+        self.client.download_media.assert_not_awaited()
+        self.log.warning.assert_not_called()
+
+    async def test_probe_cancellation_is_not_swallowed(self) -> None:
+        with patch.object(asyncio, "to_thread", side_effect=asyncio.CancelledError):
+            with self.assertRaises(asyncio.CancelledError):
+                await self.download()
+        self.client.download_media.assert_not_awaited()
+
     async def test_inaccessible_probe_does_not_mask_another_volume_or_leak_paths(
         self,
     ) -> None:
         self.separate_volumes()
-        self.usage.side_effect = [PermissionError("private-error"), NS(free=0)]
+        self.usage.side_effect = [ValueError("private-error"), NS(free=0)]
         self.assertEqual(
             await self.download(), (DownloadStatus.SuccessDownload, str(self.target))
         )

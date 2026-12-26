@@ -97,10 +97,19 @@ def _attachment_volume(directory: Path) -> tuple[Path, int] | None:
             info = parent.stat()
         except FileNotFoundError:
             continue
-        except OSError:
+        except Exception:
             return None
         return (parent, info.st_dev) if stat.S_ISDIR(info.st_mode) else None
     return None
+
+
+def _attachment_free_bytes(directory: Path) -> int | None:
+    """One unavailable probe must not suppress checks on other volumes."""
+    try:
+        free = shutil.disk_usage(directory).free
+    except Exception:
+        return None
+    return free if type(free) is int else None
 
 
 def _attachment_space(staging: Path, destination: Path) -> dict[str, int]:
@@ -114,12 +123,20 @@ def _attachment_space(staging: Path, destination: Path) -> dict[str, int]:
     available = {}
     for role, volume in volumes.items():
         if volume is not None:
-            try:
-                available[role] = shutil.disk_usage(volume[0]).free
-            except OSError:
-                # A probe is advisory. Actual I/O still determines the result.
-                continue
+            free = _attachment_free_bytes(volume[0])
+            if free is not None:
+                available[role] = free
     return available
+
+
+def _warn_attachment_space(role: str, size: int, free: int) -> None:
+    logger.warning(
+        "Low disk space for Bot attachment ({}). "
+        "Estimated {} bytes needed, {} bytes available",
+        role,
+        size,
+        free,
+    )
 
 
 def _publish_attachment(source: Path, target: Path):
@@ -132,7 +149,9 @@ def _publish_attachment(source: Path, target: Path):
         source.unlink()
 
 
-def _move_to_download_path(temp_download_path: str, download_path: str):
+def _move_to_download_path(
+    temp_download_path: str, download_path: str, *, destination_warned: bool = False
+) -> None:
     """Publish only a complete Bot attachment, including across filesystems."""
     source = Path(temp_download_path)
     target = Path(download_path)
@@ -145,6 +164,12 @@ def _move_to_download_path(temp_download_path: str, download_path: str):
     except OSError as exc:
         if exc.errno != errno.EXDEV and getattr(exc, "winerror", None) != 17:
             raise
+        # Separate bind mounts can share st_dev. Only now do we know a second
+        # copy is needed, while the first is still occupying staging space.
+        if not destination_warned:
+            free = _attachment_free_bytes(target.parent)
+            if free is not None and free < info.st_size:
+                _warn_attachment_space("destination copy", info.st_size, free)
         # Copy out of view first. Never expose partial data at the final name.
         with tempfile.TemporaryDirectory(dir=target.parent, prefix=".tmd-") as folder:
             staged = Path(folder) / "attachment"
@@ -652,6 +677,7 @@ async def download_media(
     if _media is None:
         return DownloadStatus.SkipDownload, None
 
+    publish_options: dict[str, bool] = {}
     message_id = message.id
 
     from module.web_transfers import wait_for_transfer
@@ -665,20 +691,24 @@ async def download_media(
             and media_size > 0
         ):
             # EXDEV can trigger a copy before publication detects an existing target.
-            available = await asyncio.to_thread(
-                _attachment_space, Path(temp_file_name).parent, Path(file_name).parent
-            )
+            try:
+                # A stalled mount must not hold the queue for an advisory probe.
+                async with asyncio.timeout(0.5):
+                    available = await asyncio.to_thread(
+                        _attachment_space,
+                        Path(temp_file_name).parent,
+                        Path(file_name).parent,
+                    )
+            except Exception:
+                # Ignore probe or scheduling errors, but propagate cancellation.
+                available = {}
             # A pause or stop may have arrived during the filesystem query.
             await wait_for_transfer(node)
             for role, free in available.items():
                 if not node.is_stop_transmission and free < media_size:
-                    logger.warning(
-                        "Low disk space on Bot attachment {} volume. "
-                        "Estimated {} bytes needed, {} bytes available",
-                        role,
-                        media_size,
-                        free,
-                    )
+                    _warn_attachment_space(role, media_size, free)
+                    if role != "temporary":
+                        publish_options["destination_warned"] = True
         if node.is_stop_transmission:
             return DownloadStatus.FailedDownload, None
         try:
@@ -703,7 +733,9 @@ async def download_media(
                     raise ValueError("unexpected_attachment_path")
                 _check_download_finish(media_size, str(partial), ui_file_name)
                 try:
-                    await asyncio.to_thread(_move_to_download_path, str(partial), file_name)
+                    await asyncio.to_thread(
+                        _move_to_download_path, str(partial), file_name, **publish_options
+                    )
                 except FileExistsError:
                     if await asyncio.to_thread(_same_attachment, Path(file_name), partial, media_size):
                         # The full attachment was transferred to staging, not reused.
