@@ -902,6 +902,8 @@ async def direct_download(
 
         node.attachment_check = check_attachment
 
+    if linked and isinstance(download_bot.client, RustUserClient):
+        await download_bot.client.prepare_download(download_message)
     replay_message = "Direct download..."
     last_reply_message = await download_bot.bot.send_message(
         message.from_user.id, replay_message, reply_to_message_id=message.id

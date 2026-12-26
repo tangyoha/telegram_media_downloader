@@ -24,6 +24,8 @@
 !module/first_run.py
 !module/language.py
 !module/mounted_yaml.py
+!module/pipeline.py
+!module/progress.py
 !module/pyrogram_compat.py
 !module/pyrogram_extension.py
 !module/retry.py
@@ -47,8 +49,8 @@
 !utils/meta_data.py
 !utils/platform.py
 !utils/updates.py
-!wheelhouse/tmd_grammers-0.7.0-py3-none-manylinux_2_28_x86_64.whl
-!wheelhouse/tmd_grammers-0.7.0-py3-none-manylinux_2_28_aarch64.whl
+!wheelhouse/tmd_grammers-0.7.1-py3-none-manylinux_2_28_x86_64.whl
+!wheelhouse/tmd_grammers-0.7.1-py3-none-manylinux_2_28_aarch64.whl
 !module/config_store.py
 !module/web_listeners.py
 !module/web_login.py
