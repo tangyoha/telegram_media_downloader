@@ -1,19 +1,21 @@
 """One foreground download, round-robin between ready TaskNodes.
 
 All mutations run on the application loop. A turn spans a whole file, including
-SDK retries. Only an acknowledged manual pause can park it mid-transfer.
+SDK retries. An acknowledged pause or a Bot FloodWait can park it mid-transfer.
 """
 
 import asyncio
 import os
 from collections import deque
-from contextlib import asynccontextmanager, nullcontext
-from contextvars import ContextVar
+from contextlib import asynccontextmanager, contextmanager, nullcontext
+from contextvars import Context, ContextVar
 from functools import partial
 
 from loguru import logger
 
+from module.app import TaskNode
 from module.download_stat import DownloadState, get_download_state, watch_download_state
+from module.pyrogram_extension import report_bot_status
 
 
 _current = ContextVar("tmd_file_turn", default=None)
@@ -42,7 +44,7 @@ def current_gate():
     return active[1].gate if active else None
 
 
-async def wait_for_transfer(node):
+async def wait_for_transfer(node: TaskNode) -> None:
     active = _current.get()
     if active and active[1].node is node:
         queue, work = active
@@ -50,6 +52,35 @@ async def wait_for_transfer(node):
             await queue.park(work)
     else:
         await node.wait_resume()
+
+
+async def wait_for_bot_limit(node: TaskNode, seconds: float) -> None:
+    """Keep the Bot's cooldown even if the triggering file is stopped."""
+    active = _current.get()
+    if not active or active[1].node is not node:
+        await node.wait_retry(seconds)
+        return
+    queue, work = active
+    queue.defer_bot(node.client, seconds)
+    work.gate.clear()
+    await wait_for_transfer(node)
+
+
+@contextmanager
+def bot_download(node: TaskNode):
+    """Reserve the Bot until its metadata request or file transfer returns."""
+    active = _current.get()
+    if not active or active[1].node is not node:
+        yield
+        return
+    queue, _ = active
+    key = id(node.client)
+    queue._bot_downloads[key] = node
+    try:
+        yield
+    finally:
+        del queue._bot_downloads[key]
+        queue._changed.set()
 
 
 class WebTransfers:
@@ -72,6 +103,37 @@ class WebTransfers:
         self._idle.set()
         self._outputs = set()
         self._released = asyncio.Event()
+        self._bot_limits: dict[int, asyncio.TimerHandle] = {}
+        self._bot_downloads: dict[int, TaskNode] = {}
+        self._progress_edits: set[asyncio.Task[bool]] = set()
+
+    def report_progress(self, node: TaskNode) -> None:
+        """Keep ordinary Bot edits outside the file turn and its context."""
+        if (
+            self.closed or not node.bot or not node.reply_message_id
+            or node.reply_lock.locked()
+        ):
+            return
+        task = asyncio.create_task(report_bot_status(node.bot, node), context=Context())
+        self._progress_edits.add(task)
+        task.add_done_callback(self._progress_edits.discard, context=Context())
+
+    def defer_bot(self, client: object, seconds: float) -> None:
+        """Block this Bot transport only. User-session links use a different client."""
+        key = id(client)
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + seconds
+        previous = self._bot_limits.get(key)
+        if previous:
+            deadline = max(deadline, previous.when())
+            previous.cancel()
+
+        def release() -> None:
+            self._bot_limits.pop(key, None)
+            self._changed.set()
+
+        # A long cooldown must not retain the stopped file and request context.
+        self._bot_limits[key] = loop.call_at(deadline, release, context=Context())
 
     async def join(self):
         while self._waiting or self._count or self._active:
@@ -179,6 +241,10 @@ class WebTransfers:
                     pending.discard()
                 if work:
                     work.gate.set()
+                # Let Pyrogram drain its request and any internal FloodWait.
+                # Other clients can run, but this Bot stays reserved until return.
+                if self._owner is node and self._bot_downloads.get(id(node.client)) is node:
+                    self._owner = None
             elif node.is_paused and work:
                 # The SDK may still be draining. Do not release the owner yet.
                 work.gate.clear()
@@ -186,11 +252,12 @@ class WebTransfers:
         self._admit()
 
     async def park(self, work):
-        """Called by the file itself only after leaving the active SDK call."""
+        """Yield at a safe boundary, including a paused Bot progress callback."""
         if self.closed or not self.running():
             raise asyncio.CancelledError
         work.gate.clear()
-        self._owner = None
+        if self._owner is work.node:
+            self._owner = None
         self._schedule(work.node)
         self._changed.set()
         await work.gate.wait()
@@ -205,6 +272,9 @@ class WebTransfers:
         ):
             return
         for node in tuple(self._ready):
+            key = id(node.client)
+            if key in self._bot_limits or self._bot_downloads.get(key, node) is not node:
+                continue
             work = self._active.get(node)
             if work and work.blocked & self._outputs:
                 continue
@@ -257,6 +327,11 @@ class WebTransfers:
     def close(self):
         """Stop dispatch before draining the engine. Its callers are cancelled last."""
         self.closed = True
+        for edit in self._progress_edits:
+            edit.cancel()
+        for handle in self._bot_limits.values():
+            handle.cancel()
+        self._bot_limits.clear()
         for queue in self._pending.values():
             for work in queue:
                 work.discard()
@@ -282,7 +357,7 @@ class WebTransfers:
             tasks = [w.task for w in self._active.values()]
             for task in tasks:
                 task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
+            await asyncio.gather(*tasks, *self._progress_edits, return_exceptions=True)
 
     @asynccontextmanager
     async def reserve(self, node, paths):

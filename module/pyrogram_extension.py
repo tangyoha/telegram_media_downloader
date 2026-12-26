@@ -146,8 +146,13 @@ def record_download_status(func):
                 result = await func(client, message, media_types, file_formats, node)
                 if result[0] is DownloadStatus.SuccessDownload:
                     attempt.finish("completed", 0)
+                elif result[0] is DownloadStatus.CancelledDownload:
+                    attempt.finish("cancelled")
+                    if node.web_origin == "config":
+                        # A config checkpoint still needs a retryable result.
+                        return DownloadStatus.FailedDownload, None
                 elif result[0] is DownloadStatus.FailedDownload:
-                    attempt.finish("cancelled" if node.is_stop_transmission else "failed")
+                    attempt.finish("failed")
                 return result
         finally:
             _download_cache.discard(key)
@@ -155,45 +160,28 @@ def record_download_status(func):
     return inner
 
 
-async def report_bot_download_status(
-    client: pyrogram.Client,
-    node: TaskNode,
-    download_status: DownloadStatus,
-    download_size: int = 0,
-):
-    """
-    Sends a message with the current status of the download bot.
-
-    Parameters:
-        client (pyrogram.Client): The client instance.
-        node (TaskNode): The download task node.
-        download_status (DownloadStatus): The current download status.
-
-    Returns:
-        None
-    """
-    node.stat(download_status)
-    node.total_download_byte += download_size
-    await report_bot_status(client, node)
-
-
 async def report_bot_status(
     client: pyrogram.Client,
     node: TaskNode,
-    immediate_reply=False,
-):
-    """see _report_bot_status"""
+    immediate_reply: bool = False,
+) -> bool:
+    """Skip redundant progress edits, but always serialize forced updates."""
+    if not immediate_reply and (node.is_stop_transmission or node.reply_lock.locked()):
+        return False
     try:
-        return await _report_bot_status(client, node, immediate_reply)
+        async with node.reply_lock:
+            await _report_bot_status(client, node, immediate_reply)
+        return True
     except Exception as e:
         logger.debug("Bot status update failed ({})", type(e).__name__)
+        return False
 
 
 async def _report_bot_status(
     client: pyrogram.Client,
     node: TaskNode,
-    immediate_reply=False,
-):
+    immediate_reply: bool = False,
+) -> None:
     """
     Sends a message with the current status of the download bot.
 
@@ -287,39 +275,52 @@ async def _report_bot_status(
             f"`\n"
             f"🆔 task id: {node.task_id}\n"
             f"📥 {_t('Downloading')}: {format_byte(node.total_download_byte)}\n"
-            f"├─ 📁 {_t('Total')}: {node.total_download_task}\n"
+            f"├─ 📁 {_t('Total')}: {node.total_download_task + node.filtered_before_queue}\n"
             f"├─ ✅ {_t('Success')}: {node.success_download_task}\n"
             f"├─ ❌ {_t('Failed')}: {node.failed_download_task}\n"
-            f"└─ ⏩ {_t('Skipped')}: {node.skip_download_task}\n"
+            f"└─ ⏩ {_t('Skipped')}: {node.skip_download_task + node.filtered_before_queue}\n"
             f"{node.forward_msg_detail_str}"
             f"{upload_msg_detail_str}"
             f"{upload_result_str}"
             f"{download_result_str}\n`"
         )
 
+        if node.scan_error:
+            new_msg_str += f"\n{_t('Error type')} ({node.scan_error})"
         if new_msg_str != node.last_edit_msg:
-            node.last_edit_msg = new_msg_str
-            await client.edit_message_text(
-                node.from_user_id,
-                node.reply_message_id,
-                new_msg_str,
-                parse_mode=pyrogram.enums.ParseMode.MARKDOWN,
-            )
+            reply = node.reply_message_id
+            try:
+                await client.edit_message_text(
+                    node.from_user_id,
+                    reply,
+                    new_msg_str,
+                    parse_mode=pyrogram.enums.ParseMode.MARKDOWN,
+                )
+            except pyrogram.errors.BadRequest:
+                pass  # It already shows this, or the user deleted it. Repeating cannot help.
+            if node.reply_message_id == reply:
+                node.last_edit_msg = new_msg_str
 
 
 async def fetch_message(client: pyrogram.Client, message: pyrogram.types.Message):
-    """
-    This function retrieves a message from a specified chat using the Pyrogram library.
-     Args:
-        client (pyrogram.Client): A client instance created using Pyrogram.
-        message (pyrogram.types.Message): A message instance returned from Pyrogram.
-     Returns:
-        pyrogram.types.Message: A message object retrieved from the specified chat.
-    """
-    return await client.get_messages(
-        chat_id=message.chat.id,
-        message_ids=message.id,
-    )
+    """Fetch just the attachment, leaving FloodWait handling to the file queue."""
+    get_messages = client.get_messages
+    sdk = getattr(get_messages, "__self__", client)
+    if not isinstance(sdk, pyrogram.Client):
+        return await get_messages(chat_id=message.chat.id, message_ids=message.id)
+
+    # Pyrogram's get_messages hardcodes sleep_threshold=-1, including for
+    # replies. Use the same RPC with a per-request threshold and no reply walk.
+    raw = pyrogram.raw
+    peer = await sdk.resolve_peer(message.chat.id)
+    ids = [raw.types.InputMessageID(id=message.id)]
+    if isinstance(peer, raw.types.InputPeerChannel):
+        query = raw.functions.channels.GetMessages(channel=peer, id=ids)
+    else:
+        query = raw.functions.messages.GetMessages(id=ids)
+    result = await sdk.invoke(query, sleep_threshold=0)
+    messages = await pyrogram.utils.parse_messages(sdk, result, replies=0)
+    return messages[0] if messages else None
 
 
 async def retry(func: Callable, args: tuple = (), max_attempts=3, wait_second=15):

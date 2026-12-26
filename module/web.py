@@ -22,9 +22,9 @@ from utils.format import format_byte
 logging.getLogger("werkzeug").setLevel(logging.ERROR)
 
 
-def create_web_app(controller, *, published=None):
+def create_web_app(controller, *, published=None, setup=None):
     app = controller.app
-    admin = Admin(app, published)
+    admin = Admin(app, published, setup=setup)
     controller.alive = admin.alive
     server = Flask(__name__, static_folder="static/app", static_url_path="/assets")
     server.config.update(MAX_CONTENT_LENGTH=128 * 1024, DEBUG=False, TESTING=False)
@@ -70,6 +70,10 @@ def create_web_app(controller, *, published=None):
     def unlock():
         return admin.unlock()
 
+    @server.post("/api/setup")
+    def setup_password():
+        return admin.setup_password()
+
     @server.post("/api/logout")
     def logout():
         response = admin.logout()
@@ -84,6 +88,8 @@ def create_web_app(controller, *, published=None):
         ("tasks", "tasks", "GET"),
         ("tasks", "create", "POST"),
         ("tasks/control", "control", "POST"),
+        ("tasks/history", "history", "POST"),
+        ("tasks/topics", "topics", "POST"),
     ]:
         server.add_url_rule(
             "/api/" + path, operation, lambda op=operation: invoke(op), methods=[method]
@@ -115,9 +121,9 @@ class _WebHTTPServer(ThreadedWSGIServer):
 
 
 class WebServer:
-    def __init__(self, app):
+    def __init__(self, app, *, setup=None):
         self.controller = Controller(app)
-        flask = create_web_app(self.controller, published=published_port(app))
+        flask = create_web_app(self.controller, published=published_port(app), setup=setup)
         try:
             self.http = _WebHTTPServer(app.web_host, app.web_port, flask)
         except (OSError, SystemExit):
@@ -133,8 +139,8 @@ class WebServer:
         self.thread.join(timeout=3)
 
 
-def init_web(app):
-    return WebServer(app) if app.enable_web else None
+def init_web(app, *, setup=None):
+    return WebServer(app, setup=setup) if app.enable_web else None
 
 
 def get_download_list():

@@ -25,7 +25,7 @@ async function open(page, hash, { lang = 'zh', state = 'connected', size } = {})
   await page.clock.setFixedTime(new Date('2025-01-01T12:00:00Z'));
   await page.addInitScript((code) => localStorage.setItem('tmd.web.lang', code), lang);
   const api = {
-    session: { authenticated: state !== 'locked', csrf: 'fixture' },
+    session: { authenticated: !['locked', 'setup'].includes(state), setup: state === 'setup', csrf: 'fixture' },
     state: states[state],
     settings: { revision: 'one', settings },
     tasks: { jobs: sample, samples, paused: false },
@@ -60,9 +60,20 @@ async function capture(page, name, ready) {
 
 test('management lock and language menu', async ({ page }) => {
   await open(page, 'login', { state: 'locked', lang: 'en' });
-  await capture(page, 'unlock', '.auth-unlock');
+  await capture(page, 'unlock', '.auth-unlock input:enabled');
   await page.locator('.language-switch .combo-open').click();
   await capture(page, 'language', '.choices [role=option]');
+});
+
+test('Windows first launch', async ({ page }) => {
+  await open(page, 'login', { state: 'setup' });
+  await capture(page, 'set-password', '.auth-create-password input:enabled');
+});
+
+test('Windows password help', async ({ page }) => {
+  await open(page, 'login', { state: 'locked', size: phone });
+  await page.locator('.password-help summary').click();
+  await capture(page, 'password-help', '.password-help[open] code');
 });
 
 test('QR and proxy editor', async ({ page }) => {
@@ -90,6 +101,10 @@ test('desktop queue and create dialog', async ({ page }) => {
   await capture(page, 'queue', '.speed-block .wave');
   await page.locator('.create-button').click();
   await capture(page, 'create', 'dialog[open] .modal-content');
+  await page.getByRole('button', { name: '下载过滤器', exact: true }).click();
+  await page.getByRole('dialog').last().getByRole('button', { name: '常用模板' }).click();
+  await page.getByRole('button', { name: /图片和视频/ }).click();
+  await capture(page, 'download-filter', '.df-dialog .df-add');
 });
 
 for (const width of [1440, 880, 879, 390]) {

@@ -13,7 +13,6 @@ import uuid
 import media_downloader as md
 from module.app import Application, TaskNode, DownloadStatus, TaskType
 from module.download_stat import DownloadProgress, update_download_status
-from module.user_delivery import DeliveryNotStarted
 from module.web_login import WebError
 from module.web_tasks import TaskRegistry
 from module.web_transfers import WebTransfers, wait_for_transfer
@@ -29,7 +28,7 @@ class TaskTests(unittest.IsolatedAsyncioTestCase):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.client = Client(root)
         self.addCleanup(self.client.journal.close)
-        self.app = NS(is_running=True)
+        self.app = self.client.app = NS(is_running=True, skipped_ids=lambda *peers: set())
         self.registry = TaskRegistry(self.app, self.client, enqueue, None)
         self.addAsyncCleanup(self.registry.close)
 
@@ -270,11 +269,12 @@ class TaskTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(j.error, "content_protected")
             self.assertNotIn("retry", j.snapshot()["actions"])
 
-    async def test_listener_no_replay_pending_album_shutdown_and_cycle_detection(self):
+    async def test_listener_pause_cycle_read_failure_and_stop(self):
         spec = dict(peer="minios_news", dest="archive", confirm=True, mode="forward")
         job = await self.create(request("listen", **spec))
         self.assertEqual(job.state, "active")
         self.assertEqual(job.node.listener_cursor, 123)
+        self.assertEqual(job.node.web_origin, "web")
         cycle = await self.create(
             request("listen", **{**spec, "peer": "archive", "dest": "minios_news"})
         )
@@ -282,46 +282,22 @@ class TaskTests(unittest.IsolatedAsyncioTestCase):
         self.control(job, "pause")
         self.assertTrue(next(self.registry.listeners.restore()).is_paused)
         self.control(job, "resume")
-
-        async def rows(*a, **kw):
-            yield NS(id=124, media_group_id=None)
-
-        self.client.history = rows
-        with patch(
-            "module.web_listeners.forward_batch",
-            side_effect=ValueError("album_pending"),
-        ):
+        for error in (OSError(), ValueError("source_changed"), ValueError("network")):
+            with patch.object(job.node.scan, "once", side_effect=error):
+                await self.registry._poll(job)
+            self.assertEqual(job.state, "active")
+            self.assertEqual(job.snapshot()["error"], "listener_retry")
+            restored = next(self.registry.listeners.restore())
+            self.assertFalse(restored.listener_blocked or restored.is_paused)
+            self.assertEqual(restored.listener_cursor, 123)
+        with patch.object(self.registry.client, "permissions", AsyncMock(return_value={"present": True})):
             await self.registry._poll(job)
-        self.assertEqual(job.state, "active")
-        self.assertEqual(job.node.listener_cursor, 123)
-
-        with patch(
-            "module.web_listeners.forward_batch",
-            side_effect=DeliveryNotStarted("cancelled"),
-        ):
-            await self.registry._poll(job)
-        before = next(self.registry.listeners.restore())
-        self.assertEqual(before.listener_cursor, 123)
-        self.assertFalse(before.listener_blocked)
-        self.assertFalse(before.is_paused)
-
-        async def finish(*args):
-            self.app.is_running = False
-
-        with patch("module.web_listeners.forward_batch", side_effect=finish):
-            await self.registry._poll(job)
-        self.assertEqual(next(self.registry.listeners.restore()).listener_cursor, 124)
-        self.app.is_running = True
-        with patch(
-            "module.web_listeners.forward_batch", side_effect=ValueError("send_unknown")
-        ):
-            await self.registry._poll(job)
-        self.assertEqual(job.state, "failure")
-        recovered = next(self.registry.listeners.restore())
-        self.assertTrue(recovered.listener_blocked)
-        self.assertNotIn("resume", job.snapshot()["actions"])
+        self.assertEqual((job.state, job.snapshot()["error"]), ("active", "permission_denied"))
+        job.node.pending_retry_ids, job.node.missing_album_ids = {8}, [8]
         self.control(job, "stop")
         self.assertEqual(job.state, "stopped")
+        shown = job.snapshot()
+        self.assertEqual((shown["error"], shown["pendingRetry"], shown["missingAlbumIds"]), (None, 0, []))
         self.assertEqual(list(self.registry.listeners.restore()), [])
 
     async def test_stopping_during_backpressure_does_not_report_missing_message(self):
@@ -435,166 +411,6 @@ class TaskTests(unittest.IsolatedAsyncioTestCase):
             runner.cancel()
             await asyncio.gather(runner, return_exceptions=True)
 
-    async def test_listener_reads_retry_but_ambiguous_write_stays_blocked(self):
-        job = await self.create(
-            request(
-                "listen",
-                peer="minios_news",
-                dest="archive",
-                confirm=True,
-                mode="forward",
-            )
-        )
-
-        async def rows(*args, **kwargs):
-            yield NS(id=124, media_group_id=None)
-
-        self.client.history = rows
-        for error in (OSError(), ValueError("source_changed"), ValueError("network")):
-            with patch("module.web_listeners.forward_batch", side_effect=error):
-                await self.registry._poll(job)
-            self.assertEqual(job.state, "active")
-            self.assertEqual(job.snapshot()["error"], "listener_retry")
-            self.assertFalse(next(self.registry.listeners.restore()).listener_blocked)
-
-        started = asyncio.Event()
-
-        async def pending(client, app, node, group):
-            node.before_delivery(node)
-            started.set()
-            await asyncio.Future()
-
-        with patch("module.web_listeners.forward_batch", side_effect=pending):
-            t = asyncio.create_task(self.registry._poll(job))
-            await asyncio.wait_for(started.wait(), 2)
-            try:
-                # Immediately after a crash the durable state must already
-                # forbid a replay, independent of a Python cleanup handler.
-                self.assertTrue(
-                    next(self.registry.listeners.restore()).listener_blocked
-                )
-                self.control(job, "pause")
-                self.control(job, "resume")
-                self.assertTrue(
-                    next(self.registry.listeners.restore()).listener_blocked
-                )
-            finally:
-                t.cancel()
-                await asyncio.gather(t, return_exceptions=True)
-        self.assertEqual(job.state, "failure")
-        restored = next(self.registry.listeners.restore())
-        self.assertTrue(restored.listener_blocked)
-        self.assertEqual(restored.listener_cursor, 123)
-
-    async def test_listener_tail_album_uses_monotonic_time_and_commits_cursor_with_receipt(
-        self,
-    ):
-        job = await self.create(
-            request(
-                "listen",
-                peer="minios_news",
-                dest="archive",
-                confirm=True,
-                mode="forward",
-            )
-        )
-
-        async def rows(*args, **kwargs):
-            yield NS(id=124, media_group_id="test")
-            yield NS(id=125, media_group_id="test")
-
-        self.client.history = rows
-
-        async def receipt(client, app, node, group):
-            node.before_delivery(node)
-            self.assertTrue(next(self.registry.listeners.restore()).listener_blocked)
-            app.is_running = False
-
-        clock = NS(monotonic=lambda: now)
-        with (
-            patch("module.web_listeners.time", clock),
-            patch("module.web_listeners.forward_batch", side_effect=receipt) as sent,
-        ):
-            for now in (100, 109):
-                await self.registry._poll(job)
-                sent.assert_not_awaited()
-                self.assertEqual(job.node.listener_cursor, 123)
-            now = 110
-            await self.registry._poll(job)
-            sent.assert_awaited_once()
-        restored = next(self.registry.listeners.restore())
-        self.assertFalse(restored.listener_blocked)
-        self.assertEqual(restored.listener_cursor, 125)
-
-    async def test_direct_poll_fences_ambiguous_result_across_restore(self):
-        await self.create(
-            request(
-                "listen",
-                peer="minios_news",
-                dest="archive",
-                confirm=True,
-                mode="forward",
-            )
-        )
-        service = self.registry.listeners
-        node = next(service.restore())
-        service.pause(node, True)
-        with self.assertRaises(DeliveryNotStarted):
-            service.mark_pending(node)
-        service.pause(node, False)
-
-        async def rows(*args, **kwargs):
-            yield NS(id=124, media_group_id=None)
-
-        self.client.history = rows
-
-        async def interrupted(client, app, node, group):
-            node.before_delivery(node)
-            raise TimeoutError
-
-        with patch(
-            "module.web_listeners.forward_batch", side_effect=interrupted
-        ) as submit:
-            with self.assertRaises(TimeoutError):
-                await service.poll(node, self.app)
-            self.assertTrue(node.listener_blocked)
-            await service.poll(node, self.app)
-            restored = next(service.restore())
-            for paused in (False, True):
-                with self.assertRaisesRegex(ValueError, "listener_blocked"):
-                    service.pause(restored, paused)
-            await service.poll(restored, self.app)
-            self.assertTrue(next(service.restore()).listener_blocked)
-            submit.assert_awaited_once()
-
-    async def test_listener_album_no_longer_at_tail_is_not_held(self):
-        await self.create(
-            request(
-                "listen",
-                peer="minios_news",
-                dest="archive",
-                confirm=True,
-                mode="forward",
-            )
-        )
-        node = next(self.registry.listeners.restore())
-        self.assertEqual(node.web_origin, "web")
-
-        async def rows(*args, **kwargs):
-            yield NS(id=124, media_group_id="test")
-            if later:
-                yield NS(id=125, media_group_id=None)
-
-        self.client.history = rows
-        with patch("module.web_listeners.forward_batch") as forwarded:
-            later = False
-            await self.registry.listeners.poll(node, self.app)
-            forwarded.assert_not_awaited()
-            later = True
-            await self.registry.listeners.poll(node, self.app)
-            self.assertEqual(forwarded.await_count, 2)
-            self.assertEqual(node.listener_cursor, 125)
-
     async def test_multiple_paused_channels_leave_a_live_slot(self):
         seen = asyncio.Queue()
 
@@ -699,7 +515,8 @@ class EntrypointTests(unittest.TestCase):
         client.stop = AsyncMock()
         self.addCleanup(client.journal.close)
 
-        async def check():
+        async def check(producer):
+            await producer
             await asyncio.sleep(0.02)
             self.assertIsInstance(app.task_registry, TaskRegistry)
             self.assertTrue(app.task_registry.samples)

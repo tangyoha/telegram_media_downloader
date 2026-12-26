@@ -1,49 +1,93 @@
 import { useI18n, Message } from './I18n';
 import React, { useState, useRef } from 'react';
-import { Download, Forward, Radio } from 'lucide-react';
+import { Download, Forward, Radio, RadioTower, MessageSquareText } from 'lucide-react';
 import { Combo, Modal, Confirm, TextField, ErrorLine } from './Controls';
-import { peerOK } from './settingsModel';
+import { requestKey } from './api';
+import { hasTopicRule, isMessageId } from './filterRules';
+import { parseMessageLink, peerOK } from './settingsModel';
+import { FilterField, summary } from './DownloadFilter';
+import { TaskTopics, useTopics } from './TopicPicker';
+import { archiveDefaults } from './ArchiveEditor';
 
 const kinds = [
   ['download', 'kind.newDownload', Download],
   ['forward', 'kind.newForward', Forward],
   ['listen', 'kind.newListen', Radio],
 ];
-// LAN HTTP lacks randomUUID(). The server accepts an opaque idempotency key.
-const newId = () =>
-  Array.from(crypto.getRandomValues(new Uint8Array(16)), (n) => n.toString(16).padStart(2, '0')).join('');
-const isId = (value) => /^[1-9]\d{0,9}$/.test(value) && Number(value) <= 2147483647;
-export function NewTask({ initial, close, create, settings, busy, feedback, clearError, submitting }) {
+export function NewTask({
+  initial,
+  close,
+  create,
+  settings,
+  busy,
+  feedback,
+  clearError,
+  submitting,
+  prefill,
+}) {
   const { t } = useI18n();
 
-  const [kind, pick] = useState(initial === 'all' ? 'download' : initial),
-    [link, set] = useState(''),
+  const [kind, pick] = useState(prefill || initial === 'all' ? 'download' : initial),
+    [full, setFull] = useState(prefill?.range === 'channel'),
+    [filter, setFilter] = useState(prefill?.filter || ''),
+    [archiveChoice, setArchiveChoice] = useState({ peer: prefill?.peer, value: prefill?.archive }),
+    [ruleSource, setRuleSource] = useState({ peer: prefill?.peer, chatId: prefill?.topicSource }),
+    [link, set] = useState(String(prefill?.peer ?? '')),
+    [channel, setChannel] = useState(null),
     [dest, target] = useState(''),
-    [fromId, from] = useState(''),
+    [fromId, from] = useState(prefill?.msg ? String(prefill.msg) : ''),
     [toId, end] = useState(''),
     [mode, method] = useState(settings.mode || 'copy'),
     [tried, mark] = useState(false),
     [confirm, ask] = useState(false);
   const last = useRef(null);
   const d = kind === 'download',
-    live = kind === 'listen',
-    value = link.trim(),
-    peer = dest.trim();
-  const parsed =
-    d &&
-    /^https:\/\/(?:www\.)?(?:t\.me|telegram\.me)\/(?:c\/[0-9]+|[A-Za-z0-9_]+)(?:\/[1-9]\d{0,9})?\/([1-9]\d{0,9})(?:\?(?:single(?:=1)?|thread=[1-9]\d{0,9})(?:&single)?)?$/.exec(
-      value,
-    );
-  const mid = parsed?.[1] || fromId.trim(),
+    whole = d && full,
+    live = kind === 'listen';
+  const message = d && parseMessageLink(link.trim());
+  const parsed = !whole && message;
+  const inferred = message?.peer || (peerOK(link) ? link.trim() : '');
+  const channelInput = channel ?? inferred;
+  const value = whole
+    ? channelInput.trim().replace(/^https:\/\/(?:www\.)?(?:t\.me|telegram\.me)\/([a-zA-Z_0-9]+)\/?$/i, '@$1')
+    : link.trim();
+  const peer = dest.trim();
+  const mid = parsed ? String(parsed.msg) : fromId.trim(),
     high = toId.trim() || mid;
+  const normalize = (s) => String(s).trim().replace(/^@/, '').toLowerCase();
+  const source = parsed?.peer || value;
+  const saved = d && source && settings.chats?.find((c) => normalize(c.id) === normalize(source));
+  const catalog = useTopics(d ? source : '');
+  const archive =
+    archiveChoice.value && normalize(archiveChoice.peer) === normalize(source)
+      ? archiveChoice.value
+      : archiveDefaults(settings);
+  const topicRule = hasTopicRule(filter);
+  const forumId = catalog.forum ? catalog.chatId : undefined;
+  const differentPeer = (origin) => !!origin.peer && normalize(origin.peer) !== normalize(source);
+  const changedPeer = differentPeer(ruleSource);
+  // The active filter and its undo copy can both predate discovery.
+  // Pin each to its own first verified forum, even if the other was removed.
+  function bindRuleSource(origin) {
+    if (!origin || origin.chatId || !forumId || differentPeer(origin)) return origin;
+    return { peer: source, chatId: forumId };
+  }
+  const bound = bindRuleSource(ruleSource);
+  if (topicRule && bound !== ruleSource) setRuleSource(bound);
+  const topicSource = topicRule ? ruleSource.chatId : parsed?.topic ? forumId : undefined;
+  const stale = topicRule && (topicSource && catalog.chatId ? topicSource !== catalog.chatId : changedPeer);
+  // Without a catalog the editor can still ask for review using the peer
+  // label. Only a verified forum supplies a numeric ID for submission.
+  const topics = stale ? { ...catalog, stale, catalog: [], chatId: catalog.chatId ?? source } : catalog;
+  const changedSource = topicRule && (changedPeer || stale);
   const issue =
     !parsed && !peerOK(value)
-      ? d
+      ? d && !whole
         ? t('create.linkError')
         : t('create.sourceError')
-      : !live && !isId(mid)
+      : !live && !whole && !isMessageId(mid)
         ? t('create.messageError')
-        : kind === 'forward' && (!isId(high) || +high < +mid)
+        : kind === 'forward' && (!isMessageId(high) || +high < +mid)
           ? t('create.rangeError')
           : !d && !peerOK(peer)
             ? t('create.destError')
@@ -51,30 +95,37 @@ export function NewTask({ initial, close, create, settings, busy, feedback, clea
               ? t('create.loop')
               : '';
   const send = () => {
-    if (busy || issue) return;
+    if (busy || issue || (d && stale)) return;
     ask(false);
-    const body = parsed
-      ? { kind, link: value }
-      : {
-          kind,
-          peer: value,
-          ...(live ? {} : { msg: +mid }),
-          ...(kind === 'forward' ? { end: +high } : {}),
-          ...(d ? {} : { dest: peer, mode, confirm: true }),
-        };
+    const body = whole
+      ? { kind, peer: value, range: 'channel', confirm: true }
+      : parsed
+        ? { kind, link: value }
+        : {
+            kind,
+            peer: value,
+            ...(live ? {} : { msg: +mid }),
+            ...(kind === 'forward' ? { end: +high } : {}),
+            ...(d ? {} : { dest: peer, mode, confirm: true }),
+          };
+    if (d && filter) body.filter = filter;
+    if (d && topicSource) body.topicSource = topicSource;
+    // The running worker may still have the defaults from before the last save.
+    if (d) body.archive = archive;
     const fingerprint = JSON.stringify(body);
-    if (last.current?.fingerprint !== fingerprint) last.current = { key: newId(), fingerprint };
+    if (last.current?.fingerprint !== fingerprint) last.current = { key: requestKey(), fingerprint };
     create({ ...body, key: last.current.key });
   };
   function submit() {
     mark(true);
-    if (!issue) {
-      if (d) send();
+    if (!issue && !(d && stale)) {
+      if (d && !whole) send();
       else ask(true);
     }
   }
   return (
     <Modal
+      kind={d ? 'df-create' : ''}
       title={t('tasks.new')}
       onClose={close}
       actions={
@@ -99,13 +150,36 @@ export function NewTask({ initial, close, create, settings, busy, feedback, clea
             clearError();
           }}
         />
+        {d && (
+          <div className="df-options df-range" role="group" aria-label={t('filter.range')}>
+            {[
+              ['channel', RadioTower],
+              ['single', MessageSquareText],
+            ].map(([key, Icon]) => (
+              <button
+                key={key}
+                aria-pressed={(key === 'channel') === whole}
+                onClick={() => {
+                  if ((key === 'channel') === whole) return;
+                  if (whole && !link) set(value);
+                  setFull(!whole);
+                  mark(false);
+                  clearError();
+                }}
+              >
+                <Icon size={16} />
+                {t('filter.' + key)}
+              </button>
+            ))}
+          </div>
+        )}
         <TextField
-          label={d ? t('create.link') : live ? t('create.watch') : t('details.source')}
-          placeholder={d ? 'https://t.me/channel/123' : t('create.peer')}
-          value={link}
-          onChange={(e) => set(e.target.value)}
+          label={d && !whole ? t('create.link') : live ? t('create.watch') : t('details.source')}
+          placeholder={d && !whole ? 'https://t.me/channel/123' : t('create.peer')}
+          value={whole ? channelInput : link}
+          onChange={(e) => (whole ? setChannel : set)(e.target.value)}
         />
-        {!live && !parsed && (
+        {!live && !whole && !parsed && (
           <div className={d ? '' : 'pair'}>
             <TextField
               label={d ? t('details.message') : t('create.from')}
@@ -144,12 +218,75 @@ export function NewTask({ initial, close, create, settings, busy, feedback, clea
             />
           </>
         )}
+        {d && (
+          <FilterField
+            key={normalize(source)}
+            value={filter}
+            topics={topics}
+            ruleSource={topicRule ? ruleSource : undefined}
+            bindRuleSource={bindRuleSource}
+            channelRule={saved?.filter}
+            onChange={(v, origin) => {
+              setRuleSource(origin ?? { peer: source, chatId: forumId });
+              setFilter(v);
+              clearError();
+            }}
+          >
+            {(openRules, change) => (
+              <>
+                <TaskTopics
+                  topics={topics}
+                  single={!whole}
+                  thread={parsed?.topic}
+                  filter={filter}
+                  change={change}
+                  settings={settings}
+                  archive={archive}
+                  setArchive={(next) => {
+                    setArchiveChoice({ peer: source, value: next });
+                    clearError();
+                  }}
+                  openRules={openRules}
+                />
+                {changedSource && (
+                  <small className="note" role="status">
+                    {t('picker.review')}
+                  </small>
+                )}
+              </>
+            )}
+          </FilterField>
+        )}
         <small className="note">
-          {d ? t('create.downloadHint') : live ? t('create.listenHint') : t('create.forwardHint')}
+          {whole
+            ? t('filter.allHint')
+            : d
+              ? t('create.downloadHint')
+              : live
+                ? t('create.listenHint')
+                : t('create.forwardHint')}
         </small>
         <ErrorLine>{feedback || (tried && issue)}</ErrorLine>
       </div>
-      {confirm && (
+      {confirm && whole && (
+        <Confirm
+          title={t('filter.checkAll')}
+          label={t('filter.start')}
+          close={() => ask(false)}
+          confirm={send}
+          disabled={busy}
+        >
+          <Message id="filter.checkBody" values={{ source: <bdi>{value}</bdi> }} />
+          <p className="df-confirm">{summary(filter, t, topics)}</p>
+          {topics.forum && (
+            <p className="df-confirm">
+              {t('picker.archive')} ·{' '}
+              {t(archive.order.includes('topic') ? 'picker.' + archive.mode : 'picker.off')}
+            </p>
+          )}
+        </Confirm>
+      )}
+      {confirm && !whole && (
         <Confirm
           title={live ? t('create.askListen') : t('create.askForward')}
           close={() => ask(false)}

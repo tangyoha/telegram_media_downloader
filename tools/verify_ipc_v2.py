@@ -7,8 +7,10 @@ import json
 import logging
 import os
 import re
+import sqlite3
 import sys
 import tempfile
+from contextlib import closing
 from importlib.metadata import version
 from pathlib import Path
 from unittest.mock import patch
@@ -405,13 +407,10 @@ def verify(args, settings):
                 asyncio.wait_for(run_reads(md, bot, report, args.resume), 480)
             )
             require(md.main(), "configuration_run")
-        config = YAML().load(Path("config.yaml"))
-        data = YAML().load(Path("data.yaml"))
-        require(
-            config["chat"][0]["last_read_message_id"] == 460
-            and not data["chat"][0]["ids_to_retry"],
-            "cursor_or_retry",
-        )
+        with closing(sqlite3.connect("sessions/user-v2.db")) as db:
+            following = db.execute("SELECT next FROM scan_progress").fetchall()
+            unfinished = db.execute("SELECT mid FROM scan_pending").fetchall()
+        require(following == [(460,)] and not unfinished, "cursor_or_retry")
         require(not list(Path("sessions").glob("*.session*")), "python_session_created")
         report["next_cursor"] = 460
         report["python_user_sessions"] = 0

@@ -78,6 +78,14 @@ module.exports = async function taskEdges({ page, visible, snap, languages }) {
       done();
     };
   };
+  // The user has saved new defaults but the worker still runs the old config.
+  const savedOrder = ['chat_title', 'topic', 'media_datetime'];
+  await page.route('**/api/settings', async (route) => {
+    const response = await route.fetch();
+    const json = await response.json();
+    Object.assign(json.settings, { dir: savedOrder, topicMode: 'id' });
+    await route.fulfill({ response, json: { ...json, restart: true } });
+  }, { times: 1 });
   let release = hold();
   await page.reload();
   await ui('.create-button:disabled').waitFor();
@@ -136,6 +144,7 @@ module.exports = async function taskEdges({ page, visible, snap, languages }) {
     .getByText(/暂时无法读取频道/)
     .waitFor();
   await ui('.details').getByText('#0', { exact: true }).waitFor();
+  await languages.legacyDetails();
   assert.equal(await ui('.details .primary, .details .destructive, .details .link-btn').count(), 0);
   assert.doesNotMatch(await ui('.transfer.listen').innerText(), /#0|可重试/);
   Object.assign(listener, {
@@ -233,6 +242,17 @@ module.exports = async function taskEdges({ page, visible, snap, languages }) {
   failRead = false;
   await synced();
   await ui('.details h3').filter({ hasText: 'again.iso' }).waitFor();
+  const longName = '318040 - photo_1234567890123456789.jpg';
+  file.name = longName;
+  await sync();
+  const heading = ui('.detail-id h3');
+  await heading.filter({ hasText: longName }).waitFor();
+  assert.equal(await heading.textContent(), longName);
+  const suffix = heading.locator('.wrap-filename > span');
+  assert.equal(await suffix.textContent(), '56789.jpg');
+  assert.equal(await suffix.evaluate((el) => el.getClientRects().length), 1);
+  assert.ok(await heading.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+  file.name = 'again.iso';
   assert.deepEqual(writes.at(-1), { id: 'file', version: 32, action: 'retry' });
   Object.assign(file, {
     version: 34,
@@ -251,7 +271,38 @@ module.exports = async function taskEdges({ page, visible, snap, languages }) {
   await btn('任务详情 · 频道任务').click();
   assert.doesNotMatch(await ui('.details').innerText(), /NaN|Infinity|#0|名额已满|校验通过/);
   assert.equal(await ui('.details .primary, .details .destructive').count(), 0);
+  const beforeDeferred = { ...file };
+  Object.assign(file, { state: 'failure', error: 'configured_peer_changed', pendingRetry: 3, pendingIds: [8, 9, 12], from: 'config' });
+  await sync();
+  await ui('.transfer .progress-cell').filter({ hasText: '待重试 3 条' }).waitFor();
+  const blocked = ui(`[data-row-id="${file.id}"] .fail-info .inline-value`);
+  assert.equal(await blocked.textContent(), '请核对来源和目标');
+  await ui('.details .detail-error').filter({ hasText: '用户名已指向其他聊天' }).waitFor();
+  assert.equal(await ui('.details .rec-deferred').textContent(), '待重试 3 条');
+  Object.assign(file, { error: 'album_incomplete', missingAlbumIds: [42, 71, 105] });
+  await sync();
+  const message = '相册消息 #42, #71, #105 暂时读不到，其余已处理。';
+  await ui('.details .detail-error').filter({ hasText: message }).waitFor();
+  assert.equal(await blocked.textContent(), message);
+  delete file.missingAlbumIds;
+  await sync();
+  await ui('.details .detail-error').filter({ hasText: '相册有消息暂时读不到，其余已处理。' }).waitFor();
+  assert.doesNotMatch(await blocked.textContent(), /\{ids\}/);
+  file.error = 'configured_peer_changed';
+  await sync();
+  await ui('.details .detail-error').filter({ hasText: '用户名已指向其他聊天' }).waitFor();
+  assert.equal(await ui('.details .rec-deferred').textContent(), '待重试 3 条');
+  Object.assign(file, { state: 'done', error: null, pendingRetry: 2, completed: 0, from: 'config' });
+  await sync();
+  await ui('.transfer .progress-cell').filter({ hasText: '待重试 2 条' }).waitFor();
+  await ui('.details .rec-deferred').filter({ hasText: '下次运行此配置时会重新读取' }).waitFor();
+  Object.assign(file, { pendingRetry: 0, skipped: 1 });
+  await sync();
+  assert.equal(await ui('.transfer.download .progress-cell').textContent(), '已跳过 1 条');
+  assert.equal(await ui('.details .detail-numbers').textContent(), '已跳过 1 条');
   await btn('关闭详情').click();
+  Object.assign(file, beforeDeferred, { pendingRetry: 0 });
+  await sync();
   await ui('.create-button').click();
   await page.getByLabel('消息链接或频道', { exact: true }).fill('https://t.me/minios_news/354');
   failOnce = true;
@@ -260,6 +311,7 @@ module.exports = async function taskEdges({ page, visible, snap, languages }) {
   failRead = false;
   await ui('.details').waitFor();
   assert.equal(writes.filter((d) => d.kind === 'download').length, 1);
+  assert.deepEqual(writes.find((d) => d.kind === 'download').archive, { order: savedOrder, mode: 'id' });
   assert.equal(writes.filter((d) => d.action === 'retry').length, 2);
   await btn('关闭详情').click();
   await page.setViewportSize({ width: 360, height: 740 });

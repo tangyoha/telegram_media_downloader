@@ -1,16 +1,14 @@
 """Offline IPC v2 topic selection. No account, network, downloads or real writes."""
 
-import asyncio
 import unittest
 from unittest.mock import patch
 
 import media_downloader as md
 from module import bot
-from module.app import DownloadStatus, TaskNode
+from module.app import TaskNode
 from module.filter import Filter
 from module.topic_scope import resolve_topic
 from module.user_message import UserMessage
-from module.user_delivery import selected
 from tests.test_user_ipc import BOT, DISC, DST, OWNER, SRC, IpcFixture, peer, row
 from utils.format import Link, extract_info_from_link
 from utils.meta_data import MetaData
@@ -111,8 +109,7 @@ class TopicCommands(IpcFixture):
         await bot.download_from_bot(
             self.bot, self.command(f"/download https://t.me/{path} 77 80 {expr}"),
         )
-        await asyncio.gather(*self.b.producers)
-        return queue_ids()
+        return await self.queued(*self.b.producers)
 
     async def test_forum_root_general_anchor_and_explicit_range(self):
         for path, ids in [
@@ -165,6 +162,17 @@ class TopicCommands(IpcFixture):
         self.e.resolve_chat.assert_not_awaited()
         self.e.messages.assert_not_awaited()
         self.assertFalse(self.b.task_node)
+
+    async def test_single_link_cannot_drop_a_mismatched_thread(self):
+        for link in ("source/41/78", "source/78?thread=41", "c/1234567890/41/78"):
+            with self.subTest(link=link):
+                await bot.download_from_link(self.bot, self.command("https://t.me/" + link))
+                self.assertEqual(queue_ids(), [])
+
+    async def test_single_thread_requires_matching_message_forum_metadata(self):
+        self.e.content = [row(89, topic_id=42)]
+        await bot.download_from_link(self.bot, self.command("https://t.me/source/42/89"))
+        self.assertEqual(queue_ids(), [])
 
     async def test_single_anchor_keeps_the_precise_message(self):
         await bot.download_from_link(self.bot, self.command("https://t.me/source/41/77"))
@@ -236,7 +244,6 @@ class TopicCommands(IpcFixture):
             self.bot, self.command(f"/forward https://t.me/source/41/78 https://t.me/target 77 78 {expr}")
         )
         self.e.deliver.assert_not_awaited()
-        self.assertIsNone(self.app.get_caption_name((SRC, 41), "444"))
         self.e.content.append(forum_row(81, 41, text="selected", group_id="444"))
         await bot.forward_messages(
             self.bot, self.command("/forward https://t.me/source/41/78 https://t.me/target 77 78 caption == 'selected'")
@@ -246,21 +253,15 @@ class TopicCommands(IpcFixture):
 
     async def test_album_retry_after_restart_uses_only_a_verified_sibling(self):
         rule = self.rule(last_read_message_id=12, download_filter="caption == 'hello'")
-        self.app.app_data = {"chat": [{"chat_id": "source", "ids_to_retry": [11]}]}
-        self.app.assign_app_data(self.app.app_data)
+        self.app.assign_app_data({"chat": [{"chat_id": "source", "ids_to_retry": [11]}]})
         self.e.content = [
             forum_row(10, 41, text="hello", group_id="123"),
             forum_row(11, 41, text="", group_id="123"),
         ]
         self.app.set_caption_name((SRC, 41), "123", "stale")
-        await md.download_all_chat(self.client)
-        self.assertEqual(queue_ids(), [11])
+        self.assertEqual(await self.queued(md.download_all_chat(self.client)), [11])
         self.e.album.assert_awaited_once_with(SRC, 11)
-        self.app.update_config()
-        self.app.load_config()
-        rule = self.app.chat_download_config["source"]
-        self.assertEqual(rule.ids_to_retry, [11])
-        self.assertEqual(rule.last_read_message_id, 12)
+        self.assertEqual((self.pending(), rule.last_read_message_id), ([], 12))
 
     async def test_local_album_caption_and_retry_keep_existing_read_permissions(self):
         self.e.content = [
@@ -269,19 +270,9 @@ class TopicCommands(IpcFixture):
         ]
         expr = "caption == 'hello'"
         self.assertEqual(await self.download("source/41/77", expr), [77, 78])
-        self.e.album.assert_not_awaited()
         self.rule(last_read_message_id=79, end_message_id=0, download_filter=expr)
-        self.app.app_data = {"chat": [{"chat_id": "source", "ids_to_retry": [78]}]}
-        self.app.assign_app_data(self.app.app_data)
-        self.app.update_config()
-        self.app.load_config()
-        self.app.caption_name_dict.clear()
-        await md.download_all_chat(self.client)
-        self.assertEqual(queue_ids(), [78])
-        self.e.album.assert_awaited_once_with(SRC, 78)
-        self.app.update_config()
-        self.app.load_config()
-        self.assertEqual(self.app.chat_download_config["source"].ids_to_retry, [78])
+        self.app.assign_app_data({"chat": [{"chat_id": "source", "ids_to_retry": [78]}]})
+        self.assertEqual(await self.queued(md.download_all_chat(self.client)), [78])
         self.e.deliver.assert_not_awaited()
 
     async def test_protected_caption_never_selects_an_outbound_member(self):
@@ -297,22 +288,16 @@ class TopicCommands(IpcFixture):
         )
         self.e.album.assert_awaited_once_with(SRC, 78)
         self.e.deliver.assert_not_awaited()
-        self.assertIsNone(self.app.get_caption_name((SRC, 41), "928"))
 
     async def test_lookup_failure_does_not_discard_an_album_retry(self):
         self.rule(last_read_message_id=12, download_filter="caption == 'hello'")
-        self.app.app_data = {"chat": [{"chat_id": "source", "ids_to_retry": [11]}]}
-        self.app.assign_app_data(self.app.app_data)
+        self.app.assign_app_data({"chat": [{"chat_id": "source", "ids_to_retry": [11]}]})
         self.e.content = [forum_row(11, 41, text="", group_id="123"), forum_row(12, 41)]
         self.e.album.side_effect = ValueError("invalid_album")
         await md.download_all_chat(self.client)
         self.assertTrue(self.app.download_failed)
         self.assertFalse(queue_ids())
-        self.app.update_config()
-        self.app.load_config()
-        rule = self.app.chat_download_config["source"]
-        self.assertEqual(rule.ids_to_retry, [11])
-        self.assertEqual(rule.last_read_message_id, 12)
+        self.assertEqual(self.pending(), [11])
 
     async def test_late_album_caption_is_shared_without_expanding_the_range(self):
         self.e.content = [
@@ -325,7 +310,6 @@ class TopicCommands(IpcFixture):
             await self.download("source/41/77", "caption == 'hello'"), [77, 78]
         )
         self.e.album.assert_awaited_once_with(SRC, 77)
-        self.assertEqual(self.app.get_caption_name((SRC, 41), "123"), "hello")
         self.e.content[-1]["text"] = "edited"
         self.assertEqual(await self.download("source/41/77", "caption == 'hello'"), [])
 
@@ -347,58 +331,24 @@ class TopicCommands(IpcFixture):
                 ),
             )
             self.e.deliver.assert_not_awaited()
-            self.assertIsNone(self.app.get_caption_name((SRC, 41), group))
 
-    async def test_selection_checks_all_sources_before_caching_a_caption(self):
-        node = TaskNode(SRC, download_filter="caption == 'bad'")
-        node.source_topic_id = 41
-        current = UserMessage(forum_row(78, 41, text="", group_id="455"))
-        for args in ({"topic": 42}, {"topic": 41, "unsupported": True}):
-            bad = UserMessage(forum_row(77, text="bad", group_id="455", **args))
-            self.assertEqual(selected(self.app, node, [current, bad]), [])
-            self.assertIsNone(self.app.get_caption_name((SRC, 41), "455"))
-        foreign = UserMessage(forum_row(79, 41, chat=DST, text="bad", group_id="455"))
-        with self.assertRaisesRegex(ValueError, "wrong_peer"):
-            selected(self.app, node, [current, foreign])
-        self.assertIsNone(self.app.get_caption_name((SRC, 41), "455"))
-
-    async def test_checkpoint_reload_rechecks_pending_members_without_double_queueing(self):
-        rule = self.rule(download_filter="topic_id == 41", end_message_id=0)
-        self.app.app_data = {
-            "chat": [{"chat_id": "source", "ids_to_retry": [2, 3, 5, 11, 11]}]
-        }
-        self.app.assign_app_data(self.app.app_data)
+    async def test_retries_are_judged_by_the_same_rule_and_missing_ids_stay(self):
+        self.rule(download_filter="topic_id == 41", end_message_id=0)
+        self.app.assign_app_data({"chat": [{"chat_id": "source", "ids_to_retry": [2, 3, 5, 11, 11]}]})
         self.e.content = [
             forum_row(2, 42), forum_row(3, 41), forum_row(8, 41),
             *(forum_row(k, 42) for k in range(9, 115)), forum_row(115, 41),
         ]
-        await md.download_all_chat(self.client)
+        self.assertEqual(await self.queued(md.download_all_chat(self.client)), [8, 115, 3])
         self.assertFalse(self.app.download_failed)
-        self.assertEqual(queue_ids(), [3, 8, 115])
-        self.assertEqual(rule.ids_to_retry, [3, 5, 8])
-        for mid, state in (
-            (115, DownloadStatus.SuccessDownload),
-            (8, DownloadStatus.FailedDownload),
-            (3, DownloadStatus.SuccessDownload),
-        ):
-            rule.node.download_status[mid] = state
-            self.app.set_download_id(rule.node, mid, state)
-        self.app.update_config()
-        self.app.load_config()
-        reloaded = self.app.chat_download_config["source"]
-        self.assertEqual(reloaded.ids_to_retry, [5, 8])
-        self.assertEqual(reloaded.last_read_message_id, 116)
-        self.e.content = [
-            forum_row(5, 42), forum_row(8, 41), forum_row(116, 42), forum_row(117, 41)
-        ]
-        await md.download_all_chat(self.client)
-        self.assertEqual(queue_ids(), [8, 117])
-        self.assertFalse(self.app.download_failed)
+        self.assertEqual((self.pending(), self.position()), ([5], 116))
+        self.e.content = [forum_row(5, 42), forum_row(116, 42), forum_row(117, 41)]
+        self.assertEqual(await self.queued(md.download_all_chat(self.client)), [117])
+        self.assertEqual((self.pending(), self.position()), ([], 118))
 
     async def test_upload_retries_keep_missing_ids_and_apply_the_same_rule(self):
         self.rule(download_filter="topic_id == 41", upload_telegram_chat_id="target")
-        self.app.app_data = {"chat": [{"chat_id": "source", "ids_to_retry": [2, 3, 5, 9]}]}
-        self.app.assign_app_data(self.app.app_data)
+        self.app.assign_app_data({"chat": [{"chat_id": "source", "ids_to_retry": [2, 3, 5, 9]}]})
         self.e.content = [
             forum_row(2, 42), forum_row(3, 41), forum_row(8, 41), forum_row(9, 42)
         ]
@@ -406,33 +356,17 @@ class TopicCommands(IpcFixture):
         self.assertFalse(self.app.download_failed)
         self.assertEqual(
             [call.args[3][0]["message_id"] for call in self.e.deliver.await_args_list],
-            [3, 8],
+            [8, 3],
         )
-        self.app.load_config()
-        rule = self.app.chat_download_config["source"]
-        self.assertEqual(rule.ids_to_retry, [5])
-        self.assertEqual(rule.last_read_message_id, 10)
-
-    async def test_config_retries_filter_before_cursor_without_dropping_missing_ids(self):
-        rule = self.rule(download_filter="topic_id == 41")
-        self.app.assign_app_data({"chat": [{"chat_id": "source", "ids_to_retry": [3, 5, 11]}]})
-        self.e.content = [forum_row(mid, topic) for mid, topic in [(3, 42), (8, 41), (11, 42), (12, 41)]]
-        await md.download_all_chat(self.client)
-        self.assertEqual(queue_ids(), [8, 12])
-        self.assertIs(rule.node.download_status[3], DownloadStatus.SkipDownload)
-        self.app.update_config(False)
-        self.assertEqual(rule.ids_to_retry, [5, 8, 12])
+        self.assertEqual((self.pending(), self.position()), ([5], 10))
 
     async def test_retry_metadata_error_preserves_position(self):
-        rule = self.rule(download_filter="topic_id == 41")
+        self.rule(download_filter="topic_id == 41")
         self.app.assign_app_data({"chat": [{"chat_id": "source", "ids_to_retry": [3]}]})
         self.e.content = [forum_row(3, None), forum_row(8, 41)]
-        await md.download_all_chat(self.client)
-        self.app.update_config(False)
-        self.assertEqual(rule.ids_to_retry, [3])
-        self.assertEqual(rule.last_read_message_id, 8)
+        self.assertEqual(await self.queued(md.download_all_chat(self.client)), [8])
+        self.assertEqual(self.pending(), [3])
         self.assertTrue(self.app.download_failed)
-        self.assertFalse(queue_ids())
 
     async def test_forum_listener_needs_explicit_reconfirmation_without_cursor_reset(self):
         self.b.listeners.db.execute(
@@ -440,8 +374,12 @@ class TopicCommands(IpcFixture):
             (BOT, OWNER, SRC, DST, 0, "", "copy", 76, 123),
         )
         node = next(self.b.listeners.restore(self.b))
+        # The same notice may still be there from the previous start.
+        self.bot.edit_message_text.side_effect = bot.pyrogram.errors.MessageNotModified()
         for _ in range(2):
-            self.assertEqual(await bot.check_new_messages(self.client, SRC, node), 76)
+            await bot.check_new_messages(self.client, node)
+            self.assertEqual(node.listener_cursor, 76)
+        self.bot.edit_message_text.side_effect = None
         self.bot.edit_message_text.assert_awaited_once()
         self.assertTrue(node.listener_blocked)
         self.e.deliver.assert_not_awaited()

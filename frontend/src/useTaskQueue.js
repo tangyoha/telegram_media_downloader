@@ -58,7 +58,7 @@ export function useTaskQueue({ enabled, perform, notify, offline, toast, route, 
         return;
       }
       if (route.child !== 'all' && route.child !== job.kind) navigate({ page: 'tasks', child: job.kind });
-      select({ id, open: duplicate || action === 'retry' });
+      select({ id, open: duplicate || action === 'retry' || (job.kind === 'download' && !!job.range) });
     }
     if (
       quick &&

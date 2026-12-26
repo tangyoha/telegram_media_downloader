@@ -1,0 +1,755 @@
+"""Nothing is missed, nothing goes to a wrong target, and nothing is repeated forever."""
+
+import ast
+import asyncio
+import sqlite3
+import unittest
+from contextlib import nullcontext
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+
+from tmd_grammers import UserError
+
+import media_downloader as md
+from module import bot
+from module.app import TaskNode
+from module.config_yaml import config_yaml
+from module.pipeline import Scan
+from module.progress import MAX_SENDS, Progress, configured_progress
+from module.web_listeners import WebListeners
+from module.web_tasks import TaskRegistry
+from tests.scan_world import DST, ROUTES, SRC, Killed, ScanWorld, photo, settings, single
+
+
+def on(*names, rows=(), **options):
+    """Run the test once for each kind of task, with everything else empty."""
+    def wrap(test):
+        async def run(self):
+            for name in names or ROUTES:
+                with self.subTest(route=name):
+                    await self.client.stop()
+                    await self.asyncSetUp()
+                    self.world.rows = list(rows)
+                    route = ROUTES[name](self, **options)
+                    await route.begin()
+                    await test(self, route)
+
+        run.__doc__ = test.__doc__
+        return run
+
+    return wrap
+
+
+SAVED = ("upload", "web", "bot")
+FILTERED = ("download", "upload", "bot", "manual")
+
+
+async def finish(route, turns=6):
+    """Repeat until nothing is left. A manual task has a single turn."""
+    for _ in range(turns if route.persistent else 1):
+        await route.turn()
+
+
+class SharedRules(ScanWorld):
+    """Each rule holds for every entry point."""
+
+    @on(rows=[single(8), photo(9), single(10), photo(11), single(12), photo(13, group="200"), photo(14, group="200")])
+    async def test_every_message_once_and_albums_together(self, route):
+        await finish(route)
+        self.assertCountEqual(route.got(), range(8, 15))
+        self.assertEqual(self.pending(), [])
+        if self.world.sent:
+            self.assertIn([9, 11], self.world.sent)
+            self.assertIn([13, 14], self.world.sent)
+            self.assertEqual(self.world.targets, {DST})
+
+    @on(*FILTERED, rows=[photo(8), photo(9, "allow"), single(10)], download_filter="caption == 'allow'")
+    async def test_short_album_answer_does_not_hide_rows_of_the_same_page(self, route):
+        rows = self.world.rows
+        self.world.album = lambda mid: [rows[0]] if mid == 8 else None
+        await finish(route)
+        self.assertCountEqual(route.got(), [8, 9])
+
+    @on(*FILTERED, rows=[single(i, "x") for i in range(8, 38)] + [photo(38), photo(39), photo(40, "allow"), single(41)], download_filter="caption == 'allow'")
+    async def test_album_across_a_page_boundary(self, route):
+        self.world.fail_page = 2
+        try:
+            await route.turn()
+        except TimeoutError:
+            pass
+        await finish(route)
+        self.assertCountEqual(route.got(), [38, 39, 40])
+
+    @on("download", *SAVED, rows=[photo(8), photo(9), single(10), single(11)])
+    async def test_message_read_once_is_never_forgotten(self, route):
+        """It vanishes right after the first read, and the program restarts."""
+        def die(ids):
+            raise Killed
+
+        self.world.before = die
+        with self.assertRaises(Killed):
+            await finish(route)
+        self.world.before = lambda ids: None
+        await route.restart()
+        self.world.hide(9, 11)
+        await finish(route)
+        await route.restart()
+        self.world.show()
+        await finish(route)
+        self.assertEqual(set(route.got()), {8, 9, 10, 11})
+        self.assertEqual(self.pending(), [])
+
+    @on(*SAVED, rows=[photo(8), photo(9), single(10)])
+    async def test_member_shown_only_by_the_album_lookup_is_sent_with_it(self, route):
+        """Only the album lookup ever showed member 9."""
+        rows = self.world.rows
+        self.world.hide(9)
+        self.world.album = lambda mid: [m for m in rows if m["id"] != 10]
+        self.world.by_id = self.world.rows
+        await finish(route, turns=1)
+        self.assertCountEqual(self.world.sent, [[8, 9], [10]])
+
+    @on(*SAVED, rows=[photo(8), photo(9), single(10), single(11)])
+    async def test_unreadable_member_stops_holding_the_album_and_follows_later(self, route):
+        # Read once, then unreadable while everything else still is.
+        self.world.album = lambda mid: Killed()
+        with self.assertRaises(Killed):
+            await finish(route)
+        self.world.album = None
+        await route.restart()
+        self.world.hide(9)
+        await finish(route)
+        self.assertCountEqual(self.world.sent, [[8], [10], [11]])
+        self.assertEqual(self.pending(), [9])
+        self.world.show()
+        await finish(route)
+        self.assertEqual(self.world.sent[-1], [9])
+        self.assertEqual(self.pending(), [])
+
+    @on(rows=[photo(8), photo(9), single(10), single(11)], skip_message_ids=[9, 10])
+    async def test_given_up_messages_are_never_touched(self, route):
+        await finish(route)
+        self.assertCountEqual(route.got(), [8, 11])
+        self.assertEqual(self.pending(), [])
+
+    @on(*SAVED, rows=[photo(8, "sponsor"), photo(9), single(10)])
+    async def test_advertisement_rejects_the_whole_album(self, route):
+        self.world.album = lambda mid: Killed()
+        with self.assertRaises(Killed):
+            await finish(route)
+        self.world.album = None
+        await route.restart()
+        self.app.filter_advertisement_list = ["sponsor"]
+        # Only the caption is unreadable now. It was saved with the page.
+        self.world.hide(8)
+        await finish(route)
+        self.assertEqual(self.world.sent, [[10]])
+
+    @on(*SAVED, "manual", rows=[single(8), photo(9), photo(10), single(11)])
+    async def test_failures_do_not_block_later_messages(self, route):
+        def refuse(ids):
+            if 9 in ids:
+                raise UserError("send_rejected")
+
+        self.world.before = refuse
+        await finish(route, turns=2)
+        self.assertCountEqual(self.world.sent, [[8], [10], [11]])
+
+
+    @on("web", "bot", rows=[single(8), photo(9), photo(10)])
+    async def test_newest_album_waits_one_round_for_more_members(self, route):
+        await route.turn()
+        self.assertEqual(self.world.sent, [[8]])
+        self.world.rows.append(photo(11))
+        await route.turn()
+        self.assertEqual(self.world.sent, [[8]])
+        await route.turn()
+        self.assertEqual(self.world.sent, [[8], [9, 10, 11]])
+        self.assertEqual(self.pending(), [])
+
+    @on(*FILTERED, rows=[photo(8, "allow", unsupported=True), photo(9), single(10, "allow")],
+        download_filter="caption == 'allow'")
+    async def test_unusable_member_does_not_lend_its_caption(self, route):
+        await finish(route)
+        self.assertEqual(route.got(), [10])
+
+
+class Interruptions(ScanWorld):
+    @on(*SAVED, "manual", rows=[single(8), single(9)])
+    async def test_lost_answer_is_repeated_but_not_forever(self, route):
+        def lose(ids):
+            if ids == [8]:
+                raise ConnectionError
+
+        self.world.after = lose
+        await finish(route, turns=8)
+        self.assertEqual(self.world.sent.count([8]), MAX_SENDS)
+        self.assertEqual(self.world.sent.count([9]), 1)
+        if route.persistent:
+            await route.restart()
+            await finish(route)
+            self.assertEqual(self.world.sent.count([8]), MAX_SENDS)
+            self.assertEqual(self.pending(), [8])
+
+    @on(*FILTERED, rows=[photo(8, "no"), photo(9), single(10, "allow")], download_filter="caption != 'no'")
+    async def test_removed_caption_is_not_replaced_by_the_saved_one(self, route):
+        self.world.album = lambda mid: Killed()
+        with self.assertRaises(Killed):
+            await finish(route)
+        self.world.album = None
+        await route.restart()
+        self.world.rows = [photo(8, edit_date=1700000000), photo(9), single(10, "allow")]
+        await finish(route)
+        self.assertCountEqual(route.got(), [8, 9, 10])
+
+    @on("web", "bot", rows=[photo(8), photo(9), single(10)])
+    async def test_member_that_became_unsendable_does_not_hold_the_others(self, route):
+        """Its earlier send had no answer. The next one already fails before it is submitted."""
+        def lose(ids):
+            raise ConnectionError
+
+        self.world.after = lose
+        await route.turn()
+        self.world.after = lambda ids: None
+        self.world.rows = [photo(8, "x" * 5000), photo(9), single(10)]
+        await route.restart()
+        await finish(route)
+        self.assertIn([9], self.world.sent)
+        self.assertEqual(self.pending(), [8])
+
+    @on("web", "bot", rows=[photo(8)])
+    async def test_failure_before_a_send_is_not_a_lost_answer(self, route):
+        """The older receipt of 8 must neither hold the round open nor use up attempts."""
+        def lose(ids):
+            raise ConnectionError
+
+        await route.turn()
+        self.world.after = lose
+        await route.turn()
+        self.assertEqual(self.world.sent, [[8]])
+        self.world.after = lambda ids: None
+        self.world.rows = [photo(8), photo(9), single(10)]
+        with patch.object(self.client.engine, "_get", side_effect=UserError("ipc_disconnected")):
+            await route.turn()
+        self.assertEqual([(row.mid, row.sends) for row in route.node.scan.progress.pending()], [(8, 1), (9, 0), (10, 0)])
+        await route.restart()
+        await finish(route)
+        self.assertCountEqual(route.got(), [8, 8, 9, 10])
+
+    @on(*FILTERED[:3], rows=[photo(8, "allow"), photo(9), photo(10, "other")], download_filter="caption == 'allow'")
+    async def test_saved_caption_of_an_unreadable_member_still_counts(self, route):
+        self.world.album = lambda mid: Killed()
+        with self.assertRaises(Killed):
+            await finish(route)
+        self.world.album = None
+        await route.restart()
+        self.world.hide(8)
+        await finish(route)
+        # A download inherits the nearest earlier caption, a forward the first one.
+        self.assertEqual(route.got(), [9])
+
+    @on("upload", "bot", rows=[photo(8, "allow"), photo(9), single(10, "allow")], download_filter="caption == 'allow'")
+    async def test_borrowed_caption_outlives_its_deleted_source(self, route):
+        def refuse(ids):
+            if 9 in ids:
+                raise UserError("send_rejected")
+
+        self.world.before = refuse
+        await route.turn()
+        await route.turn()
+        self.world.before = lambda ids: None
+        self.world.hide(8)
+        await route.restart()
+        await finish(route)
+        self.assertCountEqual(route.got()[-1:], [9])
+        self.assertEqual(self.pending(), [])
+
+    @on("web", rows=[single(8)])
+    async def test_unsaved_receipt_still_counts_as_an_attempt(self, route):
+        real = self.client.journal.finish
+
+        def locked(*args, **options):
+            self.client.journal.finish = real
+            raise sqlite3.OperationalError("database is locked")
+
+        self.client.journal.finish = locked
+        with self.assertRaises(sqlite3.OperationalError):
+            await route.turn()
+        self.assertEqual([row.sends for row in route.node.scan.progress.pending()], [1])
+
+    @on("bot", rows=[single(8)])
+    async def test_bot_shows_why_a_message_is_left(self, route):
+        def lose(ids):
+            raise ConnectionError
+
+        self.world.after = lose
+        await finish(route)
+        self.assertEqual(route.node.scan_error, "send_unknown")
+
+    @on("upload", "web", "bot", rows=[single(i) for i in range(8, 12)])
+    async def test_only_two_lost_answers_in_a_row_end_the_round(self, route):
+        def before(ids):
+            if ids == [9]:
+                raise UserError("send_rejected")
+
+        def after(ids):
+            if ids in ([8], [10]):
+                raise ConnectionError
+
+        self.world.before, self.world.after = before, after
+        await route.turn()
+        self.assertIn([11], self.world.sent[:4])
+
+    async def test_killed_at_every_send(self):
+        """Nothing is lost. Only the interrupted send may appear twice."""
+        for moment in ("before", "after"):
+            for number in range(1, 4):
+                @on(*SAVED, rows=[single(8), photo(9), photo(10), single(11)])
+                async def check(self, route):
+                    calls = []
+
+                    def die(ids):
+                        calls.append(ids)
+                        if len(calls) == number:
+                            raise Killed
+
+                    setattr(self.world, moment, die)
+                    with self.assertRaises(Killed):
+                        await finish(route)
+                    setattr(self.world, moment, lambda ids: None)
+                    await route.restart()
+                    await finish(route)
+                    self.assertEqual(set(route.got()), {8, 9, 10, 11})
+                    self.assertLessEqual(len(self.world.sent), 4)
+                    self.assertEqual(self.pending(), [])
+
+                with self.subTest(moment=moment, number=number):
+                    await check(self)
+
+    async def test_killed_around_every_save(self):
+        """Progress is written in steps. Stopping between any two of them loses nothing."""
+        for method in ("add", "finish", "keep_captions", "count_send"):
+            for early in (True, False):
+                for number in range(1, 5):
+                    @on("download", *SAVED, rows=[single(8), photo(9, "text"), photo(10), single(11)])
+                    async def check(self, route):
+                        save, calls = getattr(Progress, method), []
+
+                        def die(progress, *args, **options):
+                            calls.append(args)
+                            if early and len(calls) == number:
+                                raise Killed
+                            save(progress, *args, **options)
+                            if len(calls) == number:
+                                raise Killed
+
+                        with patch.object(Progress, method, die):
+                            try:
+                                await finish(route)
+                            except Killed:
+                                pass
+                        await route.restart()
+                        await finish(route)
+                        self.assertEqual(set(route.got()), {8, 9, 10, 11})
+                        self.assertEqual(self.pending(), [])
+                        if self.world.sent:
+                            self.assertLessEqual(len(self.world.sent), 4)
+
+                    with self.subTest(method=method, early=early, number=number):
+                        await check(self)
+
+    @on(*SAVED, rows=[single(8), single(9)])
+    async def test_confirmed_messages_survive_a_deleted_source(self, route):
+        """The receipt was saved, but the list was not updated yet."""
+        with patch("module.pipeline.Scan.settle", side_effect=Killed), self.assertRaises(Killed):
+            await finish(route)
+        self.world.rows = [single(9)]
+        await route.restart()
+        await finish(route)
+        self.assertEqual(self.world.sent.count([8]), 1)
+        self.assertEqual(self.pending(), [])
+
+
+class RoundsCutShort(ScanWorld):
+    """What stops a round halfway never loses a message, and never turns into a loop."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.waits = []
+
+        async def wait(node, seconds):
+            self.waits.append(seconds)
+
+        self.enterContext(patch.object(TaskNode, "wait_retry", wait))
+
+    @on("upload", "web", "bot", "manual", rows=(photo(8), photo(9), single(10)))
+    async def test_rate_limit_is_waited_for(self, route):
+        self.client.engine.status = AsyncMock(return_value={"cooldown_ms": 65_000})
+        self.waits.clear()
+        limits = [UserError("flood_wait")]
+
+        def limited(ids):
+            if limits:
+                raise limits.pop()
+
+        self.world.before = limited
+        await finish(route)
+        self.assertEqual(self.waits[0], 65)
+        self.assertCountEqual(route.got(), [8, 9, 10])
+
+    @on("web", "bot", rows=[single(mid) for mid in range(8, 12)])
+    async def test_target_that_forbids_writing_ends_the_round(self, route):
+        tried = []
+
+        def deny(ids):
+            tried.append(ids)
+            raise UserError("write_forbidden")
+
+        self.world.before = deny
+        await route.turn()
+        self.assertEqual((len(tried), route.node.scan.problem()), (1, "write_forbidden"))
+        self.world.before = lambda ids: None
+        await finish(route)
+        self.assertCountEqual(route.got(), range(8, 12))
+
+    @on("web", "bot", rows=[photo(mid, group=str(mid // 2)) for mid in range(8, 16)])
+    async def test_second_failed_read_in_a_row_ends_the_round(self, route):
+        asked = []
+
+        def down(mid):
+            asked.append(mid)
+            raise ConnectionError
+
+        self.world.album = down
+        await route.turn()
+        self.assertEqual((len(asked), route.got()), (2, []))
+        self.world.album = None
+        await finish(route)
+        self.assertCountEqual(route.got(), range(8, 16))
+
+    @on("download", rows=(single(8), single(9)))
+    async def test_result_that_cannot_be_saved_stops_the_app(self, route):
+        settle = Scan.settle
+
+        def full(scan, mid, *args, **options):
+            if mid == 9:
+                raise sqlite3.OperationalError("database or disk is full")
+            settle(scan, mid, *args, **options)
+
+        with patch.object(Scan, "settle", full):
+            await route.turn()
+        self.assertEqual((self.app.is_running, self.app.download_failed, self.pending()), (False, True, [9]))
+
+
+class Reported(ScanWorld):
+    """What the task page shows once a round has ended."""
+
+    async def test_failure_that_is_filtered_later_is_no_longer_counted(self):
+        self.world.rows = [single(8, "allow"), single(9, "allow")]
+        route = ROUTES["download"](self, download_filter="caption == 'allow'")
+        await route.begin()
+
+        def edited(ids):
+            if ids == [8]:
+                self.world.rows[0] = single(8, "deny", edit_date=5)
+                raise ConnectionError
+
+        self.world.before = edited
+        await route.turn()
+        node = self.app.chat_download_config["source"].node
+        self.assertEqual((self.pending(), node.failed_download_task, node.filtered_before_queue), ([], 0, 1))
+
+    async def test_reason_is_not_replaced_by_the_filter_of_another_task(self):
+        self.world.rows = [single(8), single(30)]
+        route = ROUTES["download"](self, download_filter="id > 20")
+        await route.begin()
+
+        async def slow(client, app, node, row, **options):
+            app.download_filter.filter.failed_clause = "file_size < 1MB"
+
+        with (
+            patch("module.pipeline.prepare_topic", slow),
+            patch("module.download_results.record") as record,
+        ):
+            await route.turn()
+        reasons = [call.args[1:5] for call in record.call_args_list if call.args[2] == "filtered"]
+        self.assertEqual([(row.id, *rest) for row, *rest in reasons], [(8, "filtered", "id", "id > 20")])
+
+    async def shown(self, source: str, node: TaskNode, rule: object, **request) -> dict:
+        """Run one task the way its entry point does and return its row on the task page."""
+        registry = TaskRegistry(self.app, self.client, md.add_download_task, md.download_chat_task)
+        try:
+            job = registry.attach(node, source, request or None)
+            await md.download_chat_task(self.client, rule, node)
+            row = job.snapshot()
+        finally:
+            await registry.close()
+        return {name: row[name] for name in ("state", "error", "pendingIds", "failed")}
+
+    async def test_unreadable_message_only_waits(self):
+        for target in ({}, {"upload_telegram_chat_id": DST}):
+            with self.subTest(**target):
+                await self.client.stop()
+                await self.asyncSetUp()
+                rule = self.rule(end_message_id=0, **target)
+                self.app.assign_app_data({"chat": [dict(chat_id="source", ids_to_retry=[5])]})
+                node = TaskNode("source", start_offset_id=8, **target)
+                shown = await self.shown("config", node, rule)
+                self.assertEqual(shown, dict(state="done", error=None, pendingIds=[5], failed=0))
+                self.assertFalse(self.app.download_failed)
+
+    async def test_failure_before_the_queue_shows_its_real_reason(self):
+        for source, request in (("config", {}), ("web", dict(kind="download", peer=SRC, msg=0, end=0, range="channel"))):
+            with self.subTest(source=source):
+                await self.client.stop()
+                await self.asyncSetUp()
+                self.world.rows = [photo(8, "allow"), photo(9)]
+
+                def down(mid):
+                    raise UserError("network_error")
+
+                self.world.album = down
+                rule = self.rule(end_message_id=0, download_filter="caption == 'allow'")
+                shown = await self.shown(source, TaskNode("source", start_offset_id=8), rule, **request)
+                self.assertEqual(shown, dict(state="failure", error="network_error", pendingIds=[8, 9], failed=0))
+
+    async def test_album_of_another_topic_is_not_looked_up(self):
+        self.world.rows = [photo(8), photo(9)]
+        route = ROUTES["manual"](self)
+        await route.begin()
+        with patch("module.pipeline.in_source", return_value=False):
+            await route.turn()
+        self.client.engine.album.assert_not_awaited()
+        self.assertEqual((route.got(), route.node.skip_forward_task), ([], 2))
+
+    @on("web", "bot", rows=[single(mid) for mid in range(8, 308)])
+    async def test_long_backlog_does_not_hold_back_a_failure(self, route):
+        failures = [UserError("send_rejected")]
+
+        def refuse(ids):
+            if ids == [8] and failures:
+                raise failures.pop()
+
+        self.world.before = refuse
+        with patch.object(type(self.app.forward_limit_call), "wait", AsyncMock()):
+            await route.turn()
+            self.assertEqual((route.got(), self.pending()), ([*range(9, 108)], [8]))
+            await route.turn()
+            self.assertEqual(route.got(), [*range(9, 208), 8])
+            await finish(route)
+        self.assertCountEqual(route.got(), range(8, 308))
+
+
+class ListenerReasons(ScanWorld):
+    async def test_a_failure_settled_by_another_task_is_forgotten(self):
+        for name in ("web", "bot"):
+            with self.subTest(route=name):
+                await self.client.stop()
+                await self.asyncSetUp()
+                self.world.rows = [single(8), single(9)]
+                route = ROUTES[name](self)
+                await route.begin()
+
+                def refuse(ids):
+                    if 8 in ids:
+                        raise UserError("send_rejected")
+
+                self.world.before = refuse
+                await route.turn()
+                scan = route.node.scan
+                self.assertEqual((scan.notice(), self.pending()), ("send_rejected", [8]))
+                self.world.before = lambda ids: None
+                manual = ROUTES["manual"](self)
+                await manual.begin()
+                await manual.turn()
+                await route.turn()
+                self.assertEqual((scan.notice(), self.pending()), (None, []))
+                self.assertCountEqual(route.got(), [8, 9])
+
+    async def test_bot_listener_that_cannot_read_says_so(self):
+        route = ROUTES["bot"](self)
+        await route.begin()
+        job = route.node.web_job = SimpleNamespace(notice=None)
+        for error, reason in ((UserError("not_found"), "listener_retry"), (None, None)):
+            polled = asyncio.Event()
+            check = bot.check_new_messages
+
+            async def once(client, node):
+                try:
+                    with patch.object(client, "get_chat", side_effect=error) if error else nullcontext():
+                        await check(client, node)
+                finally:
+                    polled.set()
+
+            with patch.object(bot, "check_new_messages", once), patch("module.bot.report_bot_status", AsyncMock()):
+                monitor = asyncio.create_task(bot.start_message_monitor())
+                await asyncio.wait_for(polled.wait(), 5)
+                await asyncio.sleep(0)
+                monitor.cancel()
+                await asyncio.gather(monitor, return_exceptions=True)
+            self.assertEqual(job.notice, reason)
+
+
+    async def test_repeated_listen_command_moves_the_status_to_the_new_reply(self):
+        route = ROUTES["bot"](self)
+        await route.begin()
+        node, command = route.node, self.command("/listen_forward https://t.me/source https://t.me/target")
+        node.is_running, node.last_edit_msg = True, "shown in the old reply"
+        self.bot.send_message.return_value = SimpleNamespace(id=77, text="")
+        with patch.object(route.owner, "monitor"):
+            await bot.set_listen_forward_msg(self.bot, command)
+        self.assertEqual(list(route.owner.listen_forward_chat.values()), [node])
+        self.assertEqual((node.reply_message_id, node.last_edit_msg), (77, ""))
+
+    async def test_new_reply_gets_the_status_even_if_the_old_one_was_being_edited(self):
+        route = ROUTES["bot"](self)
+        await route.begin()
+        node, edited = route.node, []
+
+        async def edit(chat, reply, text, **options):
+            edited.append(reply)
+            if len(edited) == 1:
+                # The command is repeated while this request is on its way.
+                node.reply_message_id, node.last_edit_msg = 77, ""
+
+        self.bot.edit_message_text = AsyncMock(side_effect=edit)
+        old = node.reply_message_id
+        for _ in range(3):
+            await md.report_bot_status(self.bot, node, True)
+        self.assertEqual(edited, [old, 77])
+
+
+class Configured(ScanWorld):
+    async def test_data_yaml_list_is_adopted_once(self):
+        self.rule(end_message_id=0, last_read_message_id=20, upload_telegram_chat_id=DST)
+        self.app.assign_app_data({"chat": [dict(chat_id="source", ids_to_retry=[8, 9])]})
+        self.world.rows = [photo(8), photo(9), single(10), single(20)]
+        route = ROUTES["upload"](self)
+        for _ in range(2):
+            await route.turn()
+            await self.reopen()
+        self.assertCountEqual(self.world.sent, [[8, 9], [20]])
+
+    async def test_ids_written_to_config_yaml_are_repeated_at_any_time(self):
+        self.world.rows = [single(5), single(8)]
+        route = ROUTES["upload"](self)
+        await route.begin()
+        await route.turn()
+        path = Path(self.app.config_file)
+        for _ in range(2):
+            await route.restart()
+            document = config_yaml().load(path)
+            document["chat"][0]["ids_to_retry"] = [5]
+            config_yaml().dump(document, path)
+            self.app.load_config()
+            await route.turn()
+            self.assertNotIn("ids_to_retry", path.read_text(encoding="utf-8"))
+        # A receipt still prevents a second copy.
+        self.assertEqual(self.world.sent, [[8], [5]])
+
+    async def test_raised_and_lowered_start(self):
+        self.world.rows = [single(i) for i in range(8, 12)]
+        route = ROUTES["download"](self)
+        await route.begin()
+        await route.turn()
+        self.assertEqual(self.app.chat_download_config["source"].last_read_message_id, 8)
+        self.world.downloads.clear()
+        await self.reopen()
+        self.rule(end_message_id=0, last_read_message_id=10)
+        await route.turn()
+        self.assertEqual(self.world.downloads, [10, 11])
+
+    async def test_other_target_is_another_task(self):
+        self.world.rows = [single(8), single(9)]
+        route = ROUTES["upload"](self)
+        await route.begin()
+
+        def lose(ids):
+            raise ConnectionError
+
+        self.world.after = lose
+        await route.turn()
+        self.assertEqual(self.pending(), [8, 9])
+        await self.reopen()
+        self.world.after = lambda ids: None
+        self.world.sent.clear()
+        self.world.targets.clear()
+        self.rule(end_message_id=0, last_read_message_id=9, upload_telegram_chat_id=SRC - 5)
+        await route.turn()
+        self.assertEqual((self.world.sent, self.world.targets), ([[9]], {SRC - 5}))
+
+    async def test_imported_album_is_judged_once(self):
+        """An old list does not know albums. Its members must not start one each."""
+        self.rule(end_message_id=0, last_read_message_id=20, download_filter="caption == 'allow'")
+        self.app.assign_app_data({"chat": [dict(chat_id="source", ids_to_retry=[8, 9])]})
+        self.world.rows, lookups = [photo(8, "no"), photo(9)], []
+        self.world.album = lambda mid: lookups.append(mid)
+        route = ROUTES["download"](self)
+        await route.turn()
+        self.assertEqual((len(lookups), self.pending()), (1, []))
+
+    async def test_given_up_ids_are_never_imported(self):
+        self.rule(end_message_id=0, last_read_message_id=20, skip_message_ids=[8])
+        self.app.assign_app_data({"chat": [dict(chat_id="source", ids_to_retry=[8, 9])]})
+        rule = self.app.chat_download_config["source"]
+        rule.node.source_id = SRC
+        progress = configured_progress(self.client, rule.node, rule, skip={8})
+        self.assertEqual([row.mid for row in progress.pending()], [9])
+
+    async def test_giving_up_in_saved_messages(self):
+        """The rule may say "me" while a command names the account."""
+        self.app.assign_config(settings(chat=[dict(chat_id="me", skip_message_ids=[8])]))
+        own = await self.client.get_chat("me")
+        self.assertEqual(self.app.skipped_ids(own), {8})
+        self.assertEqual(self.app.skipped_ids(await self.client.get_chat(SRC)), set())
+
+    async def test_giving_up_applies_to_every_rule_of_the_source(self):
+        self.world.rows = [single(8), single(9)]
+        self.app.assign_config(settings(chat=[
+            dict(chat_id="channel", last_read_message_id=8, skip_message_ids=[8]),
+            dict(chat_id=SRC, last_read_message_id=8, upload_telegram_chat_id=DST),
+        ]))
+        await self.run_config()
+        self.assertEqual((self.world.sent, set(self.world.downloads)), ([[9]], {9}))
+
+    async def test_repeated_forward_counts_what_it_skips(self):
+        """Without a count, the task would look as if it had found nothing."""
+        self.world.rows = [photo(8), photo(9), single(10), single(11)]
+        for expected in ((3, 1), (0, 4)):
+            route = ROUTES["manual"](self, skip_message_ids=[10])
+            await route.begin()
+            await route.turn()
+            node = route.node
+            self.assertEqual((node.success_forward_task, node.skip_forward_task), expected)
+            self.assertEqual(node.total_forward_task, 4)
+        self.assertCountEqual(self.world.sent, [[8, 9], [11]])
+
+    async def test_removed_listener_leaves_nothing_behind(self):
+        self.world.rows = [single(8), single(9)]
+        route = ROUTES["web"](self)
+        await route.begin()
+        self.world.before = lambda ids: (_ for _ in ()).throw(UserError("send_rejected"))
+        await route.turn()
+        self.assertEqual(self.pending(), [8, 9])
+        route.stores.remove(route.node)
+        self.assertEqual(self.pending(), [])
+        self.assertEqual(list(WebListeners(self.client).restore()), [])
+
+
+class OnePath(unittest.TestCase):
+    def test_only_the_pipeline_reads_and_only_delivery_sends(self):
+        root = Path(md.__file__).parent
+        found = {}
+        for path in [root / "media_downloader.py", *(root / "module").glob("*.py")]:
+            for node in ast.walk(ast.parse(path.read_text("utf-8"))):
+                if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+                    found.setdefault(node.func.attr, set()).add(path.name)
+        self.assertEqual(found["get_media_group"], {"pipeline.py"})
+        self.assertEqual(found["deliver"], {"user_delivery.py"})
+        # Bot and Web only look up the newest message, to start a listener after it.
+        self.assertEqual(found["history"], {"pipeline.py", "bot.py", "web_tasks.py", "user_client.py"})
+
+
+if __name__ == "__main__":
+    unittest.main()

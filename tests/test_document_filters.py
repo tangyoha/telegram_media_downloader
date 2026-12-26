@@ -33,10 +33,7 @@ class DocumentFilters(IpcFixture):
             document(10, "notes", "text/plain"),
             document(11, "notes.bin"),
         ]
-        await md.download_all_chat(self.client)
-        while not md.queue.empty():
-            await md.download_task(self.client, *md.queue.get_nowait())
-            md.queue.task_done()
+        await self.run_config()
         calls = engine.download.await_args_list
         self.assertEqual([call.args[1] for call in calls], [8, 10])
         self.assertTrue(Path(calls[0].args[4]).name.endswith("notes.v1.TxT"))

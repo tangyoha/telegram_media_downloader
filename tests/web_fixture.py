@@ -8,13 +8,15 @@ import tempfile
 import time
 from pathlib import Path
 from types import SimpleNamespace as NS
+from unittest.mock import patch
 
 from tmd_grammers import Journal
+from module import first_run
 from module.app import Application, TaskNode, TaskType
 from module.web import WebServer
 from module.web_tasks import TaskRegistry
 from module.download_stat import DownloadProgress
-from module.user_client import LoginRequired
+from module.user_client import LoginRequired, RustUserClient
 
 
 class Client:
@@ -23,22 +25,37 @@ class Client:
         self.journal = Journal(root / "test.sqlite3")
         self.journal.bind(self.me.id)
         self.signed = False
+        self.engine = self
+        self.app = NS(telegram_forward_mode="forward")
 
     async def start(self):
         if not self.signed:
             raise LoginRequired()
 
-    async def configured_chat(self, peer, role):
-        return await self.get_chat(peer)
+    configured_chat = RustUserClient.configured_chat
+
+    async def forum_topics(self, chat, *, ids=None, query="", cursor=None, **kwargs):
+        topics = [
+            dict(id=topic, title=title)
+            for topic, title in [(42, "风光摄影"), (18, "航拍与延时")]
+            if (not ids or topic in ids) and query in title
+        ]
+        if ids or query:
+            return dict(topics=topics, next=None)
+        if cursor:
+            return dict(topics=topics[1:], next=None)
+        return dict(topics=topics[:1], next="next-page")
 
     async def get_chat(self, peer):
-        pid = {"minios_news": -1001122, "archive": -1002233}.get(
+        pid = {"minios_news": -1001122, "archive": -1002233, "nature_archive": -1003344}.get(
             str(peer).removeprefix("@").lower(), peer
         )
         pid = int(pid)
         return NS(
             id=pid,
-            title="MiniOS News" if pid == -1001122 else str(pid),
+            username=None,
+            title={-1001122: "MiniOS News", -1003344: "自然影像馆"}.get(pid, str(pid)),
+            is_forum=pid == -1003344,
             is_bot=False,
             has_protected_content=False,
         )
@@ -47,9 +64,32 @@ class Client:
         return {"present": True, "post": True}
 
     async def get_messages(self, chat, mid):
-        return NS(id=mid, empty=(mid == 404))
+        if mid == 355 and chat == -1001122:
+            # Real message metadata for the filter → results → original flow.
+            from module.user_message import UserMessage
+            from tests.test_user_ipc import row
+
+            message = row(mid, "audio", chat, text="Fixture audio description")
+            message["media"]["name"] = "sample.mp3"
+            return UserMessage(message)
+        return NS(id=mid, empty=(mid == 404), chat=NS(id=chat, username=None))
 
     async def history(self, chat, **kwargs):
+        if chat == -1003344:
+            from module.user_message import UserMessage
+            from tests.test_topics import forum_row
+
+            rows = []
+            for mid, tid, name in [(301, 42, "山谷晨雾.mp4"), (302, 18, "日落延时.mp4")]:
+                dto = forum_row(mid, tid, chat=chat)
+                dto["chat"]["title"] = "自然影像馆"
+                dto["media"]["name"] = name
+                rows.append(UserMessage(dto))
+            if observe := kwargs.get("observe"):
+                observe(rows, None)
+            for message in rows:
+                yield message
+            return
         if kwargs.get("limit") == 1:
             yield NS(id=123)
 
@@ -121,6 +161,24 @@ class Pipe:
         self.process = None
 
 
+def setup_server(root: Path) -> WebServer:
+    """Serve an independent, disposable Windows first run without opening a browser."""
+    root.mkdir()
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    with patch.object(first_run, "_local_port", return_value=port):
+        first_run.prepare(root, root, {}, desktop=True)
+    app = Application(str(root / "config.yaml"), str(root / "data.yaml"), runtime=False)
+    app.load_config()
+    app.loop = asyncio.get_running_loop()
+    grant = first_run.desktop_setup(app, desktop=True)
+    grant.ticket = "a" * 43
+    server = WebServer(app, setup=grant)
+    server.controller.phase = "setup"
+    return server
+
+
 async def run(root):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -145,7 +203,32 @@ async def run(root):
         await controller.connect(client)
         if controller.stopping:
             return
-        registry = TaskRegistry(app, client, enqueue, None)
+        async def scan(client, rule, node, *, source):
+            # Use the real producer, naming logic and result ledger, with an
+            # isolated fake transfer receipt in place of Telegram and the disk.
+            import media_downloader as md
+            from module.app import DownloadStatus
+            from module.download_results import receipt
+
+            async def worker():
+                while True:
+                    msg, task_node = await md.queue.get()
+                    try:
+                        media = msg.media_info
+                        msg.download_target, _, _ = await md._get_media_meta(
+                            task_node.chat_id, msg, media, media.kind)
+                        receipt(app, task_node, msg, DownloadStatus.SuccessDownload)
+                    finally:
+                        md.queue.task_done()
+
+            md.app = app
+            # A scan waits for the receipts of the files it queued.
+            async with asyncio.TaskGroup() as group:
+                consumer = group.create_task(worker())
+                await md.download_chat_task(client, rule, node, source=source)
+                consumer.cancel()
+
+        registry = TaskRegistry(app, client, enqueue, scan)
         await registry.start()
         registry.attach(
             TaskNode(
@@ -159,8 +242,13 @@ async def run(root):
         controller.ready(registry)
 
     task = asyncio.create_task(boot())
+    desktop = setup_server(root / "desktop")
     print(
-        json.dumps(dict(url="http://127.0.0.1:" + str(port), config=str(path))),
+        json.dumps(dict(
+            url="http://127.0.0.1:" + str(port),
+            config=str(path),
+            desktop=first_run.address(desktop.controller.app, {}).rstrip("/"),
+        )),
         flush=True,
     )
     try:
@@ -204,6 +292,7 @@ async def run(root):
             elif command == "throttle":
                 attempt.pipe.events.put_nowait({"event": "flood", "seconds": 2})
     finally:
+        await asyncio.to_thread(desktop.close)
         await controller.close()
         await asyncio.gather(task, return_exceptions=True)
         await asyncio.to_thread(service.close)
@@ -213,8 +302,6 @@ async def run(root):
 
 
 if __name__ == "__main__":
-    from unittest.mock import patch
-
     with (
         tempfile.TemporaryDirectory() as folder,
         patch("module.web_settings.aligo_available", return_value=False),

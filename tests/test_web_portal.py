@@ -15,7 +15,8 @@ from module.web_login import Controller, WebError
 from module.web_security import policy
 from module.web_settings import apply_patch, settings
 from module.config_store import Conflict
-from module.config_yaml import ConfigError, config_yaml, configured_proxy
+from module.config_yaml import ConfigError, config_yaml, configured_proxy, peer_key
+from module.language import Language
 from module.user_client import LoginRequired
 
 BASE = """# keep this
@@ -249,7 +250,7 @@ class WebConfigTests(Files, unittest.TestCase):
             self.assertIn("连接上限 8", view["limits"])
             self.assertEqual(path.read_text(encoding="utf-8"), BASE + values)
 
-    def test_cursor_updates_across_source_aliases_and_reopens_with_retries(self):
+    def test_the_program_never_rewrites_the_start_of_a_chat(self):
         for source, alias in (("@ChannelA", "channela"), ("MiXeD", "@mixed"), ("self", "ME")):
             for legacy in (False, True):
                 with self.subTest(source=source, legacy=legacy):
@@ -260,32 +261,15 @@ class WebConfigTests(Files, unittest.TestCase):
                     )
                     app, path = self.make(raw)
                     rule = app.chat_download_config[source]
-                    rule.finish_task = 1
-                    for spelling, offset in ((source, 7), (alias, 9)):
-                        if spelling == alias:
-                            path.write_bytes(path.read_bytes().replace(source.encode(), alias.encode()))
-                        rule.last_read_message_id = offset
-                        app.update_config()
-                        doc = config_yaml().load(path)
-                        row = doc if legacy else doc["chat"][0]
-                        self.assertEqual(row["last_read_message_id"], offset + 1)
-                        self.assertIn(f"'{spelling}' # keep spelling", path.read_text())
+                    app.update_config()
+                    self.assertEqual(path.read_text(), raw)
+                    path.write_bytes(path.read_bytes().replace(source.encode(), alias.encode()))
+                    rule.retries_imported = True
+                    app.update_config()
                     app.load_config()
-                    self.assertEqual(app.chat_download_config[alias].ids_to_retry, [2])
-                    self.assertEqual(app.chat_download_config[alias].last_read_message_id, 10)
-
-    def test_old_single_chat_retries_survive_manual_rewind_or_scope_change(self):
-        for edit in ("last_read_message_id: 1", "last_read_message_id: 8\nlimit: 5"):
-            with self.subTest(edit=edit):
-                original = "chat_id: '@ChannelA'\nids_to_retry: [2]\nlast_read_message_id: 8\n"
-                app, path = self.make(original)
-                rule = app.chat_download_config["@ChannelA"]
-                rule.finish_task = 1
-                rule.last_read_message_id = 10
-                path.write_text(original.replace("last_read_message_id: 8", edit), encoding="utf8")
-                before = path.read_bytes()
-                app.update_config()
-                self.assertEqual(path.read_bytes(), before)
+                    self.assertIn(f"'{alias}' # keep spelling", path.read_text())
+                    self.assertEqual(app.chat_download_config[alias].ids_to_retry, [])
+                    self.assertEqual(app.chat_download_config[alias].last_read_message_id, 4)
 
     def test_channel_alias_edit_keeps_original_yaml_and_retries(self):
         for source, alias in [("ME", "self"), ("ChannelA", "@channela")]:
@@ -339,9 +323,6 @@ class WebConfigTests(Files, unittest.TestCase):
         app, path = self.make(
             BASE + "chat:\n- chat_id: 9\n  custom: keep\n- chat_id: 10\n"
         )
-        rule = app.chat_download_config[9]
-        rule.last_read_message_id = 36
-        rule.finish_task = 1
         current = settings(app)
         app.store.change(
             path,
@@ -354,22 +335,21 @@ class WebConfigTests(Files, unittest.TestCase):
             rows,
             [
                 {"chat_id": 10},
-                {"chat_id": 9, "custom": "keep", "last_read_message_id": 37},
+                {"chat_id": 9, "custom": "keep"},
             ],
         )
         current = settings(app)
-        path.write_bytes(path.read_bytes().replace(b": 37", b": 4"))
+        path.write_bytes(path.read_bytes().replace(b"custom: keep", b"custom: keep\n  last_read_message_id: 4"))
         with self.assertRaises(Conflict):
             app.store.change(path, current["revision"], lambda d: d.clear())
         app.update_config()
         self.assertEqual(config_yaml().load(path)["chat"][1]["last_read_message_id"], 4)
         app, path = self.make(BASE + "chat_id: 9\nlimit: 7\n")
-        rule = app.chat_download_config[9]
-        rule.finish_task = 1
-        rule.last_read_message_id = 6
+        app.set_language(Language.ZH)
         app.update_config()
         self.assertNotIn("chat", config_yaml().load(path))
-        self.assertEqual(config_yaml().load(path)["last_read_message_id"], 7)
+        self.assertEqual(config_yaml().load(path)["limit"], 7)
+        self.assertEqual(config_yaml().load(path)["language"], "ZH")
 
     def test_secret_free_settings_and_no_forwarding_secret_on_host_change(self):
         app, path = self.make(
@@ -469,12 +449,12 @@ class WebConfigTests(Files, unittest.TestCase):
         app.store.checkpoint(
             path,
             app.config,
-            {"-1003344": 5},
-            None,
+            "ZH",
             True,
             lambda doc: config_yaml().dump(doc, path),
         )
-        self.assertEqual(config_yaml().load(path)["chat"][1]["last_read_message_id"], 5)
+        self.assertEqual(config_yaml().load(path)["language"], "ZH")
+        self.assertNotIn("last_read_message_id", config_yaml().load(path)["chat"][1])
         rows[0]["from"] = "32"
         with self.assertRaisesRegex(ConfigError, "invalid_range"):
             apply_patch(config_yaml().load(path), {"chats": rows})
@@ -532,7 +512,8 @@ class WebConfigTests(Files, unittest.TestCase):
 
         def save():
             app.store.checkpoint(
-                path, app.config, {}, None, True, lambda d: config_yaml().dump(d, path)
+                path, app.config, None, True, lambda d: config_yaml().dump(d, path),
+                imported={peer_key(-1005566)},
             )
 
         save()

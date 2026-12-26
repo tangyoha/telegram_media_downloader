@@ -1,5 +1,6 @@
 """Filter for download"""
 
+import operator
 import re
 from datetime import datetime
 from typing import Any, Optional, Tuple
@@ -8,6 +9,17 @@ from ply import lex, yacc
 
 from utils.format import get_byte_from_str
 from utils.meta_data import MetaData, NoneObj, ReString
+
+
+_COMPARISONS = {
+    ">": operator.gt,
+    "<": operator.lt,
+    ">=": operator.ge,
+    "<=": operator.le,
+    "==": operator.eq,
+    "!=": operator.ne,
+    "=": operator.eq,  # Legacy syntax, rejected during preflight.
+}
 
 
 # pylint: disable = R0904
@@ -24,6 +36,8 @@ class BaseFilter:
         """
         self.names: dict = {}
         self.preflight = False
+        self._skipping = False
+        self.failed_clause = ""
         self.debug = debug
         # Build the lexer and parser
         self.lexer = lex.lex(module=self)
@@ -35,8 +49,9 @@ class BaseFilter:
 
     def exec(self, filter_str: str) -> Any:
         """Exec filter str"""
-        # )  #
-        # return yacc.parse(filter_str, debug=self.debug)
+        # A syntax error can interrupt a skipped branch before its reduction.
+        self._skipping = False
+        self.failed_clause = ""
         # PLY otherwise uses the lexer from the most recently created filter.
         return self.yacc.parse(filter_str, lexer=self.lexer, debug=self.debug)
 
@@ -133,23 +148,31 @@ class BaseFilter:
         ("right", "UMINUS"),
     )
 
-    def p_statement_assign(self, p):
+    def p_statement_assign(self, p: yacc.YaccProduction) -> None:
         'statement : NAME "=" expression'
         if self.preflight:
             raise ValueError("Use == for comparison")
-        return self.p_expression_eq(p)
-        # self.names[p[1]] = p[3]
+        self.p_expression_compare(p)
 
-    def p_statement_expr(self, p):
+    def p_statement_expr(self, p: yacc.YaccProduction) -> None:
         "statement : expression"
         self._output(p[1])
         p[0] = p[1]
+        # Keep the source of the first failed AND clause, never the values
+        # substituted from a message. A failed OR is one collective decision.
+        if not self.preflight and not p[0]:
+            start, end = getattr(p.slice[1], "failed_span", (None, None))
+            self.failed_clause = self.lexer.lexdata[start:end].strip()
 
-    def p_expression_binop(self, p):
+    def p_expression_binop(self, p: yacc.YaccProduction) -> None:
         """expression : expression '+' expression
         | expression '-' expression
         | expression '*' expression
         | expression '/' expression"""
+        # Missing operands propagate through arithmetic until a comparison fails.
+        if self._skipping or p[1] is None or p[3] is None:
+            p[0] = None
+            return
         self.check_type(p)
         if self.preflight and (type(p[1]) is bool or type(p[3]) is bool):
             raise ValueError("Boolean arithmetic is not supported")
@@ -165,112 +188,53 @@ class BaseFilter:
         elif p[2] == "*":
             p[0] = p[1] * p[3]
         elif p[2] == "/":
+            if not self.preflight and p[3] == 0:
+                p[0] = None
+                return
             p[0] = p[1] / p[3]
 
         self._output(f"binop {p[1]} {p[2]} {p[3]} = {p[0]}")
 
-    def p_expression_comp(self, p):
-        """expression : expression '>' expression
-        | expression '<' expression"""
-        self.check_type(p)
-        if isinstance(p[1], NoneObj) or isinstance(p[3], NoneObj):
-            p[0] = True
-            return
-
-        if p[1] is None or p[3] is None:
-            p[0] = False
-            return
-        if p[2] == ">":
-            p[0] = p[1] > p[3]
-        elif p[2] == "<":
-            p[0] = p[1] < p[3]
-
-    def p_expression_uminus(self, p):
+    def p_expression_uminus(self, p: yacc.YaccProduction) -> None:
         "expression : '-' expression %prec UMINUS"
+        if self._skipping or p[2] is None:
+            p[0] = None
+            return
         if self.preflight and type(p[2]) is bool:
             raise ValueError("Boolean arithmetic is not supported")
         p[0] = -p[2]
 
-    def p_expression_ge(self, p):
-        "expression : expression GE expression"
+    def p_expression_compare(self, p: yacc.YaccProduction) -> None:
+        """expression : expression '>' expression
+        | expression '<' expression
+        | expression GE expression
+        | expression LE expression
+        | expression EQ expression
+        | expression NE expression"""
+        if self._skipping:
+            return
         self.check_type(p)
-        if isinstance(p[1], NoneObj) or isinstance(p[3], NoneObj):
+        left, op, right = p[1], p[2], p[3]
+        if isinstance(left, NoneObj) or isinstance(right, NoneObj):
             p[0] = True
             return
 
-        if p[1] is None or p[3] is None:
+        if left is None or right is None:
             p[0] = False
             return
 
-        p[0] = p[1] >= p[3]
-        self._output(f"{p[1]} {p[2]} {p[3]} {p[0]}")
-
-    def p_expression_le(self, p):
-        "expression : expression LE expression"
-        self.check_type(p)
-        if isinstance(p[1], NoneObj) or isinstance(p[3], NoneObj):
-            p[0] = True
-            return
-
-        if p[1] is None or p[3] is None:
-            p[0] = False
-            return
-
-        p[0] = p[1] <= p[3]
-        self._output(f"{p[1]} {p[2]} {p[3]} = {p[0]}")
-
-    def p_expression_eq(self, p):
-        "expression : expression EQ expression"
-        self.check_type(p)
-        if isinstance(p[1], NoneObj) or isinstance(p[3], NoneObj):
-            p[0] = True
-            return
-
-        if p[1] is None or p[3] is None:
-            p[0] = False
-            return
-
-        if isinstance(p[3], ReString):
-            if not isinstance(p[1], str):
-                p[0] = 0
+        if op in ("==", "!=", "=") and (
+            isinstance(left, ReString) or isinstance(right, ReString)
+        ):
+            pattern, text = (left, right) if isinstance(left, ReString) else (right, left)
+            if not isinstance(text, str):
+                p[0] = False
                 return
-            p[0] = re.fullmatch(p[3].re_string, p[1], re.MULTILINE) is not None
-            self._output(f"{p[1]} {p[2]} {p[3].re_string} {p[0]}")
-        elif isinstance(p[1], ReString):
-            if not isinstance(p[3], str):
-                p[0] = 0
-                return
-            p[0] = re.fullmatch(p[1].re_string, p[3], re.MULTILINE) is not None
-            self._output(f"{p[1].re_string} {p[2]} {p[3]} {p[0]}")
+            matched = re.fullmatch(pattern.re_string, text, re.MULTILINE) is not None
+            p[0] = not matched if op == "!=" else matched
         else:
-            p[0] = p[1] == p[3]
-            self._output(f"{p[1]} {p[2]} {p[3]} {p[0]}")
-
-    def p_expression_ne(self, p):
-        "expression : expression NE expression"
-        self.check_type(p)
-        if isinstance(p[1], NoneObj) or isinstance(p[3], NoneObj):
-            p[0] = True
-            return
-
-        if p[1] is None or p[3] is None:
-            p[0] = False
-            return
-        if isinstance(p[3], ReString):
-            if not isinstance(p[1], str):
-                p[0] = 0
-                return
-            p[0] = re.fullmatch(p[3].re_string, p[1], re.MULTILINE) is None
-            self._output(f"{p[1]} {p[2]} {p[3].re_string} {p[0]}")
-        elif isinstance(p[1], ReString):
-            if not isinstance(p[3], str):
-                p[0] = 0
-                return
-            p[0] = re.fullmatch(p[1].re_string, p[3], re.MULTILINE) is None
-            self._output(f"{p[1].re_string} {p[2]} {p[3]} {p[0]}")
-        else:
-            p[0] = p[1] != p[3]
-            self._output(f"{p[1]} {p[2]} {p[3]} = {p[0]}")
+            p[0] = _COMPARISONS[op](left, right)
+        self._output(f"{left} {op} {right} = {p[0]}")
 
     def p_expression_group(self, p):
         "expression : '(' expression ')'"
@@ -288,8 +252,10 @@ class BaseFilter:
         "expression : BYTE"
         p[0] = p[1]
 
-    def p_expression_name(self, p):
+    def p_expression_name(self, p: yacc.YaccProduction) -> None:
         "expression : NAME"
+        if self._skipping:
+            return
         try:
             p[0] = self.names[p[1]]
         except Exception as e:
@@ -298,17 +264,36 @@ class BaseFilter:
             # FIXME: not support not exist name
             # p[0] = NoneObj()
 
-    def p_expression_logic(self, p):
-        """expression : expression LOR expression
-        | expression LAND expression
-        | expression OR expression
-        | expression AND expression"""
-        if self.preflight and (type(p[1]) is not bool or type(p[3]) is not bool):
+    def p_logic_guard(self, p: yacc.YaccProduction) -> None:
+        "logic_guard :"
+        # PLY reduces this empty production immediately after the operator.
+        # Save the enclosing guard on the parse stack for nested expressions.
+        p[0] = self._skipping
+        if self.preflight or self._skipping:
+            return
+        left, op = p[-2], p[-1]
+        self._skipping = bool(left) if op in ("or", "||") else not left
+
+    def p_expression_logic(self, p: yacc.YaccProduction) -> None:
+        """expression : expression LOR logic_guard expression
+        | expression LAND logic_guard expression
+        | expression OR logic_guard expression
+        | expression AND logic_guard expression"""
+        self._skipping = p[3]
+        if self._skipping:
+            return
+        if self.preflight and (type(p[1]) is not bool or type(p[4]) is not bool):
             raise ValueError("Logical operators require two comparisons")
         if p[2] in ("or", "||"):
-            p[0] = p[1] or p[3]
+            p[0] = p[1] or p[4]
         else:
-            p[0] = p[1] and p[3]
+            p[0] = p[1] and p[4]
+            if not self.preflight and not p[0]:
+                if not p[1]:
+                    start, end = getattr(p.slice[1], "failed_span", (None, None))
+                    p.slice[0].failed_span = start, end or p.lexpos(2)
+                else:
+                    p.slice[0].failed_span = p.lexpos(2) + len(p[2]), None
 
     def p_expression_string(self, p):
         "expression : STRING"
@@ -365,6 +350,12 @@ class Filter:
     def __init__(self):
         self.filter = BaseFilter()
         self._validator = None
+
+    def fields(self, expression: str) -> set[str]:
+        """Read actual identifiers without changing a running parser's input."""
+        lexer = self.filter.lexer.clone()
+        lexer.input(expression)
+        return {token.value for token in lexer if token.type == "NAME"}
 
     def validate_rule(self, expression: str) -> Tuple[bool, Optional[str]]:
         """Check a task before admission, independently of the last Telegram row."""

@@ -1,4 +1,4 @@
-# Reference for tmd-grammers 0.7.0. Copy only the options you actually need.
+# Reference for tmd-grammers 0.7.1. Copy only the options you actually need.
 # Web is opt-in. Use a generated, private management password.
 enable_web: false
 # Bridge Compose publishes only to the host loopback. Leave the bind below
@@ -38,6 +38,8 @@ chat: []
 #     last_read_message_id: 354
 #     end_message_id: 354
 #     limit: 1
+#     # Never download or forward these. Also clears unfinished records of them.
+#     skip_message_ids: [355, 356]
 #     download_filter: "id > 0"
 #     upload_telegram_chat_id: destination_channel
 save_path: ./downloads
@@ -46,7 +48,10 @@ file_formats:
   audio: [all]
   video: [all]
   document: [all]
+# To group forum files, try [chat_title, topic, media_datetime].
+# Non-forum chats skip only the topic component. Existing files stay in place.
 file_path_prefix: [chat_title, media_datetime]
+topic_folder_format: title_id  # title_id | title | id
 file_name_prefix: [message_id, file_name]
 file_name_prefix_split: " - "
 date_format: "%Y_%m"

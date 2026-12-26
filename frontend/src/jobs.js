@@ -3,6 +3,17 @@ export const pc = (j) =>
   j.total ? Math.min(j.state === 'done' ? 100 : 99.9, (j.done / j.total) * 100) : 0;
 export const actionFor = (j) => ['retry', 'resume', 'pause'].find((action) => j.actions.includes(action));
 
+export function onlySkipped(j) {
+  return (
+    j.kind === 'download' &&
+    j.state === 'done' &&
+    !j.history &&
+    !j.pendingRetry &&
+    j.completed === 0 &&
+    j.skipped > 0
+  );
+}
+
 // Older saved requests have no progress snapshot.
 export function pendingVerification(j) {
   return (
@@ -25,7 +36,10 @@ export function jobText(t, locale) {
   const stateLabels = labels('state', ['all', 'active', 'waiting', 'paused', 'failure', 'done', 'stopped']);
   const sourceLabels = { all: t('source.all'), bot: 'Bot', config: t('source.config'), web: 'Web' };
   const actions = labels('common', ['pause', 'resume', 'retry', 'stop', 'remove']);
-  const status = (j) => (j.state === 'active' ? t('state.' + j.kind) : stateLabels[j.state]);
+  function status(j) {
+    if (j.state === 'done' && j.pendingRetry > 0) return t('records.pendingRetry', { n: j.pendingRetry });
+    return j.state === 'active' ? t('state.' + j.kind) : stateLabels[j.state];
+  }
   const decimal = (digits) =>
     new Intl.NumberFormat(locale, {
       minimumFractionDigits: digits,
@@ -56,6 +70,7 @@ export function jobText(t, locale) {
   }
   function pair(j) {
     if (pendingVerification(j)) return t('tasks.verify');
+    if (onlySkipped(j)) return t('tasks.skipped', { n: j.skipped });
     if (!j.total)
       return j.files ? t('tasks.files', { done: j.completed, total: j.files }) : t('tasks.waitInfo');
     const gib = j.total >= 2048;

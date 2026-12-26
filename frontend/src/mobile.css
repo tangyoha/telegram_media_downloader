@@ -841,3 +841,77 @@
     grid-column: 3;
   }
 }
+
+/* Topic picker and archive editor */
+@media (max-width: 670px), (pointer: coarse) {
+  .arc-editor .order-item .icon-btn {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  .tp-picker .modal-content {
+    padding-inline: 17px;
+  }
+  .tp-options .tp-row {
+    min-height: 51px;
+    gap: 8px;
+  }
+  .tp-picker .modal-foot {
+    padding-inline: 16px;
+  }
+  .tp-picker .tp-selection {
+    font-size: 12px;
+    min-width: 0;
+    line-height: 1.35;
+  }
+  .tp-bulk button,
+  .tp-item,
+  .arc-append button {
+    min-height: 44px;
+  }
+  .tp-chips button {
+    min-height: 34px;
+  }
+  .tp-compose {
+    padding-inline: 10px;
+  }
+  .tp-item {
+    font-size: 13px;
+    gap: 5px;
+  }
+  .tp-archive-dialog .modal-content {
+    padding-inline: 16px;
+  }
+}
+@media (max-width: 360px) {
+  .tp-badge {
+    width: 24px;
+    height: 24px;
+  }
+  .tp-row strong,
+  .tp-row small {
+    font-size: 12px;
+  }
+  .tp-options .tp-row {
+    gap: 6px;
+  }
+  .tp-picker .modal-foot .btn {
+    min-width: 60px;
+    padding-inline: 10px;
+  }
+  .tp-peer,
+  .tp-peer > span {
+    font-size: 12px;
+  }
+  .tp-picker .modal-foot {
+    gap: 7px;
+  }
+  .tp-item b {
+    font-size: 12px;
+  }
+  .tp-archive-dialog .modal-content {
+    padding-inline: 13px;
+  }
+  .tp-compose .tp-item > svg:first-child {
+    display: none;
+  }
+}

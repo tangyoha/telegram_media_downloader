@@ -1,20 +1,34 @@
 """Python selects source rows. Only the owning Rust user may send them."""
 
+from __future__ import annotations
+
+import sqlite3
 import time
+from collections.abc import Callable, Collection
 from functools import partial
 from html.parser import HTMLParser
 from itertools import groupby
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from loguru import logger
 
-from module.app import DownloadStatus, ForwardStatus, UploadProgressStat
-from module.pyrogram_extension import set_meta_data
-from module.topic_scope import caption_key, eligible, in_source
-from module.user_client import RustUserClient, operator_can_access
-from module.user_message import UserMessage
+from module.app import DownloadStatus, ForwardStatus, TaskNode, UploadProgressStat
+from module.forum_topics import prepare_topic
+from module.pipeline import Key, RoundOver, Scan
+from module.progress import MAX_SENDS, Progress, configured_progress
+from module.pyrogram_extension import report_bot_status
+from module.topic_scope import in_source
+from module.user_client import RustUserClient, Unfinished, operator_can_access, user_problem
+from module.user_message import Chat, UserMessage
 from module.web_transfers import reserve_outputs
-from utils.meta_data import MetaData
+
+if TYPE_CHECKING:
+    from module.app import Application, ChatDownloadConfig
+
+
+# The engine submitted the request, and Telegram's answer never arrived.
+UNANSWERED = frozenset(("pending", "unknown"))
 
 
 class _Plain(HTMLParser):
@@ -102,121 +116,14 @@ def render_text(message, app, target, premium, *, limits=None):
     return text, [e for e in entities if e["length"] > 0]
 
 
-async def batches(rows, *, on_album_tail=None):
-    """Preserve consecutive album members across page boundaries, including gaps."""
-    items = []
-    async for row in rows:
-        if items and (
-            not row.media_group_id or row.media_group_id != items[0].media_group_id
-        ):
-            yield items
-            items = []
-        items.append(row)
-        if len(items) > 10:
-            raise ValueError("invalid_album")
-        if not row.media_group_id:
-            yield items
-            items = []
-    if items:
-        if on_album_tail:
-            on_album_tail(items)
-        yield items
-
-
-async def album_context(client, node, rows, *, local_download=False):
-    """Only a local read may use a protected sibling's existing caption."""
-    group = rows[0].media_group_id
-    if not group:
-        return None
-    source = node.source_id or node.chat_id
-    album = await client.get_media_group(source, rows[0].id)
-    if any(
-        not isinstance(m, UserMessage)
-        or m.chat.id != source
-        or m.media_group_id != group
-        for m in album
-    ):
-        raise ValueError("invalid_album")
-    known = {m.id: m for m in album}
-    if len(known) != len(album) or any(
-        m.id not in known
-        or known[m.id].media_group_id != group
-        or known[m.id].edit_timestamp != m.edit_timestamp
-        or caption_key(source, known[m.id]) != caption_key(source, m)
-        for m in rows
-    ):
-        raise ValueError("source_changed")
-    if node.listener_cursor is not None and node.web_origin != "web":
-        # The Web poller uses a monotonic hold on the stream tail instead.
-        # A live album can be observed before the sender finishes publishing
-        # it. Re-read on the next poll without consuming even its first row.
-        # Historical albums may be split by ordinary messages. Only send
-        # rows actually read in this batch, preserving the intervening cursor.
-        if time.time() - max(m.date.timestamp() for m in album) < 10:
-            raise ValueError("album_pending")
-    key = caption_key(source, rows[0])
-    if any(caption_key(source, m) != key for m in rows):
-        raise ValueError("invalid_album")
-    return next(
-        (
-            m for m in album
-            if eligible(node, m)
-            and (not m.has_protected_content or (
-                local_download and not node.upload_telegram_chat_id
-            ))
-            and caption_key(source, m) == key and m.caption
-        ),
-        None,
-    )
-
-
-def selected(app, node, rows, context=None):
-    """Validate membership before deriving or caching a shared caption."""
-    rows = [row for row in rows if eligible(node, row)]
-    if not rows:
-        return []
-    source = node.source_id or node.chat_id
-    group = rows[0].media_group_id
-    album_caption = None
-    if group:
-        key = caption_key(source, rows[0])
-        if any(
-            m.media_group_id != group or caption_key(source, m) != key for m in rows
-        ):
-            raise ValueError("invalid_album")
-        if context is not None and (
-            not eligible(node, context)
-            or context.has_protected_content
-            or context.media_group_id != group
-            or caption_key(source, context) != key
-        ):
-            raise ValueError("invalid_album_context")
-        album_caption = (context.caption if context else None) or next(
-            (m.caption for m in rows if m.caption and not m.has_protected_content),
-            None,
-        )
-        if album_caption:
-            app.set_caption_name(caption_key(node.chat_id, rows[0]), group, album_caption)
-    result = []
-    for row in rows:
-        caption = row.caption or album_caption or row.text or ""
-        if app.is_match_advertisement(caption) or (
-            album_caption and app.is_match_advertisement(album_caption)
-        ):
-            continue
-        meta = MetaData()
-        set_meta_data(meta, row, caption)
-        if not app.exec_filter(node, meta):
-            continue
-        if row.has_protected_content or node.has_protected_content:
-            raise ValueError("content_protected")
-        result.append(row)
-    return result
-
-
 def _family(row):
     kind = row.media_info.kind if row.media_info else "text"
     return "visual" if kind in ("photo", "video") else kind
+
+
+def families(rows: list[UserMessage]) -> list[list[UserMessage]]:
+    """Split a batch the way Telegram requires it to be sent."""
+    return [list(batch) for _, batch in groupby(rows, _family)]
 
 
 def member(client, app, message, target, mode):
@@ -248,48 +155,154 @@ def member(client, app, message, target, mode):
     )
 
 
-class DeliveryNotStarted(ValueError):
-    """The caller stopped before the first delivery request was submitted."""
+class RouteRefused(ValueError):
+    """This source or target allows no sending at all, whatever the message."""
 
 
-async def send_selected(client, app, node, rows, mode):
-    """A failed or ambiguous send propagates to its producer without a retry."""
-    if not isinstance(client, RustUserClient) or node.upload_user is not client:
-        raise ValueError("wrong_user_client")
-    reply = node.reply_to_message
-    target = reply.chat.id if reply else node.upload_telegram_chat_id
-    source = node.source_id or node.chat_id
-    if type(target) is not int or type(source) is not int:
-        raise ValueError("unresolved_peer")
-    if node.bot and (
-        not operator_can_access(source, node.from_user_id, client.me.id)
-        or not operator_can_access(target, node.from_user_id, client.me.id)
-    ):
-        raise ValueError("invalid_delivery_peer")
-    if node.has_protected_content or any(
-        not isinstance(row, UserMessage)
-        or row.chat.id != source
-        or not in_source(node, row)
-        or row.has_protected_content
-        for row in rows
-    ):
-        raise ValueError("content_protected")
+class DeliveryScan(Scan):
+    """Copy or forward. The only code that asks the engine to send."""
 
-    def stopped():
-        return node.is_stop_transmission or not app.is_running
+    forwarding = True
 
-    for index, (_, batch) in enumerate(groupby(rows, _family)):
-        group = list(batch)
+    def __init__(self, *args, mode: str, **options) -> None:
+        super().__init__(*args, **options)
+        node = self.node
+        if node.upload_user is not self.client:
+            raise ValueError("wrong_user_client")
+        reply = node.reply_to_message
+        self.mode = mode
+        self.target = reply.chat.id if reply else node.upload_telegram_chat_id
+        self.route = dict(topic=node.topic_id or None, reply=reply.id if reply else None)
+        if type(self.target) is not int or type(self.source) is not int:
+            raise ValueError("unresolved_peer")
+        if node.bot and not all(
+            operator_can_access(peer, node.from_user_id, self.client.me.id) for peer in (self.source, self.target)
+        ):
+            raise ValueError("invalid_delivery_peer")
+        if node.has_protected_content:
+            raise ValueError("content_protected")
+        self._unanswered = 0
+
+    def _states(self, ids: Collection[int]) -> dict[int, str]:
+        return self.client.journal.member_states(self.source, self.target, sorted(ids), **self.route)
+
+    def _delivered(self, ids: Collection[int]) -> set[int]:
+        return {mid for mid, state in self._states(ids).items() if state == "confirmed"}
+
+    def _list(self, rows: Collection[UserMessage], following: int | None = None) -> set[int]:
+        """Count what a page shows but needs no work as skipped."""
+        new = {row.id for row in rows} - self._ahead
+        listed = super()._list(rows, following)
+        if following is not None and (skipped := len(new - listed)):
+            self.node.stat_forward(ForwardStatus.SkipForward, skipped)
+        return listed
+
+    async def once(self) -> None:
+        self._unanswered = 0
+        await super().once()
+
+    def problem(self) -> str | None:
+        if any(self._in_range(row.mid) and row.sends >= MAX_SENDS for row in self.progress.pending()):
+            return "send_unknown"
+        return super().problem()
+
+    def notice(self, error: Exception | None = None) -> str | None:
+        """What a listener shows after a round, or after the error that ended it."""
+        if isinstance(error, RouteRefused):
+            return str(error)
+        if error:
+            return self.problem() or "listener_retry"
+        return self.problem() or ("album_pending" if self.node.missing_album_ids else None)
+
+    def _report(self) -> None:
+        super()._report()
+        # Show how many are unfinished now, not how many attempts have failed.
+        node = self.node
+        node.total_forward_task += len(node.pending_retry_ids) - node.failed_forward_task
+        node.failed_forward_task = len(node.pending_retry_ids)
+
+    async def _refuse(self, row: UserMessage, reason: str, clause: str) -> None:
+        self.node.stat_forward(ForwardStatus.SkipForward)
+
+    async def _start(self, key: Key, rows: list[UserMessage]) -> None:
+        for group in families(rows):
+            await self._send(group, self.mode)
+        if self.node.bot:
+            await report_bot_status(self.node.bot, self.node)
+
+    async def _send(self, rows: list[UserMessage], mode: str) -> None:
+        """Send one group and settle each member by its receipt."""
+        ids = [row.id for row in rows]
         try:
-            requests = [member(client, app, row, target, mode) for row in group]
-        except ValueError:
-            node.stat_forward(ForwardStatus.FailedForward, len(group))
+            requests = self._requests(rows, mode)
+        except Exception as exc:
+            await self._refused(rows, mode, exc)
+            return
+        try:
+            result = await self._deliver(rows, requests, mode)
+        except sqlite3.Error:
             raise
+        except Exception as exc:
+            if self.stopped():
+                raise
+            confirmed = self._delivered(ids)
+            for mid in confirmed:
+                self.node.stat_forward(ForwardStatus.SuccessForward)
+                self.settle(mid, True)
+            rows = [row for row in rows if row.id not in confirmed]
+            if user_problem(exc) != "send_unknown":
+                self._unanswered = 0
+                await self._refused(rows, mode, exc)
+                return
+            for row in rows:
+                self.settle(row.id, False, "send_unknown")
+            # Two in a row suggest a broken connection. Do not risk a third.
+            self._unanswered += 1
+            if self._unanswered > 1:
+                raise RoundOver("send_unknown") from exc
+            return
+        self._unanswered = 0
+        self.node.stat_forward(
+            ForwardStatus.SkipForward if result["duplicate"] else ForwardStatus.SuccessForward, len(rows)
+        )
+        for mid in ids:
+            self.settle(mid, True)
+
+    async def _refused(self, rows: list[UserMessage], mode: str, exc: Exception) -> None:
+        """These messages certainly did not arrive."""
+        code = user_problem(exc)
+        if code == "flood_wait":
+            await self._cool_down()
+        elif code not in ("write_forbidden", "send_not_sent") and len(rows) > 1:
+            # One refused member must not hold back the others.
+            for row in rows:
+                await self._send([row], mode)
+            return
+        for row in rows:
+            self.settle(row.id, False, code)
+        if code == "write_forbidden":
+            raise RoundOver(code) from exc
+
+    async def _cool_down(self) -> None:
+        status = await self.client.engine.status()
+        await self.node.wait_retry(min(status.get("cooldown_ms") or 0, 300_000) / 1000)
+
+    def _requests(self, rows: list[UserMessage], mode: str) -> list[dict]:
+        if any(
+            not isinstance(row, UserMessage) or row.chat.id != self.source
+            or not in_source(self.node, row) or row.has_protected_content
+            for row in rows
+        ):
+            raise ValueError("content_protected")
+        return [member(self.client, self.app, row, self.target, mode) for row in rows]
+
+    async def _deliver(self, rows: list[UserMessage], requests: list[dict], mode: str) -> dict:
+        client, app, node = self.client, self.app, self.node
         await node.wait_resume()
         await app.forward_limit_call.wait(node)
         await node.wait_resume()
         start = time.time()
-        names = {r.id: Path(r.receipt.path).name for r in group if r.receipt}
+        names = {r.id: Path(r.receipt.path).name for r in rows if r.receipt}
 
         def progress(event):
             mid = event["message_id"]
@@ -307,153 +320,139 @@ async def send_selected(client, app, node, rows, mode):
             )
 
         cleanup = mode == "upload" and app.after_upload_telegram_delete is True
-        paths = [r.receipt.path for r in group] if cleanup else []
+        paths = [r.receipt.path for r in rows] if cleanup else []
         try:
             async with reserve_outputs(app, node, paths):
-                if stopped():
-                    if index == 0:
-                        raise DeliveryNotStarted("cancelled")
+                if self.stopped():
                     raise ValueError("cancelled")
-                if node.before_delivery:
-                    node.before_delivery(node)
-                receipt = await client.engine.deliver(
-                    client.journal,
-                    source,
-                    target,
-                    requests,
-                    mode=mode,
-                    reply=reply.id if reply else None,
-                    topic=node.topic_id or None,
-                    source_topic=node.source_topic_id,
-                    progress=progress,
-                    cancelled=stopped,
-                    cleanup=cleanup,
-                )
+                # Saved first. An interruption must not hide a possible send.
+                ids = [row.id for row in rows]
+                self.progress.count_send(ids, 1)
+                try:
+                    receipt = await client.engine.deliver(
+                        client.journal,
+                        self.source,
+                        self.target,
+                        requests,
+                        mode=mode,
+                        source_topic=node.source_topic_id,
+                        progress=progress,
+                        cancelled=self.stopped,
+                        cleanup=cleanup,
+                        retry=True,
+                        **self.route,
+                    )
+                except sqlite3.Error:
+                    # The receipt was not saved. The message may have been sent.
+                    raise
+                except BaseException as exc:
+                    # An earlier attempt may be unanswered as well. The error tells about this one.
+                    lost = (
+                        user_problem(exc) == "send_unknown" if isinstance(exc, Exception)
+                        else UNANSWERED.intersection(self._states(ids).values())
+                    )
+                    if not lost:
+                        self.progress.count_send(ids, -1)
+                    raise
             if receipt["retained"]:
                 logger.warning(
                     "Retained {} local files after confirmed delivery",
                     len(receipt["retained"]),
                 )
-            node.stat_forward(
-                ForwardStatus.SkipForward
-                if receipt["duplicate"]
-                else ForwardStatus.SuccessForward,
-                len(group),
-            )
-        except DeliveryNotStarted:
-            raise
-        except Exception:
-            node.stat_forward(ForwardStatus.FailedForward, len(group))
-            raise
+            return receipt
         finally:
-            for row in group:
+            for row in rows:
                 node.upload_stat_dict.pop(row.id, None)
 
 
-async def select_batch(client, app, node, rows):
-    # Keep all in-scope rows for the listener's incomplete-album check.
-    scoped = [row for row in rows if in_source(node, row)]
-    if not scoped:
-        return []
-    context = await album_context(client, node, scoped)
-    return selected(app, node, scoped, context)
+class UploadScan(DeliveryScan):
+    """Download the files of one album, then send them as new messages."""
+
+    def __init__(self, *args, download: Callable, save_text: Callable, **options) -> None:
+        super().__init__(*args, mode="upload", **options)
+        self.download, self.save_text = download, save_text
+
+    async def _fetch(self, row: UserMessage) -> bool | None:
+        """Return whether the message can be sent, or None if there is nothing to send."""
+        client, app, node = self.client, self.app, self.node
+        if row.media:
+            start = partial(self.download, client, row, app.media_types, app.file_formats, node)
+            transfers = getattr(app, "web_transfers", None)
+            result = await transfers.submit(node, start) if transfers is not None else await start()
+            state = result[0] if result else DownloadStatus.FailedDownload
+        else:
+            state = DownloadStatus.SkipDownload
+            if row.text and app.enable_download_txt:
+                await prepare_topic(client, app, node, row, reserve=True)
+                state, _ = await self.save_text(app, node.chat_id, row)
+        if state not in (DownloadStatus.SuccessDownload, DownloadStatus.SkipDownload):
+            return False
+        if state is DownloadStatus.SuccessDownload:
+            app.total_download_task += 1
+        return True if row.receipt or not row.media else None
+
+    async def _start(self, key: Key, rows: list[UserMessage]) -> None:
+        ready, failed = [], {}
+        for row in rows:
+            await self.node.wait_resume()
+            if self.stopped():
+                return
+            try:
+                found = await self._fetch(row)
+            except Exception as exc:
+                if self.stopped():
+                    return
+                logger.warning("Download for upload failed ({})", user_problem(exc))
+                found, failed[row.id] = False, user_problem(exc)
+            if self.stopped():
+                return
+            if found:
+                ready.append(row)
+            elif found is None:
+                self.node.stat_forward(ForwardStatus.SkipForward)
+                self.settle(row.id, True)
+            else:
+                failed.setdefault(row.id, "download_failed")
+        if failed and not self._last_try(key):
+            # Keep the album together while another attempt may complete it.
+            failed.update((row.id, "download_failed") for row in ready)
+            ready = []
+        for mid, code in failed.items():
+            self.settle(mid, False, code)
+        for group in families(ready):
+            await self._send(group, "upload" if group[0].media else "copy")
 
 
-async def forward_batch(client, app, node, rows):
-    items = await select_batch(client, app, node, rows)
-    if len(items) < len(rows):
-        node.stat_forward(ForwardStatus.SkipForward, len(rows) - len(items))
-    if items:
-        await send_selected(
-            client, app, node, items, node.listener_mode or app.telegram_forward_mode
-        )
+async def forward_range(
+    client: RustUserClient, app: Application, node: TaskNode, source: Chat, mode: str
+) -> None:
+    """A manual forward. It is not continued after a restart."""
+    scan = DeliveryScan(
+        client, app, node, Progress.temporary(node.start_offset_id), mode=mode, skip=app.skipped_ids(source)
+    )
+    if await scan.run():
+        raise Unfinished(scan.problem() or scan.unreadable())
 
 
-async def run_upload_history(client, app, node, rule, download, save_text):
-    """Process a bounded group in order. Only advance after its business outcome."""
+async def run_upload_history(
+    client: RustUserClient, app: Application, node: TaskNode, rule: ChatDownloadConfig,
+    download: Callable, save_text: Callable, skip: Collection[int] = (),
+) -> None:
+    """Continue one configured route from its saved position."""
     if node.bot:
         raise ValueError("unexpected_bot_upload")
     dest = await client.configured_chat(node.upload_telegram_chat_id, "target")
     if dest.id in (node.source_id, 777000) or dest.is_bot:
         raise ValueError("invalid_upload_target")
-    if node.has_protected_content or node.source_id == 777000:
+    if node.source_id == 777000:
         raise ValueError("content_protected")
     node.upload_user = client
     node.upload_telegram_chat_id = dest.id
     node.download_filter = rule.download_filter
-    rule.node = node
-    transfers = getattr(app, "web_transfers", None)
-
-    async def stopped():
-        await node.wait_resume()
-        return node.is_stop_transmission or not app.is_running
-
-    async def retry_rows():
-        ids = sorted(i for i in set(rule.ids_to_retry) if i < node.start_offset_id)
-        for start in range(0, len(ids), 128):
-            for item in await client.get_messages(
-                node.source_id, ids[start : start + 128]
-            ):
-                yield item
-
-    async def scan():
-        async for row in client.history(
-            node.source_id,
-            cursor=rule.last_read_message_id,
-            end=node.end_offset_id,
-            limit=node.limit,
-        ):
-            if not app.need_skip_message(rule, row.id):
-                yield row
-
-    for stream in (retry_rows(), scan()):
-        async for rows in batches(stream):
-            await node.wait_resume()
-            if node.is_stop_transmission or not app.is_running:
-                return
-            chosen = await select_batch(client, app, node, rows)
-            states = {row.id: DownloadStatus.SkipDownload for row in rows}
-            ready = []
-            for row in chosen:
-                if await stopped():
-                    return
-                state = DownloadStatus.SkipDownload
-                if row.media:
-                    start = partial(
-                        download, client, row, app.media_types, app.file_formats, node
-                    )
-                    result = (
-                        await transfers.submit(node, start)
-                        if transfers is not None
-                        else await start()
-                    )
-                    if result is None or await stopped():
-                        return
-                    state, _ = result
-                elif row.text and app.enable_download_txt:
-                    state, _ = await save_text(app, node.chat_id, row)
-                if state not in (
-                    DownloadStatus.SuccessDownload,
-                    DownloadStatus.SkipDownload,
-                ):
-                    raise ValueError("download_incomplete")
-                states[row.id] = state
-                if row.receipt or not row.media:
-                    ready.append(row)
-            if await stopped():
-                return
-            if ready:
-                try:
-                    await send_selected(
-                        client, app, node, ready, "upload" if ready[0].media else "copy"
-                    )
-                except DeliveryNotStarted:
-                    return
-            for row in rows:
-                node.download_status[row.id] = states[row.id]
-                app.set_download_id(node, row.id, states[row.id])
-            # A restart must never mistake an accepted upload for an ordinary
-            # download retry (especially after optional local cleanup).
-            app.update_config()
-    rule.need_check = True
+    scan = UploadScan(
+        client, app, node, configured_progress(client, node, rule, skip=skip),
+        download=download, save_text=save_text, skip=skip,
+    )
+    if await scan.run() and (code := scan.problem()):
+        raise Unfinished(code)
     node.is_running = True

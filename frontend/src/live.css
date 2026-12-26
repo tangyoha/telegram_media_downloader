@@ -79,9 +79,6 @@
   display: grid;
   place-items: center;
 }
-.auth-unlock .offline {
-  margin-top: 28px;
-}
 .network-notice,
 .change-notice {
   border-radius: 12px;
