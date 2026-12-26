@@ -699,7 +699,9 @@ async def download_media(
             except Exception:
                 # Ignore probe or scheduling errors, but propagate cancellation.
                 pass
-            # A pause or stop may have arrived during the filesystem query.
+            # A fast executor result can resume inline before the loop runs
+            # pause or stop callbacks queued during the filesystem query.
+            await asyncio.sleep(0)
             await wait_for_transfer(node)
             for role, free in available.items():
                 if not node.is_stop_transmission and free < media_size:
