@@ -621,6 +621,33 @@ class ListenerReasons(ScanWorld):
 
 
 class Configured(ScanWorld):
+    async def test_recovered_legacy_retries_obey_the_date_filter_after_restart(self):
+        """Unavailable retries must not bypass the filter when they reappear (#155)."""
+        route = ROUTES["download"](
+            self, download_filter="message_date >= 2024-03-01 00:00:00"
+        )
+        await route.begin()
+        legacy = Path(self.app.app_data_file)
+        previous = "chat:\n- chat_id: source\n  ids_to_retry: [5, 6]\n"
+        legacy.write_text(previous, encoding="utf-8")
+        self.app.load_config()
+        before, after = 1670000000, 1726358400  # December 2022 and September 2024
+        self.world.rows = [single(8, date=after)]
+        await route.turn()
+        self.assertEqual((route.got(), self.position(), self.pending()), ([8], 9, [5, 6]))
+
+        await route.restart()
+        self.world.rows[:0] = [single(5, date=before), single(6, date=after)]
+        await route.turn()
+        self.assertEqual((route.got(), self.position(), self.pending()), ([8, 6], 9, []))
+
+        # The old list is still on disk. An empty restart must not import it again.
+        self.assertEqual(legacy.read_text(encoding="utf-8"), previous)
+        await route.restart()
+        await route.turn()
+        self.engine.messages.assert_not_awaited()
+        self.assertEqual((route.got(), self.position(), self.pending()), ([8, 6], 9, []))
+
     async def test_data_yaml_list_is_adopted_once(self):
         self.rule(end_message_id=0, last_read_message_id=20, upload_telegram_chat_id=DST)
         self.app.assign_app_data({"chat": [dict(chat_id="source", ids_to_retry=[8, 9])]})
