@@ -66,6 +66,23 @@ class BotCooldownTests(IpcFixture):
             [(8, OWNER), (9, OWNER), (8, OWNER + 1)],
         )
 
+    async def test_mixed_lookups_release_the_dispatcher_for_stop(self):
+        await self.submit("https://t.me/source/8")
+        await asyncio.wait_for(self.resolving.wait(), 1)
+        self.engine.cooldown_seconds = 42
+        for callback, text in (
+            (bot.get_info, "/get_info https://t.me/source/8"),
+            (bot.download_from_bot, "/download https://t.me/source 8 9"),
+            (bot.stop, "/stop"),
+        ):
+            handler = self.instance.message_handler(callback, bot.pyrogram.filters.text)
+            message = self.command(text)
+            message.chat = message.from_user
+            await asyncio.wait_for(handler.callback(self.bot, message), 1)
+        self.assertIn("reply_markup", self.bot.send_message.await_args.kwargs)
+        self.assertEqual(len(self.instance.producers), 3)
+        self.assertTrue(md.queue.empty())
+
     async def test_stop_during_lookup_cancels_query_without_enqueuing(self):
         await self.submit("https://t.me/source/8")
         await asyncio.wait_for(self.resolving.wait(), 1)

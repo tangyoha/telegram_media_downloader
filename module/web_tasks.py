@@ -297,7 +297,7 @@ class TaskRegistry:
         self.closing = False
 
     @property
-    def cooldown_seconds(self):
+    def cooldown_seconds(self) -> int:
         return getattr(getattr(self.client, "engine", None), "cooldown_seconds", 0)
 
     def attach(self, node, source, request=None):
@@ -467,6 +467,9 @@ class TaskRegistry:
             if n.total_forward_task == 0:
                 raise ValueError("message_unavailable")
             n.web_done = True
+        except asyncio.CancelledError:
+            if not n.is_stop_transmission:
+                raise
         except Exception as exc:
             if n.is_stop_transmission or self.closing or not self.app.is_running:
                 return
@@ -674,7 +677,7 @@ class TaskRegistry:
                 job.forget_download()
                 node.stop_transmission()
                 # A pending link lookup has no transfer cancellation callback yet.
-                if job.kind == "download" and job.runner and self.cooldown_seconds:
+                if job.kind == "download" and job.runner:
                     job.runner.cancel()
             job.error = None
         elif job.kind == "listen" and job.source == "web":

@@ -69,7 +69,7 @@ def check_bot_profile(app):
 class _LinkTask(TaskNode):
     """A single link can be stopped before its message is available."""
 
-    def __init__(self, bot, message, link: Link):
+    def __init__(self, bot: "DownloadBot", message: types.Message, link: Link) -> None:
         super().__init__(
             link.group_id, from_user_id=message.from_user.id, limit=1,
             bot=bot.bot, task_id=bot.gen_task_id(), replay_message="Direct download...",
@@ -79,12 +79,12 @@ class _LinkTask(TaskNode):
         self.lookup = asyncio.current_task()
         self.reply_lock = asyncio.Lock()
 
-    def stop_transmission(self):
+    def stop_transmission(self) -> None:
         super().stop_transmission()
         if self.lookup:
             self.lookup.cancel()
 
-    async def announce(self, seconds: int):
+    async def announce(self, seconds: int) -> None:
         # The progress loop and a completing lookup can both need the first reply.
         async with self.reply_lock:
             if self.reply_message_id or not self.lookup or self.is_stop_transmission:
@@ -160,14 +160,17 @@ class DownloadBot:
             task = asyncio.create_task(run(client, message))
             self.producers.add(task)
             task.add_done_callback(self.producers.discard)
-            # Link lookups may wait for a long account-wide cooldown. Keep the
-            # Pyrogram dispatcher free for more links and /stop.
-            if callback is download_from_link:
-                await asyncio.sleep(0)  # Register the link before the next command.
+            # All user-account lookups may share a long wait. Leave the
+            # Pyrogram dispatcher free for /stop and its menu callbacks.
+            if callback in (
+                download_from_link, download_from_bot, get_info,
+                forward_messages, set_listen_forward_msg, forward_to_comments,
+            ):
+                await asyncio.sleep(0)  # Let the command register before the next one.
             else:
                 await task
 
-        async def run(client, message):
+        async def run(client: pyrogram.Client, message: types.Message) -> None:
             try:
                 await callback(client, message)
                 self.completed_commands += 1

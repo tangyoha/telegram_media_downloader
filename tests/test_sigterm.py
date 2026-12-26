@@ -18,7 +18,7 @@ from module.web_login import Controller
 from tests.web_fixture import Client
 
 
-def _interrupt_scan(root, during_start=False):
+def _interrupt_scan(root, startup=None):
     """Run only in the child so a missing handler cannot kill the test runner."""
     cfg, data = root / "config.yaml", root / "data.yaml"
     app = Application(str(cfg), str(data))
@@ -43,7 +43,7 @@ def _interrupt_scan(root, during_start=False):
         node.record_download(9, DownloadStatus.Downloading)
         await interrupt()
 
-    if during_start:
+    if startup == "user":
         client.start = interrupt
         client.engine = SimpleNamespace(cooldown_seconds=600)
 
@@ -54,6 +54,10 @@ def _interrupt_scan(root, during_start=False):
         stack.enter_context(patch.object(md, "app", app))
         stack.enter_context(patch.object(md, "create_user_client", return_value=client))
         stack.enter_context(patch.object(md, "download_chat_task", scan))
+        if startup == "bot":
+            app.bot_token, app.api_id, app.api_hash = "fixture", 1, "fixture"
+            client.engine = SimpleNamespace(cooldown_seconds=600)
+            stack.enter_context(patch.object(md, "start_download_bot", lambda *args: interrupt()))
         web = stack.enter_context(patch.object(md, "init_web"))
         web.return_value.controller = Controller(app)
         stack.enter_context(patch.object(md.first_run, "announce"))
@@ -69,23 +73,25 @@ def _interrupt_scan(root, during_start=False):
 
 
 class StopCheckpointTests(unittest.TestCase):
-    def test_sigterm_interrupts_web_startup_during_a_saved_wait(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            (Path(tmp) / "config.yaml").write_text(
-                "enable_web: true\nweb_login_secret: test-only\n", encoding="utf-8"
-            )
-            result = subprocess.run(
-                [
-                    sys.executable, "-c",
-                    "from tests.test_sigterm import _interrupt_scan, Path, sys; "
-                    "_interrupt_scan(Path(sys.argv[1]), during_start=True)",
-                    tmp,
-                ],
-                cwd=Path(__file__).resolve().parents[1],
-                capture_output=True,
-                timeout=15,
-            )
-            self.assertEqual(result.returncode, 0, result.stderr.decode(errors="replace"))
+    def test_sigterm_interrupts_startup_during_a_cooldown(self):
+        for web, stage in [(True, "user"), (True, "bot"), (False, "bot")]:
+            with self.subTest(web=web, stage=stage), tempfile.TemporaryDirectory() as tmp:
+                (Path(tmp) / "config.yaml").write_text(
+                    f"enable_web: {str(web).lower()}\nweb_login_secret: test-only\n",
+                    encoding="utf-8",
+                )
+                result = subprocess.run(
+                    [
+                        sys.executable, "-c",
+                        "from tests.test_sigterm import _interrupt_scan, Path, sys; "
+                        "_interrupt_scan(Path(sys.argv[1]), startup=sys.argv[2])",
+                        tmp, stage,
+                    ],
+                    cwd=Path(__file__).resolve().parents[1],
+                    capture_output=True,
+                    timeout=15,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr.decode(errors="replace"))
 
     def test_sigterm_saves_cursor_and_retries(self):
         for web in (False, True):
