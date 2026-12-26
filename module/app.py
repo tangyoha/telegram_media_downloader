@@ -796,18 +796,18 @@ class Application:
             ):
                 raise ConfigError("Invalid history range or limit")
 
-        for peer, ids in self._listed_retries(_config, rows).items():
+        for peer, ids in self._listed_retries(_config, rows, "config.yaml").items():
             self.chat_download_config[peer].ids_to_retry = ids
         # Do not mutate the caller's raw YAML.
         self.config = copy.deepcopy(_config)
         self.store.bind(self.config_file, _config)
         return True
 
-    def _listed_retries(self, document: dict, rows: list[dict]) -> dict[int | str, list[int]]:
+    def _listed_retries(self, document: dict, rows: list[dict], name: str) -> dict[int | str, list[int]]:
         """The ids_to_retry of each chat in one file. A top-level list belongs to the only chat."""
         top = retry_ids(document.get("ids_to_retry", []))
         if top and len(self.chat_download_config) != 1:
-            raise ConfigError("Move top-level ids_to_retry into the matching data.yaml chat entry")
+            raise ConfigError(f"Move top-level ids_to_retry into the matching {name} chat entry")
         listed = {peer_key(row["chat_id"]): retry_ids(row.get("ids_to_retry", [])) for row in rows}
         return {peer: sorted(listed.get(peer_key(peer), set()) | top) for peer in self.chat_download_config}
 
@@ -815,7 +815,7 @@ class Application:
         if not isinstance(app_data, dict):
             raise ConfigError("Expected a YAML mapping in data.yaml")
         rows = checked_rows(app_data.get("chat", []))
-        for peer, ids in self._listed_retries(app_data, rows).items():
+        for peer, ids in self._listed_retries(app_data, rows, "data.yaml").items():
             self.chat_download_config[peer].old_retries = ids
         by_peer = {peer_key(row["chat_id"]): row for row in rows}
         for peer, rule in self.chat_download_config.items():

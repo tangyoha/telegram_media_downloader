@@ -221,7 +221,7 @@ class DeliveryScan(Scan):
         node.total_forward_task += len(node.pending_retry_ids) - node.failed_forward_task
         node.failed_forward_task = len(node.pending_retry_ids)
 
-    async def _refuse(self, row: UserMessage, reason: str) -> None:
+    async def _refuse(self, row: UserMessage, reason: str, clause: str) -> None:
         self.node.stat_forward(ForwardStatus.SkipForward)
 
     async def _start(self, key: Key, rows: list[UserMessage]) -> None:
@@ -431,9 +431,7 @@ async def forward_range(
         client, app, node, Progress.temporary(node.start_offset_id), mode=mode, skip=app.skipped_ids(source)
     )
     if await scan.run():
-        raise Unfinished(
-            scan.problem() or ("album_incomplete" if node.missing_album_ids else "message_unavailable")
-        )
+        raise Unfinished(scan.problem() or scan.unreadable())
 
 
 async def run_upload_history(

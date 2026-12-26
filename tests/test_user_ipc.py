@@ -802,7 +802,7 @@ class UserTests(IpcFixture):
         ]
         await bot.check_new_messages(self.client, node)
         self.assertEqual((node.listener_cursor, self.pending()), (6, [4, 6]))
-        self.assertEqual(e.cursors[:2], [(SRC, 0, 0, False, 1), (SRC, 1, 0, True, 0)])
+        self.assertEqual(e.cursors[:2], [(SRC, 0, 0, False, 1), (SRC, 1, 0, True, Scan.ROUND)])
         await bot.stop_download_bot()
         await self.client.stop()
         second = await self.connected()

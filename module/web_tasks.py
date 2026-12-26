@@ -11,8 +11,8 @@ from pathlib import Path
 from loguru import logger
 
 from module.app import ChatDownloadConfig, DownloadStatus, TaskNode, TaskType
-from module.pipeline import single_allowed, single_caption
-from module.download_results import begin_history, receipt
+from module.pipeline import single_caption, single_refusal
+from module.download_results import begin_history, receipt, rejected
 from module.task_history import TaskHistory
 from module.web_history import history_request, topic_request
 from module.forum_topics import archive_spec, prepare_topic, valid_archive
@@ -208,7 +208,8 @@ class Job:
         if self.kind == "listen":
             return "active" if n.listener_cursor is not None else "waiting"
         if finished:
-            if n.scan_error or n.failed_download_task or n.failed_forward_task:
+            # A forward reports its problem itself. Unreadable messages only wait.
+            if n.scan_error or n.failed_download_task:
                 return "failure"
             if (
                 self.source == "web"
@@ -330,7 +331,7 @@ class Job:
             kind=self.kind,
             state=state,
             actions=self.actions(state),
-            error=failure or self.notice or ("stats_unavailable" if self.incomplete_stats else None),
+            error=failure or (self.notice if state != "stopped" else None) or ("stats_unavailable" if self.incomplete_stats else None),
             from_=self.source,
             peer=str(n.chat_id),
             channel=self.channel or str(n.chat_id),
@@ -350,7 +351,8 @@ class Job:
             skipped=n.skip_download_task + n.skip_forward_task + n.filtered_before_queue,
             verified=verified / MIB,
             restoredProgress=restored,
-            failed=n.failed_download_task + n.failed_forward_task,
+            # After a finished forward, what is left only waits. pendingRetry shows it.
+            failed=n.failed_download_task + (0 if state == "done" else n.failed_forward_task),
             cursor=n.listener_cursor,
             last=None
             if self.activity is None
@@ -633,7 +635,8 @@ class TaskRegistry:
                     await single_caption(self.client, self.app, n, message, job.expression)
                     if stopped():
                         return
-                if not single_allowed(self.app, n, message, job.expression):
+                if why := single_refusal(self.app, n, message, job.expression, n.chat_id):
+                    rejected(self.app, n, message, *why)
                     n.is_running = True
                     job.finish_download()
                     return

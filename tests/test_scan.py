@@ -13,9 +13,12 @@ from tmd_grammers import UserError
 
 import media_downloader as md
 from module import bot
+from module.app import TaskNode
 from module.config_yaml import config_yaml
+from module.pipeline import Scan
 from module.progress import MAX_SENDS, Progress, configured_progress
 from module.web_listeners import WebListeners
+from module.web_tasks import TaskRegistry
 from tests.scan_world import DST, ROUTES, SRC, Killed, ScanWorld, photo, settings, single
 
 
@@ -368,6 +371,176 @@ class Interruptions(ScanWorld):
         self.assertEqual(self.pending(), [])
 
 
+class RoundsCutShort(ScanWorld):
+    """What stops a round halfway never loses a message, and never turns into a loop."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.waits = []
+
+        async def wait(node, seconds):
+            self.waits.append(seconds)
+
+        self.enterContext(patch.object(TaskNode, "wait_retry", wait))
+
+    @on("upload", "web", "bot", "manual", rows=(photo(8), photo(9), single(10)))
+    async def test_rate_limit_is_waited_for(self, route):
+        self.client.engine.status = AsyncMock(return_value={"cooldown_ms": 65_000})
+        self.waits.clear()
+        limits = [UserError("flood_wait")]
+
+        def limited(ids):
+            if limits:
+                raise limits.pop()
+
+        self.world.before = limited
+        await finish(route)
+        self.assertEqual(self.waits[0], 65)
+        self.assertCountEqual(route.got(), [8, 9, 10])
+
+    @on("web", "bot", rows=[single(mid) for mid in range(8, 12)])
+    async def test_target_that_forbids_writing_ends_the_round(self, route):
+        tried = []
+
+        def deny(ids):
+            tried.append(ids)
+            raise UserError("write_forbidden")
+
+        self.world.before = deny
+        await route.turn()
+        self.assertEqual((len(tried), route.node.scan.problem()), (1, "write_forbidden"))
+        self.world.before = lambda ids: None
+        await finish(route)
+        self.assertCountEqual(route.got(), range(8, 12))
+
+    @on("web", "bot", rows=[photo(mid, group=str(mid // 2)) for mid in range(8, 16)])
+    async def test_second_failed_read_in_a_row_ends_the_round(self, route):
+        asked = []
+
+        def down(mid):
+            asked.append(mid)
+            raise ConnectionError
+
+        self.world.album = down
+        await route.turn()
+        self.assertEqual((len(asked), route.got()), (2, []))
+        self.world.album = None
+        await finish(route)
+        self.assertCountEqual(route.got(), range(8, 16))
+
+    @on("download", rows=(single(8), single(9)))
+    async def test_result_that_cannot_be_saved_stops_the_app(self, route):
+        settle = Scan.settle
+
+        def full(scan, mid, *args, **options):
+            if mid == 9:
+                raise sqlite3.OperationalError("database or disk is full")
+            settle(scan, mid, *args, **options)
+
+        with patch.object(Scan, "settle", full):
+            await route.turn()
+        self.assertEqual((self.app.is_running, self.app.download_failed, self.pending()), (False, True, [9]))
+
+
+class Reported(ScanWorld):
+    """What the task page shows once a round has ended."""
+
+    async def test_failure_that_is_filtered_later_is_no_longer_counted(self):
+        self.world.rows = [single(8, "allow"), single(9, "allow")]
+        route = ROUTES["download"](self, download_filter="caption == 'allow'")
+        await route.begin()
+
+        def edited(ids):
+            if ids == [8]:
+                self.world.rows[0] = single(8, "deny", edit_date=5)
+                raise ConnectionError
+
+        self.world.before = edited
+        await route.turn()
+        node = self.app.chat_download_config["source"].node
+        self.assertEqual((self.pending(), node.failed_download_task, node.filtered_before_queue), ([], 0, 1))
+
+    async def test_reason_is_not_replaced_by_the_filter_of_another_task(self):
+        self.world.rows = [single(8), single(30)]
+        route = ROUTES["download"](self, download_filter="id > 20")
+        await route.begin()
+
+        async def slow(client, app, node, row, **options):
+            app.download_filter.filter.failed_clause = "file_size < 1MB"
+
+        with (
+            patch("module.pipeline.prepare_topic", slow),
+            patch("module.download_results.record") as record,
+        ):
+            await route.turn()
+        reasons = [call.args[1:5] for call in record.call_args_list if call.args[2] == "filtered"]
+        self.assertEqual([(row.id, *rest) for row, *rest in reasons], [(8, "filtered", "id", "id > 20")])
+
+    async def shown(self, source: str, node: TaskNode, rule: object, **request) -> dict:
+        """Run one task the way its entry point does and return its row on the task page."""
+        registry = TaskRegistry(self.app, self.client, md.add_download_task, md.download_chat_task)
+        try:
+            job = registry.attach(node, source, request or None)
+            await md.download_chat_task(self.client, rule, node)
+            row = job.snapshot()
+        finally:
+            await registry.close()
+        return {name: row[name] for name in ("state", "error", "pendingIds", "failed")}
+
+    async def test_unreadable_message_only_waits(self):
+        for target in ({}, {"upload_telegram_chat_id": DST}):
+            with self.subTest(**target):
+                await self.client.stop()
+                await self.asyncSetUp()
+                rule = self.rule(end_message_id=0, **target)
+                self.app.assign_app_data({"chat": [dict(chat_id="source", ids_to_retry=[5])]})
+                node = TaskNode("source", start_offset_id=8, **target)
+                shown = await self.shown("config", node, rule)
+                self.assertEqual(shown, dict(state="done", error=None, pendingIds=[5], failed=0))
+                self.assertFalse(self.app.download_failed)
+
+    async def test_failure_before_the_queue_shows_its_real_reason(self):
+        for source, request in (("config", {}), ("web", dict(kind="download", peer=SRC, msg=0, end=0, range="channel"))):
+            with self.subTest(source=source):
+                await self.client.stop()
+                await self.asyncSetUp()
+                self.world.rows = [photo(8, "allow"), photo(9)]
+
+                def down(mid):
+                    raise UserError("network_error")
+
+                self.world.album = down
+                rule = self.rule(end_message_id=0, download_filter="caption == 'allow'")
+                shown = await self.shown(source, TaskNode("source", start_offset_id=8), rule, **request)
+                self.assertEqual(shown, dict(state="failure", error="network_error", pendingIds=[8, 9], failed=0))
+
+    async def test_album_of_another_topic_is_not_looked_up(self):
+        self.world.rows = [photo(8), photo(9)]
+        route = ROUTES["manual"](self)
+        await route.begin()
+        with patch("module.pipeline.in_source", return_value=False):
+            await route.turn()
+        self.client.engine.album.assert_not_awaited()
+        self.assertEqual((route.got(), route.node.skip_forward_task), ([], 2))
+
+    @on("web", "bot", rows=[single(mid) for mid in range(8, 308)])
+    async def test_long_backlog_does_not_hold_back_a_failure(self, route):
+        failures = [UserError("send_rejected")]
+
+        def refuse(ids):
+            if ids == [8] and failures:
+                raise failures.pop()
+
+        self.world.before = refuse
+        with patch.object(type(self.app.forward_limit_call), "wait", AsyncMock()):
+            await route.turn()
+            self.assertEqual((route.got(), self.pending()), ([*range(9, 108)], [8]))
+            await route.turn()
+            self.assertEqual(route.got(), [*range(9, 208), 8])
+            await finish(route)
+        self.assertCountEqual(route.got(), range(8, 308))
+
+
 class ListenerReasons(ScanWorld):
     async def test_a_failure_settled_by_another_task_is_forgotten(self):
         for name in ("web", "bot"):
@@ -418,6 +591,35 @@ class ListenerReasons(ScanWorld):
             self.assertEqual(job.notice, reason)
 
 
+    async def test_repeated_listen_command_moves_the_status_to_the_new_reply(self):
+        route = ROUTES["bot"](self)
+        await route.begin()
+        node, command = route.node, self.command("/listen_forward https://t.me/source https://t.me/target")
+        node.is_running, node.last_edit_msg = True, "shown in the old reply"
+        self.bot.send_message.return_value = SimpleNamespace(id=77, text="")
+        with patch.object(route.owner, "monitor"):
+            await bot.set_listen_forward_msg(self.bot, command)
+        self.assertEqual(list(route.owner.listen_forward_chat.values()), [node])
+        self.assertEqual((node.reply_message_id, node.last_edit_msg), (77, ""))
+
+    async def test_new_reply_gets_the_status_even_if_the_old_one_was_being_edited(self):
+        route = ROUTES["bot"](self)
+        await route.begin()
+        node, edited = route.node, []
+
+        async def edit(chat, reply, text, **options):
+            edited.append(reply)
+            if len(edited) == 1:
+                # The command is repeated while this request is on its way.
+                node.reply_message_id, node.last_edit_msg = 77, ""
+
+        self.bot.edit_message_text = AsyncMock(side_effect=edit)
+        old = node.reply_message_id
+        for _ in range(3):
+            await md.report_bot_status(self.bot, node, True)
+        self.assertEqual(edited, [old, 77])
+
+
 class Configured(ScanWorld):
     async def test_data_yaml_list_is_adopted_once(self):
         self.rule(end_message_id=0, last_read_message_id=20, upload_telegram_chat_id=DST)
@@ -442,7 +644,6 @@ class Configured(ScanWorld):
             config_yaml().dump(document, path)
             self.app.load_config()
             await route.turn()
-            self.app.update_config()
             self.assertNotIn("ids_to_retry", path.read_text(encoding="utf-8"))
         # A receipt still prevents a second copy.
         self.assertEqual(self.world.sent, [[8], [5]])

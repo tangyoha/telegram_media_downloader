@@ -293,8 +293,11 @@ class TaskTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(self.registry.client, "permissions", AsyncMock(return_value={"present": True})):
             await self.registry._poll(job)
         self.assertEqual((job.state, job.snapshot()["error"]), ("active", "permission_denied"))
+        job.node.pending_retry_ids, job.node.missing_album_ids = {8}, [8]
         self.control(job, "stop")
         self.assertEqual(job.state, "stopped")
+        shown = job.snapshot()
+        self.assertEqual((shown["error"], shown["pendingRetry"], shown["missingAlbumIds"]), (None, 0, []))
         self.assertEqual(list(self.registry.listeners.restore()), [])
 
     async def test_stopping_during_backpressure_does_not_report_missing_message(self):

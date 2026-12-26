@@ -85,8 +85,10 @@ class DeliveryFeedbackTests(unittest.IsolatedAsyncioTestCase):
         instance.add_task_node(node)
         message = NS(text="/forward src dst 3 3", from_user=NS(id=11))
         client = NS(edit_message_text=AsyncMock(), send_message=AsyncMock())
+        node.pending_retry_ids = set(range(8, 40))
         with (
             patch.object(bot, "_bot", instance),
+            patch.object(bot.logger, "warning") as log,
             patch.object(bot, "get_forward_task_node", return_value=node),
             patch.object(bot, "forward_range", side_effect=UserError(CONFLICT)),
             patch.object(language, "_language", language.Language.ZH),
@@ -97,5 +99,9 @@ class DeliveryFeedbackTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(node.web_job.error, CONFLICT)
         chat, reply, text = client.edit_message_text.await_args.args
         self.assertEqual((chat, reply), (11, 123))
+        # The reply may not arrive. This task has no other record of them.
+        self.assertEqual(log.call_args.args[-1], list(range(8, 40)))
+        self.assertIn("#8, #9", text)
+        self.assertIn("+12", text)
         self.assertIn(CONFLICT, text)
         self.assertIn("投递记录", text)

@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING
 
 from loguru import logger
 
-from module.download_results import rejected
+from module.download_results import failed_clause, rejected
 from module.forum_topics import prepare_topic
 from module.progress import MAX_SENDS, Pending, Progress
 from module.pyrogram_extension import set_meta_data
@@ -78,20 +78,23 @@ def album_caption(
 
 def refusal(
     app: Application, node: TaskNode, row: UserMessage, caption: str, *, forwarding: bool, shared: str = ""
-) -> str | None:
-    """Why this message is not wanted: its source, then the filter, then the ad list."""
+) -> tuple[str, str] | None:
+    """Why this message is not wanted: its source, then the filter, then the ad list.
+
+    Returns the reason and the part of the filter that failed.
+    """
     if not in_source(node, row):
-        return "scope"
+        return "scope", ""
     if not eligible(node, row):
-        return "unsupported"
+        return "unsupported", ""
     if forwarding:
         caption = caption or row.text or ""
     meta = MetaData()
     set_meta_data(meta, row, caption)
     if not app.exec_filter(node, meta):
-        return "filter"
+        return "filter", failed_clause(app, node.download_filter)
     if forwarding and any(text and app.is_match_advertisement(text) for text in (caption, shared)):
-        return "advertisement"
+        return "advertisement", ""
     return None
 
 
@@ -113,18 +116,16 @@ async def single_caption(
     row.download_caption = album_caption(node, row.id, album, forwarding=False) or None
 
 
-def single_allowed(app: Application, node: TaskNode, message: UserMessage, expression: str | None) -> bool:
+def single_refusal(
+    app: Application, node: TaskNode, message: UserMessage, expression: str | None, alias: int | str
+) -> tuple[str, str] | None:
     """Judge one linked message synchronously, after the final stop check."""
-    if message.id in app.skipped_ids(message.chat, node.chat_id):
-        rejected(node, message, "scope")
-        return False
+    if message.id in app.skipped_ids(message.chat, alias):
+        return "scope", ""
     if not expression:
-        return True
+        return None
     node.download_filter = expression
-    reason = refusal(app, node, message, message.download_caption or "", forwarding=False)
-    if reason:
-        rejected(node, message, reason, expression, app.download_filter)
-    return reason is None
+    return refusal(app, node, message, message.download_caption or "", forwarding=False)
 
 
 class Incomplete(Exception):
@@ -164,6 +165,8 @@ class Scan:
     PAUSE = 60
     # A known but unreadable member holds its album for this many attempts.
     TRIES = 3
+    # A listener reads this many new messages before it returns to what is left.
+    ROUND = 100
 
     def __init__(
         self, client: RustUserClient, app: Application, node: TaskNode, progress: Progress,
@@ -195,7 +198,7 @@ class Scan:
         """Begin the work. Every row must end in settle(), unless the task stops."""
         raise NotImplementedError
 
-    async def _refuse(self, row: UserMessage, reason: str) -> None:
+    async def _refuse(self, row: UserMessage, reason: str, clause: str) -> None:
         raise NotImplementedError
 
     def _delivered(self, ids: Collection[int]) -> set[int]:
@@ -272,6 +275,10 @@ class Scan:
         codes = (failure.code for failure in self.failures.values())
         return next((code for code in codes if code != "message_unavailable"), None)
 
+    def unreadable(self) -> str:
+        """Nothing went wrong, but some messages cannot be read. They may be deleted."""
+        return "album_incomplete" if self.node.missing_album_ids else "message_unavailable"
+
     def _report(self) -> None:
         # Nothing is left of a failure that the user or another task has settled.
         left = {self._key(row) for row in self.progress.pending()}
@@ -307,8 +314,8 @@ class Scan:
 
     async def _read_history(self) -> None:
         node, end = self.node, self.node.end_offset_id
-        left = node.limit - self.count if node.limit else 0
-        if self.progress.next >= 2**31 or (end and self.progress.next > end) or left < 0 or (node.limit and not left):
+        left = node.limit - self.count if node.limit else self.ROUND if self.live else 0
+        if self.progress.next >= 2**31 or (end and self.progress.next > end) or (node.limit and left <= 0):
             return
         pages: deque[tuple[list[UserMessage], set[int], bool]] = deque()
 
@@ -397,14 +404,20 @@ class Scan:
             self.progress.finish(gone)
         return rows
 
-    def _members(self, key: Key) -> list[Pending]:
-        """What this attempt has to finish."""
-        rows = self.progress.pending(album=key) if isinstance(key, str) else self.progress.pending(mid=key)
+    def _listed(self, key: Key) -> list[Pending]:
+        return self.progress.pending(album=key) if isinstance(key, str) else self.progress.pending(mid=key)
+
+    def _todo(self, key: Key, rows: list[Pending]) -> list[Pending]:
+        """Those of its listed rows that may still be tried."""
         partial = self._partial.get(key, ())
         return [
-            row for row in self._drop(rows)
+            row for row in rows
             if self._in_range(row.mid) and row.sends < MAX_SENDS and row.mid not in partial
         ]
+
+    def _members(self, key: Key) -> list[Pending]:
+        """What this attempt has to finish."""
+        return self._todo(key, self._drop(self._listed(key)))
 
     async def _attempt(self, key: Key, rows: dict[int, UserMessage], read: Collection[int] = ()) -> None:
         failure = self.failures.get(key)
@@ -444,8 +457,9 @@ class Scan:
             self._complete(key)
             return
         album, complete = dict(rows), True
-        if isinstance(key, str) and album:
-            anchor = album[min(album)]
+        anchor = album[min(album)] if isinstance(key, str) and album else None
+        # An album of another topic is refused below without looking it up.
+        if anchor and in_source(self.node, anchor):
             try:
                 found = await self.client.get_media_group(self.source, anchor.id)
             except Exception as exc:
@@ -486,13 +500,13 @@ class Scan:
         chosen = []
         for row in rows:
             row.download_caption = captions[row.id] or None
-            reason = refusal(
+            why = refusal(
                 self.app, self.node, row, captions[row.id], forwarding=self.forwarding, shared=shared
             )
-            if reason is None:
+            if why is None:
                 chosen.append(row)
                 continue
-            await self._refuse(row, reason)
+            await self._refuse(row, *why)
             if self.stopped():
                 return
             self.settle(row.id, True, saved=False)
@@ -534,9 +548,7 @@ class Scan:
             del self.failures[key]
 
     def _retryable(self, key: Key) -> bool:
-        rows = self.progress.pending(album=key) if isinstance(key, str) else self.progress.pending(mid=key)
-        partial = self._partial.get(key, ())
-        return any(self._in_range(row.mid) and row.sends < MAX_SENDS and row.mid not in partial for row in rows)
+        return bool(self._todo(key, self._listed(key)))
 
     def _last_try(self, key: Key) -> bool:
         failure = self.failures.get(key)
@@ -556,22 +568,24 @@ class DownloadScan(Scan):
         self.enqueue = enqueue
         self._counted: set[int] = set()
 
-    async def _refuse(self, row: UserMessage, reason: str) -> None:
+    def _recount(self, mid: int) -> None:
+        """A new result replaces the failure that was already counted."""
+        if mid in self._counted:
+            self._counted.discard(mid)
+            self.node.forget_failure()
+
+    async def _refuse(self, row: UserMessage, reason: str, clause: str) -> None:
         await prepare_topic(self.client, self.app, self.node, row)
         if not self.stopped():
-            rejected(
-                self.node, row, reason, self.node.download_filter, getattr(self.app, "download_filter", None)
-            )
+            self._recount(row.id)
+            rejected(self.app, self.node, row, reason, clause)
 
     async def _start(self, key: Key, rows: list[UserMessage]) -> None:
         for row in rows:
             await prepare_topic(self.client, self.app, self.node, row)
             if self.stopped():
                 return
-            if row.id in self._counted:
-                # The new attempt replaces the failure that was already counted.
-                self._counted.discard(row.id)
-                self.node.forget_failure()
+            self._recount(row.id)
             if not await self.enqueue(row, self.node):
                 if self.stopped():
                     return

@@ -288,16 +288,18 @@ async def _report_bot_status(
         if node.scan_error:
             new_msg_str += f"\n{_t('Error type')} ({node.scan_error})"
         if new_msg_str != node.last_edit_msg:
+            reply = node.reply_message_id
             try:
                 await client.edit_message_text(
                     node.from_user_id,
-                    node.reply_message_id,
+                    reply,
                     new_msg_str,
                     parse_mode=pyrogram.enums.ParseMode.MARKDOWN,
                 )
-            except pyrogram.errors.MessageNotModified:
-                pass  # It already shows this, for example after a restart.
-            node.last_edit_msg = new_msg_str
+            except pyrogram.errors.BadRequest:
+                pass  # It already shows this, or the user deleted it. Repeating cannot help.
+            if node.reply_message_id == reply:
+                node.last_edit_msg = new_msg_str
 
 
 async def fetch_message(client: pyrogram.Client, message: pyrogram.types.Message):

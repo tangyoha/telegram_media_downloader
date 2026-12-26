@@ -374,9 +374,12 @@ class TopicCommands(IpcFixture):
             (BOT, OWNER, SRC, DST, 0, "", "copy", 76, 123),
         )
         node = next(self.b.listeners.restore(self.b))
+        # The same notice may still be there from the previous start.
+        self.bot.edit_message_text.side_effect = bot.pyrogram.errors.MessageNotModified()
         for _ in range(2):
             await bot.check_new_messages(self.client, node)
             self.assertEqual(node.listener_cursor, 76)
+        self.bot.edit_message_text.side_effect = None
         self.bot.edit_message_text.assert_awaited_once()
         self.assertTrue(node.listener_blocked)
         self.e.deliver.assert_not_awaited()

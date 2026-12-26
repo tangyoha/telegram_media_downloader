@@ -178,8 +178,13 @@ def configured_progress(
         db, task_key(*chat, node.source_id, target, node.topic_id or 0),
         rule.last_read_message_id, imported=imported.difference(skip),
     )
-    # They are on the task's list now.
-    rule.ids_to_retry, rule.retries_imported = [], True
+    # They are on the task's list now. Left in the file, a crash would repeat them.
+    listed, rule.ids_to_retry, rule.retries_imported = rule.ids_to_retry, [], True
+    if listed:
+        try:
+            client.app.update_config()
+        except (OSError, ValueError) as exc:
+            logger.warning("ids_to_retry could not be removed from config.yaml yet ({})", type(exc).__name__)
     return progress
 
 

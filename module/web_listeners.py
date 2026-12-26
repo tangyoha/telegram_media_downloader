@@ -1,10 +1,9 @@
 """Web-owned persistent listeners share the verified account's delivery journal."""
 
 from module.app import TaskNode, TaskType
-from module.progress import listener_progress
 from module.user_client import operator_can_access
-from module.user_listeners import _closes_cycle
-from module.user_delivery import DeliveryScan, RouteRefused
+from module.user_listeners import ListenerRules, _closes_cycle
+from module.user_delivery import RouteRefused
 
 
 async def check_endpoints(client, source, target):
@@ -25,7 +24,10 @@ async def check_endpoints(client, source, target):
         raise RouteRefused("permission_denied")
 
 
-class WebListeners:
+class WebListeners(ListenerRules):
+    KIND = "web"
+    DELETE = "DELETE FROM web_listeners WHERE owner=? AND source=? AND target=?"
+
     def __init__(self, client):
         self.client = client
         self.journal = client.journal
@@ -78,12 +80,6 @@ class WebListeners:
             )
         self._open(node, cursor)
 
-    def _open(self, node, cursor):
-        node.upload_user = self.client
-        progress = listener_progress(self.client, "web", self.key(node), cursor)
-        DeliveryScan(self.client, self.client.app, node, progress, mode=node.listener_mode, live=True)
-        node.listener_cursor = progress.next - 1
-
     def restore(self):
         graph = self.graph()
         for src, dst, cursor, mode, paused in self.db.execute(
@@ -132,17 +128,7 @@ class WebListeners:
         node.pause(bool(value))
 
     def remove(self, node):
-        with self.journal.transaction():
-            self.db.execute(
-                "DELETE FROM web_listeners WHERE owner=? AND source=? AND target=?",
-                self.key(node),
-            )
-            # A rule that was blocked at startup never opened its progress.
-            progress = node.scan.progress if node.scan else listener_progress(
-                self.client, "web", self.key(node), 0
-            )
-            progress.remove()
-        progress.closed = True
+        super().remove(node)
         node.stop_transmission()
 
     async def poll(self, node, app):

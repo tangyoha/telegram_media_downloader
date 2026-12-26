@@ -785,10 +785,14 @@ async def download_chat_task(
         enqueue=add_download_task,
     )
     if await scan.run():
+        code = scan.problem()
         if configured:
-            app.download_failed |= scan.problem() is not None
-        elif not node.failed_download_task:
-            node.scan_failed("message_unavailable")
+            # What cannot be read now stays on the list. That alone is no failure.
+            app.download_failed |= code is not None
+        else:
+            code = code or scan.unreadable()
+        if code and not node.failed_download_task:
+            node.scan_failed(code)
     node.is_running = True
 
 

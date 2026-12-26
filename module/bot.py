@@ -29,11 +29,11 @@ from module.app import (
     TaskNode,
     TaskType,
 )
-from module.download_results import begin_history, receipt, rejected
+from module.download_results import begin_history, failed_clause, receipt, rejected
 from module.forum_topics import prepare_topic
 from module.filter import Filter
 from module.language import Language, _t
-from module.pipeline import RoundOver, refusal, single_caption
+from module.pipeline import RoundOver, single_caption, single_refusal
 from module.state_files import atomic_yaml
 from module.user_client import RustUserClient, delivery_feedback, operator_can_access, user_problem
 from module.user_delivery import forward_range
@@ -857,28 +857,17 @@ async def direct_download(
             )
             return
 
-    reason = None
+    why = None
     if linked:
-        node.download_filter = rule.download_filter
-        if download_message.id in download_bot.app.skipped_ids(source, link_peer):
-            reason = "scope"
-        elif rule.download_filter:
-            reason = refusal(
-                download_bot.app, node, download_message,
-                download_message.download_caption or "", forwarding=False,
-            )
+        why = single_refusal(download_bot.app, node, download_message, rule.download_filter, link_peer)
     elif rule.download_filter and not download_bot.app.exec_filter(rule, _direct_metadata(download_message)):
-        reason = "filter"
-    if reason:
-        # Preserve the Bot's single reply and its task numbering. Capture
-        # the failed clause before any other command can reuse the parser.
+        why = "filter", failed_clause(download_bot.app, rule.download_filter)
+    if why:
+        # Preserve the Bot's single reply and its task numbering.
         if registry:
             registry.attach(node, "bot")
             begin_history(node, source, rule.download_filter, "one")
-            rejected(
-                node, download_message, reason, rule.download_filter,
-                download_bot.app.download_filter,
-            )
+            rejected(download_bot.app, node, download_message, *why)
             node.is_running = True
         await download_bot.bot.send_message(
             message.from_user.id,
@@ -1344,6 +1333,11 @@ async def forward_message_impl(
         if node.web_job:
             node.web_job.error = user_problem(exc)
         feedback = delivery_feedback(exc)
+        # The reply may not arrive, and nothing else keeps these IDs.
+        logger.warning(
+            "Forward task {} ended early: {}. Unfinished messages: {}",
+            node.task_id, feedback, sorted(node.pending_retry_ids),
+        )
         if node.pending_retry_ids:
             ids = ", ".join(f"#{mid}" for mid in sorted(node.pending_retry_ids)[:20])
             if (more := len(node.pending_retry_ids) - 20) > 0:
@@ -1384,7 +1378,7 @@ async def check_new_messages(client: RustUserClient, node: TaskNode) -> None:
         raise ValueError("uninitialized_listener")
     if node.from_user_id not in _bot.allowed_user_ids:
         return
-    source = await client.get_chat(node.source_id)
+    source = None if node.listener_blocked else await client.get_chat(node.source_id)
     if node.listener_needs_check and not node.listener_blocked:
         target = await client.get_chat(node.upload_telegram_chat_id)
         # Old rows never kept the source link. Only an explicit
@@ -1401,11 +1395,14 @@ async def check_new_messages(client: RustUserClient, node: TaskNode) -> None:
         node.listener_needs_check = False
     if node.listener_blocked:
         if not node.listener_pause_notified and not node.is_stop_transmission:
-            await _bot.bot.edit_message_text(
-                node.from_user_id,
-                node.reply_message_id,
-                _t("Listener paused. Position saved. Check the source before registering again or use /stop."),
-            )
+            try:
+                await _bot.bot.edit_message_text(
+                    node.from_user_id,
+                    node.reply_message_id,
+                    _t("Listener paused. Position saved. Check the source before registering again or use /stop."),
+                )
+            except pyrogram.errors.BadRequest:
+                pass  # It already shows this, or the user deleted it.
             node.listener_pause_notified = True
         return
     node.scan.skip = frozenset(_bot.app.skipped_ids(source))
@@ -1527,7 +1524,7 @@ async def set_listen_forward_msg(
     if previous and not previous.is_stop_transmission and not previous.listener_blocked:
         # The same rule is already running. Replacing it would discard a read
         # in progress and the album members it is about to report.
-        previous.reply_message_id = node.reply_message_id
+        previous.reply_message_id, previous.last_edit_msg = node.reply_message_id, ""
         previous.listener_needs_check = False
         previous.pause(False)
         _bot.discard_task_node(node)

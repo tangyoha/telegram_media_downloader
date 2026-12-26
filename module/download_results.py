@@ -86,17 +86,22 @@ def record(node, message, status, reason, detail="", *, size=0):
         job.history_error(exc)
 
 
-def rejected(node, message, reason, expression="", engine=None):
+def failed_clause(app: Application, expression: str | None) -> str:
+    """The part of the rule that refused a message. The next check, of any task, replaces it."""
+    return app.download_filter.filter.failed_clause or expression or ""
+
+
+def rejected(
+    app: Application, node: TaskNode, message: UserMessage | pyrogram.types.Message, reason: str, clause: str
+) -> None:
     # These messages never enter the transfer queue. Increasing total_download_task
     # would let is_finish() complete too early or wait forever.
     node.filtered_before_queue += 1
     detail = ""
     if reason == "filter":
-        detail = (
-            getattr(getattr(engine, "filter", None), "failed_clause", "") or expression
-        )
+        detail = clause
         # OR comparisons on different fields have no single failure reason.
-        fields = engine.fields(detail) if engine and detail else set()
+        fields = app.download_filter.fields(detail) if detail else set()
         reasons = {_REASONS.get(field, "filter") for field in fields}
         if len(reasons) == 1:
             reason = reasons.pop()
