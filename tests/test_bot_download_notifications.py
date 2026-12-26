@@ -5,6 +5,8 @@ from pathlib import Path
 from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock, patch
 
+from ruamel.yaml import YAML
+
 import media_downloader as md
 from module import bot
 from module.app import DownloadStatus
@@ -12,6 +14,7 @@ from module.config_yaml import ConfigError
 from module.web_login import Controller
 from module.web_tasks import TaskRegistry
 from tests.test_user_ipc import OWNER, IpcFixture, row, settings
+from tools.run_download_bot import configure
 
 
 class BotDownloadNotifications(IpcFixture):
@@ -66,6 +69,39 @@ class BotDownloadNotifications(IpcFixture):
                 self.assertRaisesRegex(ConfigError, "bot_download_notifications"),
             ):
                 self.app.load_config()
+
+    def test_owner_only_launcher_imports_only_the_notification_preference(self) -> None:
+        source, output = self.root / "source.yaml", self.root / "output"
+        fields = dict(
+            api_id=12,
+            api_hash="fixture",
+            bot_token="929:fixture",
+            allowed_user_ids=[22],
+            enable_web=True,
+            web_login_secret="fixture-secret",
+            chat=[dict(chat_id=123)],
+            save_path="other",
+            bot_download_filter="id > 100",
+            upload_drive=dict(enable_upload_file=True),
+        )
+        YAML().dump(dict(fields, bot_download_notifications="final"), source)
+        configure(self.app, source, output, 7897)
+        self.assertEqual(self.app.bot_download_notifications, "final")
+        self.assertEqual(self.app.save_path, str(output))
+        self.assertEqual(set(fields) & self.app.config.keys(), {"save_path"})
+        self.assertFalse(self.app.allowed_user_ids)
+        self.assertFalse(self.app.enable_web)
+        self.assertFalse(self.app.bot_download_filter)
+        self.assertFalse(self.app.chat_download_config)
+        self.assertFalse(self.app.cloud_drive_config.enable_upload_file)
+        YAML().dump(fields, source)
+        configure(self.app, source, output, 7897)
+        self.assertEqual(self.app.bot_download_notifications, "progress")
+        self.assertNotIn("bot_download_notifications", self.app.config)
+        for value in (None, False, "quiet"):
+            YAML().dump(dict(fields, bot_download_notifications=value), source)
+            with self.assertRaisesRegex(ConfigError, "bot_download_notifications"):
+                configure(self.app, source, output, 7897)
 
     async def test_default_still_announces_and_edits(self) -> None:
         self.app.assign_config(settings())
