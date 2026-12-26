@@ -18,7 +18,7 @@ from module.web_login import Controller
 from tests.web_fixture import Client
 
 
-def _interrupt_scan(root):
+def _interrupt_scan(root, during_start=False):
     """Run only in the child so a missing handler cannot kill the test runner."""
     cfg, data = root / "config.yaml", root / "data.yaml"
     app = Application(str(cfg), str(data))
@@ -30,15 +30,22 @@ def _interrupt_scan(root):
     client.stop = AsyncMock()
     handlers = {}
 
-    async def scan(client, rule, node):
-        node.record_download(8, DownloadStatus.SuccessDownload)
-        app.set_download_id(node, 8, DownloadStatus.SuccessDownload)
-        node.record_download(9, DownloadStatus.Downloading)
+    async def interrupt():
         if os.name == "posix":
             os.kill(os.getpid(), signal.SIGTERM)
         else:
             app.loop.call_soon(handlers[signal.SIGTERM])
-        await asyncio.Future()  # Shutdown must cancel the pending scan.
+        await asyncio.Future()  # Shutdown must cancel the wait.
+
+    async def scan(client, rule, node):
+        node.record_download(8, DownloadStatus.SuccessDownload)
+        app.set_download_id(node, 8, DownloadStatus.SuccessDownload)
+        node.record_download(9, DownloadStatus.Downloading)
+        await interrupt()
+
+    if during_start:
+        client.start = interrupt
+        client.engine = SimpleNamespace(cooldown_seconds=600)
 
     with ExitStack() as stack:
         stack.callback(app.loop.close)
@@ -62,6 +69,24 @@ def _interrupt_scan(root):
 
 
 class StopCheckpointTests(unittest.TestCase):
+    def test_sigterm_interrupts_web_startup_during_a_saved_wait(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "config.yaml").write_text(
+                "enable_web: true\nweb_login_secret: test-only\n", encoding="utf-8"
+            )
+            result = subprocess.run(
+                [
+                    sys.executable, "-c",
+                    "from tests.test_sigterm import _interrupt_scan, Path, sys; "
+                    "_interrupt_scan(Path(sys.argv[1]), during_start=True)",
+                    tmp,
+                ],
+                cwd=Path(__file__).resolve().parents[1],
+                capture_output=True,
+                timeout=15,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr.decode(errors="replace"))
+
     def test_sigterm_saves_cursor_and_retries(self):
         for web in (False, True):
             with self.subTest(web=web), tempfile.TemporaryDirectory() as tmp:

@@ -150,6 +150,8 @@ Leave `chat: []` for individual links. The app saves your Telegram authorization
 
 ## FAQ
 
+**Do I need to resend a link after a Telegram rate limit?** No. Keep the Bot running. Once the wait ends, it retries the lookup or resumes the download from verified parts. Use `/stop` to cancel the task.
+
 **How do I limit Bot downloads to 100 MB?** Set `bot_download_filter: "file_size <= 100MB"` at the top level of `config.yaml` and restart. This covers links, `/download` and files sent to the Bot. The Bot also applies the matching chat's `download_filter` when the source is visible. A filter in the command can narrow the results further.
 
 **Can't open the web app?** Check the port printed at startup. Inside a bridge container, `127.0.0.1` points to the container itself. See [networking](https://github.com/tangyoha/telegram_media_downloader/wiki/Network-EN) for host proxies.

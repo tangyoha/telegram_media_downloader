@@ -29,6 +29,7 @@ from module.download_stat import bot_progress, get_download_result
 from module.language import _t
 from module.user_client import RustUserClient
 from utils.format import (
+    Link,
     create_progress_bar,
     extract_info_from_link,
     format_byte,
@@ -177,14 +178,20 @@ async def report_bot_download_status(
     await report_bot_status(client, node)
 
 
+def cooldown_text(seconds: int, task_id: int) -> str:
+    wait = _t("Telegram rate limit. Resuming automatically in {} s.").format(seconds)
+    return f"🆔 task id: {task_id}\n⏳ {wait} /stop"
+
+
 async def report_bot_status(
     client: pyrogram.Client,
     node: TaskNode,
     immediate_reply=False,
+    cooldown_seconds: int = 0,
 ):
     """see _report_bot_status"""
     try:
-        return await _report_bot_status(client, node, immediate_reply)
+        return await _report_bot_status(client, node, immediate_reply, cooldown_seconds)
     except Exception as e:
         logger.debug("Bot status update failed ({})", type(e).__name__)
 
@@ -193,6 +200,7 @@ async def _report_bot_status(
     client: pyrogram.Client,
     node: TaskNode,
     immediate_reply=False,
+    cooldown_seconds: int = 0,
 ):
     """
     Sends a message with the current status of the download bot.
@@ -208,7 +216,7 @@ async def _report_bot_status(
     if not node.reply_message_id or not node.bot:
         return
 
-    if immediate_reply or node.can_reply():
+    if immediate_reply or node.is_finish() or node.can_reply():
         if node.upload_telegram_chat_id:
             node.forward_msg_detail_str = (
                 f"\n🔄 {_t('Forward')}\n"
@@ -283,9 +291,14 @@ async def _report_bot_status(
         if upload_result_str:
             upload_result_str = f"\n📤 {_t('Upload Progresses')}:\n" + upload_result_str
 
+        heading = f"🆔 task id: {node.task_id}"
+        if node.is_stop_transmission:
+            heading += f"\n⏹ {_t('Stopped')}"
+        elif cooldown_seconds and not node.is_finish():
+            heading = cooldown_text(cooldown_seconds, node.task_id)
         new_msg_str = (
             f"`\n"
-            f"🆔 task id: {node.task_id}\n"
+            f"{heading}\n"
             f"📥 {_t('Downloading')}: {format_byte(node.total_download_byte)}\n"
             f"├─ 📁 {_t('Total')}: {node.total_download_task}\n"
             f"├─ ✅ {_t('Success')}: {node.success_download_task}\n"
@@ -415,9 +428,9 @@ def set_meta_data(
     meta_data.file_extension = _filter_extension(media_obj)
 
 
-async def parse_link(client: RustUserClient, link_str: str):
+async def parse_link(client: RustUserClient, link_str: str | Link):
     """Parse link"""
-    link = extract_info_from_link(link_str)
+    link = link_str if isinstance(link_str, Link) else extract_info_from_link(link_str)
     if link.comment_id:
         chat = await client.get_chat(link.group_id, linked=True)
         if chat and chat.linked_chat:

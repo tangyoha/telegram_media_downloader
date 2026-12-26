@@ -36,12 +36,13 @@ from module.user_delivery import album_context, batches, forward_batch
 from module.user_listeners import ListenerStore
 from module.topic_scope import batch_link, resolve_topic, scope_label
 from module.pyrogram_extension import (
+    cooldown_text,
     parse_link,
     report_bot_status,
     retry,
     set_meta_data,
 )
-from utils.format import replace_date_time, validate_title
+from utils.format import Link, extract_info_from_link, replace_date_time, validate_title
 from utils.meta_data import MetaData
 
 # pylint: disable = C0301, R0902
@@ -63,6 +64,41 @@ def check_bot_profile(app):
             for uid, is_bot, test in rows:
                 if test or (uid is not None and (not is_bot or uid != int(ident))):
                     raise ValueError("bot_identity_mismatch")
+
+
+class _LinkTask(TaskNode):
+    """A single link can be stopped before its message is available."""
+
+    def __init__(self, bot, message, link: Link):
+        super().__init__(
+            link.group_id, from_user_id=message.from_user.id, limit=1,
+            bot=bot.bot, task_id=bot.gen_task_id(), replay_message="Direct download...",
+        )
+        self.link = link
+        self.request_id = message.id
+        self.lookup = asyncio.current_task()
+        self.reply_lock = asyncio.Lock()
+
+    def stop_transmission(self):
+        super().stop_transmission()
+        if self.lookup:
+            self.lookup.cancel()
+
+    async def announce(self, seconds: int):
+        # The progress loop and a completing lookup can both need the first reply.
+        async with self.reply_lock:
+            if self.reply_message_id or not self.lookup or self.is_stop_transmission:
+                return
+            text = cooldown_text(seconds, self.task_id) if seconds else self.reply_message
+            try:
+                reply = await self.bot.send_message(
+                    self.from_user_id, text, reply_to_message_id=self.request_id
+                )
+                self.reply_message_id = reply.id
+            except Exception as exc:
+                if not seconds:
+                    raise
+                logger.debug("Bot status update failed ({})", type(exc).__name__)
 
 
 class DownloadBot:
@@ -121,10 +157,19 @@ class DownloadBot:
             ):
                 await client.send_message(message.from_user.id, "当前实例只开放查询和下载，未开启转发。")
                 return
-            task = asyncio.create_task(callback(client, message))
+            task = asyncio.create_task(run(client, message))
             self.producers.add(task)
-            try:
+            task.add_done_callback(self.producers.discard)
+            # Link lookups may wait for a long account-wide cooldown. Keep the
+            # Pyrogram dispatcher free for more links and /stop.
+            if callback is download_from_link:
+                await asyncio.sleep(0)  # Register the link before the next command.
+            else:
                 await task
+
+        async def run(client, message):
+            try:
+                await callback(client, message)
                 self.completed_commands += 1
             except asyncio.CancelledError:
                 if self.is_running:
@@ -133,11 +178,12 @@ class DownloadBot:
                 self.failed_commands += 1
                 logger.warning("Bot command failed ({})", user_problem(exc))
                 if self.is_running:
-                    await client.send_message(
-                        message.from_user.id, f"Command failed ({user_problem(exc)})"
-                    )
-            finally:
-                self.producers.discard(task)
+                    try:
+                        await client.send_message(
+                            message.from_user.id, f"Command failed ({user_problem(exc)})"
+                        )
+                    except Exception as ui_error:
+                        logger.warning("Bot feedback failed ({})", user_problem(ui_error))
 
         return MessageHandler(guarded, filters=pyrogram.filters.private & filters)
 
@@ -238,12 +284,26 @@ class DownloadBot:
             except Exception:
                 return
 
+    @property
+    def cooldown_seconds(self) -> int:
+        return getattr(self.client.engine, "cooldown_seconds", 0)
+
     async def update_reply_message(self):
         """Update reply message"""
         while self.is_running:
-            for key, value in self.task_node.copy().items():
-                if value.is_running and not value.listener_blocked and not value.listener_needs_check:
-                    await report_bot_status(self.bot, value)
+            for value in self.task_node.copy().values():
+                if value.listener_blocked or value.listener_needs_check:
+                    continue
+                seconds = 0
+                if (
+                    value.task_type is TaskType.Download and value.client is None
+                    and not value.is_paused and not value.is_finish()
+                ):
+                    seconds = self.cooldown_seconds
+                if seconds and isinstance(value, _LinkTask) and not value.reply_message_id:
+                    await value.announce(seconds)
+                elif value.is_running or seconds:
+                    await report_bot_status(self.bot, value, cooldown_seconds=seconds)
 
             for key, value in self.task_node.copy().items():
                 if value.is_finish():
@@ -777,6 +837,7 @@ async def direct_download(
     *,
     source=None,
     link_peer=None,
+    node: _LinkTask | None = None,
 ):
     """Direct Download"""
 
@@ -793,20 +854,25 @@ async def direct_download(
             )
             return
 
-    replay_message = "Direct download..."
-    last_reply_message = await download_bot.bot.send_message(
-        message.from_user.id, replay_message, reply_to_message_id=message.id
-    )
-
-    node = TaskNode(
-        chat_id=chat_id,
-        from_user_id=message.from_user.id,
-        reply_message_id=last_reply_message.id,
-        replay_message=replay_message,
-        limit=1,
-        bot=download_bot.bot,
-        task_id=download_bot.gen_task_id(),
-    )
+    if node is None:
+        replay_message = "Direct download..."
+        last_reply_message = await download_bot.bot.send_message(
+            message.from_user.id, replay_message, reply_to_message_id=message.id
+        )
+        node = TaskNode(
+            chat_id=chat_id,
+            from_user_id=message.from_user.id,
+            reply_message_id=last_reply_message.id,
+            replay_message=replay_message,
+            limit=1,
+            bot=download_bot.bot,
+            task_id=download_bot.gen_task_id(),
+        )
+    else:
+        node.chat_id = chat_id
+        await node.announce(0)
+        if node.is_stop_transmission:
+            return
 
     node.client = client
 
@@ -878,34 +944,66 @@ async def download_from_link(client: pyrogram.Client, message: pyrogram.types.Me
     link = text[0]
     if link.startswith(("t.me/", "telegram.me/", "www.t.me/", "www.telegram.me/")):
         link = "https://" + link
-    chat_id, message_id, _ = await parse_link(_bot.client, link)
-
-    entity = None
-    if chat_id:
-        entity = await _bot.client.get_chat(chat_id)
-    if entity:
-        if not await _bot.may_read(entity, message.from_user.id):
-            return
-        if message_id:
-            download_message = await retry(
-                _bot.client.get_messages, args=(entity.id, message_id)
-            )
-            if download_message:
-                await direct_download(
-                    _bot, entity.id, message, download_message,
-                    source=entity, link_peer=chat_id,
-                )
-            else:
-                await client.send_message(
-                    message.from_user.id,
-                    f"{_t('From')} {entity.title} {_t('download')} {message_id} {_t('error')}!",
-                    reply_to_message_id=message.id,
-                )
+    source = extract_info_from_link(link)
+    if not source.group_id or not (source.post_id or source.comment_id):
+        await client.send_message(
+            message.from_user.id, msg, parse_mode=pyrogram.enums.ParseMode.HTML
+        )
         return
 
-    await client.send_message(
-        message.from_user.id, msg, parse_mode=pyrogram.enums.ParseMode.HTML
-    )
+    seconds = _bot.cooldown_seconds
+    if seconds:
+        for existing in _bot.task_node.values():
+            if (
+                isinstance(existing, _LinkTask)
+                and existing.from_user_id == message.from_user.id
+                and existing.link == source and not existing.is_finish()
+            ):
+                await client.send_message(
+                    message.from_user.id,
+                    _t("This link is already queued as task {}.").format(existing.task_id),
+                    reply_to_message_id=message.id,
+                )
+                return
+
+    node = _LinkTask(_bot, message, source)
+    # Only the private Bot stop menu needs a pending lookup. Register the
+    # resolved download with the app after the permission and filter checks.
+    _bot.task_node[node.task_id] = node
+    try:
+        if seconds:
+            await node.announce(seconds)
+        chat_id, message_id, _ = await parse_link(_bot.client, source)
+        entity = await _bot.client.get_chat(chat_id) if chat_id else None
+        if not entity:
+            await client.send_message(
+                message.from_user.id, msg, parse_mode=pyrogram.enums.ParseMode.HTML
+            )
+            return
+        if not await _bot.may_read(entity, message.from_user.id):
+            return
+        download_message = await retry(
+            _bot.client.get_messages, args=(entity.id, message_id)
+        )
+        if download_message:
+            await direct_download(
+                _bot, entity.id, message, download_message,
+                source=entity, link_peer=chat_id, node=node,
+            )
+        else:
+            await client.send_message(
+                message.from_user.id,
+                f"{_t('From')} {entity.title} {_t('download')} {message_id} {_t('error')}!",
+                reply_to_message_id=message.id,
+            )
+    finally:
+        node.lookup = None
+        if not node.is_running:
+            _bot.remove_task_node(node.task_id)
+            node.stop_transmission()
+            async with node.reply_lock:
+                if node.reply_message_id and _bot.is_running:
+                    await report_bot_status(client, node, immediate_reply=True)
 
 
 # pylint: disable = R0912, R0915,R0914

@@ -86,6 +86,13 @@ module.exports = async function taskEdges({ page, visible, snap, languages }) {
   await synced();
   await ui('.empty-chart').waitFor();
   const original = tasks;
+  tasks = { ...original, cooldownSeconds: 601 };
+  await sync();
+  await ui('.paused-alert').getByText(/Telegram.*601.*自动/).waitFor();
+  assert.ok(await btn('暂停下载队列').isEnabled());
+  tasks = original;
+  await sync();
+  await ui('.paused-alert').waitFor({ state: 'hidden' });
   await require('./test-layout.cjs')({
     page, languages, snap,
     render: async (snapshot) => {

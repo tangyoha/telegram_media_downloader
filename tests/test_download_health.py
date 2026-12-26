@@ -26,7 +26,7 @@ class HealthTests(unittest.IsolatedAsyncioTestCase):
             worker_start=20,
             schedule="priority",
             engine="desktop-download",
-            engine_version="0.7.0",
+            engine_version="0.7.2",
             network_part_size=131072,
             owner_only=True,
             active_downloads=2,
@@ -68,7 +68,7 @@ class HealthTests(unittest.IsolatedAsyncioTestCase):
     def test_desktop_heartbeat_includes_only_known_engine_and_counters(self):
         result = self.check(
             engine="desktop-download",
-            engine_version="0.7.0",
+            engine_version="0.7.2",
             network_part_size=131072,
             session_replays=4,
             connect_timeouts=1,
@@ -76,7 +76,7 @@ class HealthTests(unittest.IsolatedAsyncioTestCase):
             media_keys_bound=True,
         )
         self.assertEqual(result["engine"], "desktop-download")
-        self.assertEqual(result["engine_version"], "0.7.0")
+        self.assertEqual(result["engine_version"], "0.7.2")
         self.assertEqual(result["network_part_size"], 131072)
         self.assertEqual(result["session_replays"], 4)
         self.assertNotIn("unknown_key", result)
@@ -126,6 +126,74 @@ class HealthTests(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaisesRegex(UserError, reason):
                     await bot.heartbeat(engine)
 
+    async def test_stop_request_interrupts_an_initial_cooldown(self):
+        cancelled = asyncio.Event()
+
+        async def waiting(client):
+            try:
+                await asyncio.Future()
+            finally:
+                cancelled.set()
+
+        client = SimpleNamespace(engine=SimpleNamespace(cooldown_seconds=600))
+        md = SimpleNamespace(
+            app=SimpleNamespace(is_running=True),
+            create_user_client=lambda: client,
+            start_server=waiting,
+            start_download_bot=AsyncMock(),
+            _shutdown=AsyncMock(),
+        )
+        with patch.object(bot, "status"), patch.object(bot, "STOP") as stop:
+            stop.exists.return_value = True
+            await asyncio.wait_for(bot.serve(md, None), 3)
+        self.assertTrue(cancelled.is_set())
+        md.start_download_bot.assert_not_awaited()
+        md._shutdown.assert_awaited_once()
+
+    async def test_cooldown_does_not_fail_or_restart_the_worker(self):
+        class UserError(Exception):
+            __module__ = "tmd_grammers.protocol"
+
+        class PipeLost(Exception):
+            __module__ = "tmd_grammers.protocol"
+
+        engine = SimpleNamespace(pid=None, cooldown_seconds=43, status=AsyncMock())
+        for exc in (UserError("flood_wait"), UserError("transport_flood"), PipeLost()):
+            engine.status.side_effect = exc
+            self.assertIsNone(await bot.heartbeat(engine))
+        engine.start = AsyncMock(side_effect=UserError("flood_wait"))
+        restart = asyncio.create_task(bot.restart_worker(engine))
+        await asyncio.gather(restart, return_exceptions=True)
+        bot.finish_restart(restart, engine)
+        engine.status.side_effect = UserError("unauthorized")
+        with self.assertRaisesRegex(UserError, "unauthorized"):
+            await bot.heartbeat(engine)
+
+        engine.status.side_effect = PipeLost()
+        md = SimpleNamespace(
+            app=SimpleNamespace(is_running=True, max_download_task=0),
+            create_user_client=lambda: SimpleNamespace(engine=engine, me=SimpleNamespace(id=1)),
+            start_server=AsyncMock(), start_download_bot=AsyncMock(), _shutdown=AsyncMock(),
+            add_download_task=None, download_chat_task=None, queue=asyncio.Queue(),
+        )
+        current = SimpleNamespace(
+            is_running=True, bot_info=SimpleNamespace(username="testbot"),
+            admin_id=1, allowed_user_ids=[1], bot=SimpleNamespace(is_connected=True),
+            task_node={}, producers=set(), completed_commands=0, failed_commands=0,
+        )
+        with (
+            patch.object(bot, "process_stamp", return_value=123),
+            patch.object(bot, "keep_replies"),
+            patch.object(bot, "status") as status,
+            patch.object(bot, "restart_worker") as restart,
+            patch.object(bot, "STOP") as stop,
+            patch.object(bot.asyncio, "sleep"),
+        ):
+            stop.exists.side_effect = [False, True]
+            await bot.serve(md, SimpleNamespace(_bot=current))
+            restart.assert_not_called()
+            self.assertEqual(status.call_args.args[0], "worker_unavailable")
+
     async def test_failed_reply_task_does_not_stop_downloads(self):
         old = asyncio.create_task(asyncio.sleep(0))
         await old
@@ -152,7 +220,7 @@ class HealthTests(unittest.IsolatedAsyncioTestCase):
                     worker_start=20,
                     schedule="priority",
                     engine="desktop-download",
-                    engine_version="0.7.0",
+                    engine_version="0.7.2",
                     network_part_size=131072,
                     active_downloads=2,
                     part_retries=0,

@@ -11,6 +11,7 @@ import {
   FileCog2,
   Inbox,
   CircleAlert,
+  Clock3,
   Pause,
   Filter,
   CheckCircle2,
@@ -588,6 +589,12 @@ export default function Tasks({
             <div className="task-error" role="alert">
               {feedback}
               <IconButton label={t('tasks.dismiss')} icon={X} onClick={clearError} />
+            </div>
+          )}
+          {downloadView && !held && engine.cooldownSeconds > 0 && (
+            <div className="paused-alert">
+              <Clock3 size={15} />
+              <span>{t('tasks.cooldown', { n: engine.cooldownSeconds })}</span>
             </div>
           )}
           {heldHint && (

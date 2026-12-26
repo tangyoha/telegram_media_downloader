@@ -296,6 +296,10 @@ class TaskRegistry:
         self.downloads = WebDownloads(app, client)
         self.closing = False
 
+    @property
+    def cooldown_seconds(self):
+        return getattr(getattr(self.client, "engine", None), "cooldown_seconds", 0)
+
     def attach(self, node, source, request=None):
         if node.web_job:
             return node.web_job
@@ -669,6 +673,9 @@ class TaskRegistry:
             else:
                 job.forget_download()
                 node.stop_transmission()
+                # A pending link lookup has no transfer cancellation callback yet.
+                if job.kind == "download" and job.runner and self.cooldown_seconds:
+                    job.runner.cancel()
             job.error = None
         elif job.kind == "listen" and job.source == "web":
             self.listeners.pause(node, action == "pause")
@@ -699,5 +706,6 @@ class TaskRegistry:
         return {
             "jobs": views,
             "samples": list(self.samples),
+            "cooldownSeconds": self.cooldown_seconds,
             "paused": get_download_state() == DownloadState.StopDownload,
         }

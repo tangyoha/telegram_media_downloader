@@ -50,6 +50,13 @@ class SourceTests(unittest.TestCase):
         self.open.side_effect = responses
         return engine.select_source(self.version, pull_request=pr)
 
+    def test_docker_context_includes_the_pinned_linux_wheels(self):
+        rules = (engine.ROOT / ".dockerignore").read_text("utf-8").splitlines()
+        version = engine.pinned_version()
+        for tag in engine.PLATFORMS:
+            if tag.startswith("manylinux"):
+                self.assertIn(f"!wheelhouse/tmd_grammers-{version}-py3-none-{tag}.whl", rules)
+
     def test_only_an_unpublished_pr_can_select_a_candidate(self):
         self.assertEqual(self.select([self.error(404), self.index(0)]), "candidate")
         self.sleep.assert_not_called()
