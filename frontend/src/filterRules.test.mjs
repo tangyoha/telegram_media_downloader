@@ -43,9 +43,17 @@ test('selected topics compile to numeric comparisons and survive a template chan
 test('topic shortcut preserves unrelated conditions and defers complex rules to the editor', () => {
   const simple = topicSelection('id >= 2 && topic_id == 1');
   assert.deepEqual(simple.ids, ['1']);
+  assert.equal(simple.withIds(['1']), 'id >= 2 && topic_id == 1');
   assert.equal(simple.withIds(['42', '18']), '(topic_id == 42 || topic_id == 18) && id >= 2');
   assert.equal(simple.withIds([]), 'id >= 2');
   assert.equal(topicSelection('').withIds(['1']), 'topic_id == 1');
+  const compact = "caption!='x' and (topic_id==42 or topic_id==18)";
+  assert.equal(topicSelection(compact).withIds(['42', '18']), compact);
+  assert.equal(
+    topicSelection(compact).withIds(['18', '42']),
+    "(topic_id == 18 || topic_id == 42) && caption != 'x'",
+  );
+  assert.equal(topicSelection('id>=2').withIds([]), 'id>=2');
   for (const expr of ['topic_id != 42', 'topic_id == 0', 'topic_id == 2 || id >= 4', 'custom()'])
     assert.equal(topicSelection(expr), null);
 });

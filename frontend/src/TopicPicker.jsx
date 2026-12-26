@@ -13,7 +13,7 @@ import { Modal, IconButton } from './Controls';
 import { useI18n } from './I18n';
 import { api } from './api';
 import { peerOK } from './settingsModel';
-import { filterLength, isMessageId, maxFilterLength, topicIds, topicSelection } from './filterRules';
+import { filterLength, isMessageId, maxFilterLength, sameTopicIds, topicIds, topicSelection } from './filterRules';
 import { ArchiveEditor, archiveExample } from './ArchiveEditor';
 import './topicPicker.css';
 
@@ -307,8 +307,8 @@ export function TopicField({ value, topics, change }) {
           value={ids}
           topics={topics}
           close={() => show(false)}
-          apply={(ids) => {
-            change(ids);
+          apply={(next) => {
+            if (!sameTopicIds(ids, next)) change(next);
             show(false);
           }}
         />
