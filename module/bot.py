@@ -32,7 +32,7 @@ from module.app import (
 from module.download_results import begin_history, receipt, rejected
 from module.forum_topics import prepare_topic
 from module.filter import Filter
-from module.language import Language, _t
+from module.language import MESSAGE_NOT_FOUND, Language, _t
 from module.pipeline import RoundOver, refusal, single_caption
 from module.state_files import atomic_yaml
 from module.user_client import RustUserClient, delivery_feedback, operator_can_access, user_problem
@@ -139,7 +139,7 @@ class DownloadBot:
                 logger.warning("Bot command failed ({})", user_problem(exc))
                 if self.is_running:
                     await client.send_message(
-                        message.from_user.id, f"Command failed ({user_problem(exc)})"
+                        message.from_user.id, f"Command failed {delivery_feedback(exc)}"
                     )
             finally:
                 self.producers.discard(task)
@@ -1008,7 +1008,7 @@ async def download_from_link(client: pyrogram.Client, message: pyrogram.types.Me
             else:
                 await client.send_message(
                     message.from_user.id,
-                    f"{_t('From')} {entity.title} {_t('download')} {message_id} {_t('error')}!",
+                    f"{_t('From')} {entity.title} {_t('download')} {message_id} {_t('error')}! {_t(MESSAGE_NOT_FOUND)}",
                     reply_to_message_id=message.id,
                 )
         return
@@ -1105,7 +1105,7 @@ async def download_from_bot(client: pyrogram.Client, message: pyrogram.types.Mes
         await client.send_message(
             message.from_user.id,
             f"{_t('chat input error, please enter the channel or group link')}\n\n"
-            f"{_t('Error type')} ({user_problem(e)})",
+            f"{_t('Error type')} {delivery_feedback(e)}",
         )
         return
 
@@ -1173,7 +1173,7 @@ async def get_forward_task_node(
     except Exception as e:
         await client.send_message(
             message.from_user.id,
-            f"{_t('Invalid chat link')} ({user_problem(e)})",
+            f"{_t('Invalid chat link')} {delivery_feedback(e)}",
             reply_to_message_id=message.id,
         )
         logger.warning("Chat resolution failed ({})", user_problem(e))
@@ -1225,7 +1225,7 @@ async def get_forward_task_node(
     except Exception as exc:
         await client.send_message(
             message.from_user.id,
-            f"{_t('Invalid chat link')} ({user_problem(exc)})",
+            f"{_t('Invalid chat link')} {delivery_feedback(exc)}",
             reply_to_message_id=message.id,
         )
         return None
@@ -1275,7 +1275,7 @@ async def get_forward_task_node(
             await client.edit_message_text(
                 message.from_user.id,
                 last_reply_message.id,
-                f"Discussion unavailable ({user_problem(exc)})",
+                f"Discussion unavailable {delivery_feedback(exc)}",
             )
             return None
 
@@ -1520,7 +1520,7 @@ async def set_listen_forward_msg(
         await client.edit_message_text(
             message.from_user.id,
             node.reply_message_id,
-            f"Listener setup failed ({user_problem(exc)})",
+            f"Listener setup failed {delivery_feedback(exc)}",
         )
         return
     previous = _bot.listen_forward_chat.get(key)

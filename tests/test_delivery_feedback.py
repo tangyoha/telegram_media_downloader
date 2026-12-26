@@ -5,6 +5,7 @@ from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock, patch
 
 import media_downloader as md
+import pyrogram
 from tmd_grammers import UserError
 
 from module import bot, language
@@ -99,3 +100,29 @@ class DeliveryFeedbackTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((chat, reply), (11, 123))
         self.assertIn(CONFLICT, text)
         self.assertIn("投递记录", text)
+
+    async def test_a_link_the_account_cannot_open_says_what_to_do(self):
+        for code, term in (
+            ("peer_not_resolved", "未加入或频道不存在"),
+            ("channel_private", "无权访问"),
+            ("timeout", "响应超时"),
+        ):
+            instance = bot.DownloadBot()
+            instance.is_running = True
+            instance.allowed_user_ids = [11]
+            instance.client = NS(get_chat=AsyncMock(side_effect=UserError(code)))
+            handler = instance.message_handler(bot.download_from_link, pyrogram.filters.all)
+            message = NS(
+                text="https://t.me/c/1234567890/5", from_user=NS(id=11), chat=NS(id=11)
+            )
+            client = NS(send_message=AsyncMock())
+            with (
+                self.subTest(code=code),
+                patch.object(bot, "_bot", instance),
+                patch.object(language, "_language", language.Language.ZH),
+            ):
+                await handler.callback(client, message)
+                client.send_message.assert_awaited_once()
+                text = client.send_message.await_args.args[1]
+                self.assertIn(f"({code}) ", text)
+                self.assertIn(term, text)

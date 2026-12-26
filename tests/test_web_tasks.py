@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, patch
 import uuid
 
 import media_downloader as md
+from tmd_grammers import UserError
 from module.app import Application, TaskNode, DownloadStatus, TaskType
 from module.download_stat import DownloadProgress, update_download_status
 from module.web_login import WebError
@@ -37,6 +38,18 @@ class TaskTests(unittest.IsolatedAsyncioTestCase):
         job = self.registry.jobs[jid]
         await job.runner
         return job
+
+    async def test_a_private_link_the_account_cannot_open_fails_with_its_own_code(self):
+        for code in ("peer_not_resolved", "channel_private"):
+            with (
+                self.subTest(code=code),
+                patch.object(self.client, "get_chat", side_effect=UserError(code)),
+            ):
+                job = await self.create(request(link="https://t.me/c/1234567890/5"))
+                self.assertEqual((job.state, job.snapshot()["error"]), ("failure", code))
+                self.registry.control(
+                    dict(id=job.id, version=job.snapshot()["version"], action="remove")
+                )
 
     def control(self, job, action, revision=None):
         return self.registry.control(

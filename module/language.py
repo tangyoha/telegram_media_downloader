@@ -27,12 +27,39 @@ DELIVERY_CONFLICT = (
     "This item conflicts with an existing delivery record and was not sent again. "
     "Check the destination and the original delivery method. Do not clear the delivery history."
 )
+CHAT_NOT_FOUND = (
+    "Not joined, or no such chat. Join a private channel with this account first. "
+    "For a public link, check the username."
+)
+CHAT_PRIVATE = "No access to this channel or group."
+TELEGRAM_TIMEOUT = "Telegram timed out. Try again later."
+MESSAGE_NOT_FOUND = "Message not found. Check the link."
 
 translations = {
     DELIVERY_CONFLICT: [
         "这条消息与已有投递记录冲突，本次未再次发送。请核对目标和原投递方式，勿清空投递记录。",
         "Это сообщение конфликтует с существующей записью об отправке. Повторной отправки не было. Проверьте получателя и исходный способ отправки. Не очищайте историю отправок.",
         "Це повідомлення конфліктує з наявним записом про надсилання. Його не надіслано повторно. Перевірте одержувача й початковий спосіб надсилання. Не очищуйте історію надсилань.",
+    ],
+    CHAT_NOT_FOUND: [
+        "未加入或频道不存在。私有频道请先用当前账号加入，公开链接请核对用户名。",
+        "Вы не вступили, или чата нет. В закрытый канал сначала вступите с этого аккаунта. В публичной ссылке проверьте имя пользователя.",
+        "Ви не приєдналися, або чату немає. До приватного каналу спершу приєднайтеся з цього облікового запису. У публічному посиланні перевірте ім’я користувача.",
+    ],
+    CHAT_PRIVATE: [
+        "无权访问这个频道或群组。",
+        "Нет доступа к этому каналу или группе.",
+        "Немає доступу до цього каналу або групи.",
+    ],
+    TELEGRAM_TIMEOUT: [
+        "Telegram 响应超时，请稍后重试。",
+        "Telegram не ответил. Повторите позже.",
+        "Telegram не відповів. Повторіть пізніше.",
+    ],
+    MESSAGE_NOT_FOUND: [
+        "找不到这条消息，请核对链接。",
+        "Сообщение не найдено. Проверьте ссылку.",
+        "Повідомлення не знайдено. Перевірте посилання.",
     ],
     "Unfinished messages": ["未完成的消息", "Незавершённые сообщения", "Незавершені повідомлення"],
     "Source topic": ["来源话题", "Тема источника", "Тема джерела"],

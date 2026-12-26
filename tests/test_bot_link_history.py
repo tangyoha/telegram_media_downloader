@@ -72,6 +72,13 @@ class BotLinkHistoryTests(IpcFixture):
         self.assertEqual(md.queue.get_nowait()[0].id, 9)
         md.queue.task_done()
 
+    async def test_a_missing_message_is_not_reported_as_a_missing_chat(self):
+        self.engine.content = [row(9)]
+        await self.link(8)
+        self.bot.send_message.assert_awaited_once()
+        self.assertIn(bot._t(bot.MESSAGE_NOT_FOUND), self.bot.send_message.await_args.args[1])
+        self.assertTrue(md.queue.empty())
+
     async def test_link_filter_reads_literal_url_before_path_cleanup(self):
         self.rule(download_filter="caption == r'(?s).*https://.*'")
         self.engine.content = [row(8, text="source: https://t.me/source/8")]

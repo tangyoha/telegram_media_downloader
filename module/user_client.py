@@ -11,7 +11,7 @@ from loguru import logger
 
 from module.app import DownloadStatus
 from module.mounted_yaml import RecoveryError
-from module.language import DELIVERY_CONFLICT, _t
+from module.language import CHAT_NOT_FOUND, CHAT_PRIVATE, DELIVERY_CONFLICT, TELEGRAM_TIMEOUT, _t
 from module.config_yaml import ConfigError, local_proxy, runtime_peer
 from module.engine_contract import ENGINE_VERSION, matches_engine
 from module.download_stat import (
@@ -83,12 +83,19 @@ def user_problem(exc):
     return type(exc).__name__
 
 
+_ADVICE = {
+    "operation_payload_mismatch": DELIVERY_CONFLICT,
+    "peer_not_resolved": CHAT_NOT_FOUND,
+    "channel_private": CHAT_PRIVATE,
+    "timeout": TELEGRAM_TIMEOUT,
+}
+
+
 def delivery_feedback(exc):
     """Add advice to human-facing messages, never to the Web error code."""
     code = user_problem(exc)
-    if code == "operation_payload_mismatch":
-        return f"({code}) {_t(DELIVERY_CONFLICT)}"
-    return f"({code})"
+    advice = _ADVICE.get(code)
+    return f"({code}) {_t(advice)}" if advice else f"({code})"
 
 
 def _sdk():
