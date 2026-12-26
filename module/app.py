@@ -8,6 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
+from pathlib import PureWindowsPath
 from typing import TYPE_CHECKING, Callable, List, Optional, Union
 
 from loguru import logger
@@ -861,8 +862,15 @@ class Application:
         res: str = self.save_path
         archive = getattr(message, "archive", None)
         order = archive["order"] if archive else self.file_path_prefix
+        folder = getattr(message, "topic_folder", None)
+        if folder and "topic" in order and "media_datetime" in order:
+            # YAML date formats may contain either separator. Keep nested dates
+            # relative so they cannot discard the assigned topic directory.
+            date_path = PureWindowsPath(media_datetime)
+            if date_path.anchor or ".." in date_path.parts:
+                media_datetime = message.date.strftime("%Y_%m")
         for prefix in order:
-            if prefix == "topic" and (folder := getattr(message, "topic_folder", None)):
+            if prefix == "topic" and folder:
                 res = os.path.join(res, folder)
             elif prefix == "chat_title":
                 res = os.path.join(res, chat_title)
