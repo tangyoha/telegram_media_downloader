@@ -1,6 +1,7 @@
 """Offline Bot requests, download receipts and the periodic reply loop."""
 
 import asyncio
+from collections.abc import AsyncIterator
 from pathlib import Path
 from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock, patch
@@ -9,7 +10,7 @@ from ruamel.yaml import YAML
 
 import media_downloader as md
 from module import bot
-from module.app import DownloadStatus
+from module.app import DownloadStatus, TaskNode
 from module.config_yaml import ConfigError
 from module.web_login import Controller
 from module.web_tasks import TaskRegistry
@@ -155,12 +156,15 @@ class BotDownloadNotifications(IpcFixture):
             await asyncio.wait_for(self.attachment(21), 1)
         self.assertEqual(md.queue.qsize(), 1)
 
-    async def test_final_link_keeps_web_progress_and_reports_once(self) -> None:
+    def attach_web(self) -> None:
         registry = TaskRegistry(
             self.app, self.client, md.add_download_task, md.download_chat_task
         )
         self.app.task_registry = registry
         self.addAsyncCleanup(registry.close)
+
+    async def test_final_link_keeps_web_progress_and_reports_once(self) -> None:
+        self.attach_web()
         await bot.download_from_link(self.bot, self.command("https://t.me/source/8"))
         message, node = md.queue.get_nowait()
         node.last_reply_time = 0
@@ -238,13 +242,65 @@ class BotDownloadNotifications(IpcFixture):
         self.assertIn("No matching messages", replies[1].args[1])
         self.bot.edit_message_text.assert_not_awaited()
 
-    async def test_failed_history_reports_once_without_exposing_details(self) -> None:
-        self.owner.download_chat_task = AsyncMock(
-            side_effect=RuntimeError("private path")
+    async def pending_history(self) -> tuple[TaskNode, asyncio.Future[dict]]:
+        self.attach_web()
+        reading = asyncio.Event()
+        response = asyncio.get_running_loop().create_future()
+
+        async def history(*args: object, **kwargs: object) -> AsyncIterator[dict]:
+            reading.set()
+            yield await response
+
+        self.engine.history = history
+        await bot.download_from_bot(
+            self.bot, self.command("/download https://t.me/source 8 10")
         )
-        await self.batch()
+        await asyncio.wait_for(reading.wait(), 1)
+        return next(iter(self.owner.task_node.values())), response
+
+    async def test_history_failure_after_stop_preserves_web_and_bot_feedback(
+        self,
+    ) -> None:
+        node, response = await self.pending_history()
+        query = NS(
+            data="stop_download",
+            from_user=NS(id=OWNER),
+            message=NS(chat=NS(id=OWNER), id=44),
+            answer=AsyncMock(),
+        )
+        await bot.on_query_handler(self.bot, query)
+        menu = self.bot.edit_message_text.await_args.kwargs["reply_markup"]
+        query.data = menu.inline_keyboard[1][0].callback_data
+        await bot.on_query_handler(self.bot, query)
+        await self.poll()
+        self.assertFalse(self.owner.task_node)
+        self.assertEqual(node.web_job.state, "stopped")
+        response.set_exception(RuntimeError("late reply"))
+        await asyncio.gather(*self.owner.producers)
+        self.bot.send_message.assert_not_awaited()
+        self.assertEqual(self.bot.edit_message_text.await_count, 2)
+        self.assertEqual(node.web_job.state, "stopped")
+        self.assertIsNone(node.web_job.error)
+
+    async def test_history_failure_during_shutdown_is_silent(self) -> None:
+        node, response = await self.pending_history()
+        self.app.is_running = False
+        response.set_exception(RuntimeError("draining"))
+        await asyncio.gather(*self.owner.producers)
+        await self.poll()
+        self.assertEqual(node.web_job.state, "stopped")
+        self.assertIsNone(node.web_job.error)
+        self.bot.send_message.assert_not_awaited()
+        self.bot.edit_message_text.assert_not_awaited()
+
+    async def test_failed_history_reports_once_without_exposing_details(self) -> None:
+        node, response = await self.pending_history()
+        response.set_exception(RuntimeError("private path"))
+        await asyncio.gather(*self.owner.producers)
         await self.poll()
         await self.poll()
+        self.assertEqual(node.web_job.state, "failure")
+        self.assertEqual(node.web_job.error, "RuntimeError")
         self.bot.send_message.assert_awaited_once()
         summary = self.bot.send_message.await_args.args[1]
         self.assertIn("Download failed (RuntimeError)", summary)

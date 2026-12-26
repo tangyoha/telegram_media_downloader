@@ -229,10 +229,15 @@ class DownloadBot:
             try:
                 await self.download_chat_task(self.client, rule, node)
             except Exception as exc:
+                # An in-flight history request may fail after /stop or during shutdown.
+                if node.is_stop_transmission:
+                    return
+                node.stop_transmission()
+                if not self.is_running or not self.app.is_running:
+                    return
                 code = user_problem(exc)
                 if node.web_job:
                     node.web_job.error = code
-                node.stop_transmission()
                 logger.warning("Bot history failed ({})", code)
                 if node.final_reply_to is not None:
                     await self.download_reply(
