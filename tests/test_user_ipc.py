@@ -1283,7 +1283,7 @@ class EntrypointTests(unittest.TestCase):
                 client.start.assert_awaited_once()
                 client.stop.assert_awaited_once()
                 client.first_login.assert_not_called()
-                web.assert_called_once_with(app)
+                web.assert_called_once_with(app, setup=None)
                 web.return_value.close.assert_called_once()
                 for method in (bot, chats, save):
                     method.assert_not_called()

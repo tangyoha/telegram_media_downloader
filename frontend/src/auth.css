@@ -138,6 +138,46 @@
   line-height: 1.65;
   text-wrap: pretty;
 }
+.auth-create-password {
+  padding-top: clamp(20px, 6vh, 75px);
+}
+.auth-unlock .auth-summary {
+  text-wrap: balance;
+}
+.auth-create-password .field {
+  text-align: left;
+}
+.auth-create-password .field small {
+  display: block;
+  margin: 5px 0 0 8px;
+}
+.password-help {
+  margin-top: 12px;
+  font-size: 0.9rem;
+}
+.password-help summary {
+  width: fit-content;
+  margin: auto;
+  padding: 12px 4px;
+  color: var(--blue);
+  font-weight: 500;
+  cursor: pointer;
+}
+.password-help > div {
+  padding: 14px 16px;
+  background: var(--soft);
+  border-radius: var(--control-radius);
+  color: var(--text);
+  text-align: left;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.password-help p + p {
+  margin-top: 8px;
+}
+.password-help code {
+  font-weight: 600;
+}
 .auth-fields {
   display: flex;
   flex-direction: column;
