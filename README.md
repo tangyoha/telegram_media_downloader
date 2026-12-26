@@ -148,7 +148,7 @@ Leave `chat: []` for individual links. The app saves your Telegram authorization
 | Configure a proxy, enable remote access or troubleshoot HTTP 403 | [Networking](https://github.com/tangyoha/telegram_media_downloader/wiki/Network-EN) |
 | Migrate or resume interrupted tasks | [Upgrade to 3.0](https://github.com/tangyoha/telegram_media_downloader/wiki/Upgrade-3.0-EN) · [Recovery](https://github.com/tangyoha/telegram_media_downloader/wiki/Recovery-EN) |
 
-**Bot download notifications.** To get just one result per attachment, link or `/download` command, set `bot_download_notifications: final` at the top level of `config.yaml` and restart. You can still follow progress in the web app. If Telegram rate-limits a reply, downloads continue but you may miss the result. Remove this setting or use `progress` to restore live updates.
+**Bot download notifications.** Set `bot_download_notifications: final` at the top level of `config.yaml` and restart. The Bot queues attachments, links and `/download` requests without waiting for a reply, then tries to send one result per request. Telegram rate limits can delay or prevent delivery. You can still follow progress in the web app. In the default `progress` mode, the Bot tries to send a progress message first. A slow reply delays queueing, but a failed reply won't prevent it.
 
 ## FAQ
 

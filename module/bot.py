@@ -46,8 +46,6 @@ from utils.meta_data import MetaData
 
 # pylint: disable = C0301, R0902
 
-DOWNLOAD_REPLY_TIMEOUT = 5.0
-
 
 def check_bot_profile(app):
     """Never open a cached user or test session as the Bot transport."""
@@ -180,11 +178,9 @@ class DownloadBot:
     async def download_reply(self, caller: int | str, request_id: int, text: str) -> int:
         """Feedback is best effort. A rate limit must not reject a download."""
         try:
-            # Pyrogram can sleep and retry short FloodWaits inside send_message.
-            async with asyncio.timeout(DOWNLOAD_REPLY_TIMEOUT):
-                reply = await self.bot.send_message(
-                    caller, text, reply_to_message_id=request_id
-                )
+            reply = await self.bot.send_message(
+                caller, text, reply_to_message_id=request_id
+            )
             return reply.id
         except Exception as exc:
             logger.warning("Bot download reply failed ({})", type(exc).__name__)

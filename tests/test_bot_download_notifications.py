@@ -146,15 +146,46 @@ class BotDownloadNotifications(IpcFixture):
         self.bot.edit_message_text.assert_not_awaited()
         self.assertFalse(self.owner.task_node)
 
-    async def test_internal_wait_on_first_reply_is_bounded(self) -> None:
-        async def stalled(*args: object, **kwargs: object) -> None:
-            await asyncio.Event().wait()
+    async def test_slow_final_reply_allows_another_attachment_to_queue(self) -> None:
+        sending, release, delivered = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        replies = []
 
-        self.app.assign_config(settings())
-        self.bot.send_message.side_effect = stalled
-        with patch.object(bot, "DOWNLOAD_REPLY_TIMEOUT", 0.01):
-            await asyncio.wait_for(self.attachment(21), 1)
-        self.assertEqual(md.queue.qsize(), 1)
+        async def send(caller: int, text: str, *, reply_to_message_id: int) -> NS:
+            if reply_to_message_id == 21:
+                sending.set()
+                await release.wait()
+            replies.append((caller, reply_to_message_id, text))
+            if reply_to_message_id == 22:
+                delivered.set()
+            return NS(id=reply_to_message_id + 10)
+
+        await self.attachment(21)
+        _, first = md.queue.get_nowait()
+        first.stat(DownloadStatus.SuccessDownload)
+        md.queue.task_done()
+        self.bot.send_message.side_effect = send
+        poller = asyncio.create_task(self.owner.update_reply_message())
+        try:
+            await asyncio.wait_for(sending.wait(), 2)
+            await asyncio.wait_for(self.attachment(22), 2)
+            _, second = md.queue.get_nowait()
+            second.stat(DownloadStatus.FailedDownload)
+            md.queue.task_done()
+            self.bot.send_message.assert_awaited_once()
+            self.assertFalse(replies)
+            release.set()
+            await asyncio.wait_for(delivered.wait(), 6)
+        finally:
+            release.set()
+            poller.cancel()
+            await asyncio.gather(poller, return_exceptions=True)
+        self.assertEqual(
+            [(uid, mid) for uid, mid, _ in replies], [(OWNER, 21), (OWNER, 22)]
+        )
+        self.assertIn("Success: 1", replies[0][2])
+        self.assertIn("Failed: 1", replies[1][2])
+        self.bot.edit_message_text.assert_not_awaited()
+        self.assertFalse(self.owner.task_node)
 
     def attach_web(self) -> None:
         registry = TaskRegistry(

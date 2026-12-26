@@ -148,7 +148,7 @@ python3 -m venv .venv
 | 配置代理、远程访问或排查 403 | [网络与代理](https://github.com/tangyoha/telegram_media_downloader/wiki/Network) |
 | 更新旧版、找回进度或恢复中断任务 | [升级到 3.0](https://github.com/tangyoha/telegram_media_downloader/wiki/Upgrade-3.0) · [恢复与排错](https://github.com/tangyoha/telegram_media_downloader/wiki/Recovery) |
 
-**Bot 下载通知**。在 `config.yaml` 顶层设置 `bot_download_notifications: final` 后重启，Bot 对每个附件、消息链接或 `/download` 命令只回复一次下载结果。下载进度仍可在网页查看。Telegram 限制 Bot 发消息时，下载会继续，但结果通知可能无法送达。删除此项或设为 `progress` 可恢复默认的进度更新。
+**Bot 下载通知**。在 `config.yaml` 顶层设置 `bot_download_notifications: final` 后重启，附件、消息链接和 `/download` 请求入队时无需等待 Bot 回复。每个请求结束后，Bot 会尝试发送一次结果。Telegram 限流可能导致通知延迟或无法送达，下载进度仍可在网页查看。默认的 `progress` 模式会先尝试发送进度消息。回复慢时入队会推迟，发送失败时下载仍会入队。
 
 ## 常见问题
 
