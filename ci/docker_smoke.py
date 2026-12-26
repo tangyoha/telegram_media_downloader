@@ -583,21 +583,21 @@ def compose_check(image, platform):
                 "-c",
                 CHECK
                 + """
+from tmd_grammers import Journal
 from module.app import Application
+from module.language import Language
+from module.progress import Pending, Progress
 from module.web_tasks import TaskRegistry
 app = Application("config.yaml","data.yaml","compose-test")
 app.load_config()
 assert not app.bot_token and not app.enable_web
 assert app.web_host == "0.0.0.0" and app.web_port == 5000
 assert app.telegram_backend == "rust_ipc"
-rule = next(iter(app.chat_download_config.values()))
-rule.last_read_message_id=17
-rule.finish_task=True
-rule.ids_to_retry=[9]
+app.set_language(Language.ZH)
 app.update_config()
-app.load_config()
-rule = next(iter(app.chat_download_config.values()))
-assert rule.last_read_message_id==18 and rule.ids_to_retry==[9]
+journal = Journal(Path(app.session_file_path) / "user-v2.db")
+Progress(journal.db, "compose-test", 8).add([Pending(9)], 18)
+journal.close()
 """,
             )
             # Exit during the real EBUSY fallback. A fresh --rm container must
@@ -633,11 +633,15 @@ state_files.atomic_yaml(config_yaml(), {"web_port": 6000, "chat": []}, "config.y
                 "-c",
                 """
 from pathlib import Path
+from tmd_grammers import Journal
 from module.app import Application
+from module.language import Language
+from module.progress import Progress
 app = Application("config.yaml","data.yaml","compose-recovered")
 app.load_config()
-rule = next(iter(app.chat_download_config.values()))
-assert rule.last_read_message_id == 18 and rule.ids_to_retry == [9]
+assert app.language is Language.ZH and list(app.chat_download_config) == [-1001234567]
+progress = Progress(Journal(Path(app.session_file_path) / "user-v2.db").db, "compose-test", 8)
+assert progress.next == 18 and [row.mid for row in progress.pending()] == [9]
 assert not list(Path("/state").glob(".yaml-*.pending"))
 """,
             )

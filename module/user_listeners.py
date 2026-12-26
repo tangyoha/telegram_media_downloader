@@ -1,7 +1,8 @@
 """Persist only explicit listen rules, under the verified user journal's lease."""
 
-from module.scan_state import ScanState
 from module.app import TaskNode, TaskType
+from module.progress import listener_progress
+from module.user_delivery import DeliveryScan
 from module.user_client import operator_can_access
 
 
@@ -122,34 +123,28 @@ class ListenerStore:
                     "INSERT INTO listeners VALUES(?,?,?,?,?,?,?,?,?)",
                     (*key, expression, mode, cursor, node.reply_message_id),
                 )
-        node.listener_cursor = cursor
-        node.listener_albums = ScanState(self.client, "bot", self.key(node))
         node.listener_mode = mode
         node.source_id = node.chat_id
+        self._open(node, cursor)
 
-    def advance(self, node, next_id):
-        if (
-            node.is_stop_transmission
-            or type(next_id) is not int
-            or not node.listener_cursor < next_id < 2**31
-        ):
-            raise ValueError("invalid_listener_cursor")
-        with node.listener_albums.advance_through(next_id):
-            changed = self.db.execute(
-                "UPDATE listeners SET cursor=? WHERE bot=? AND owner=? AND source=? AND target=? AND topic=? AND cursor=?",
-                (next_id, *self.key(node), node.listener_cursor),
-            )
-            if changed.rowcount != 1:
-                raise ValueError("listener_changed")
-        node.listener_cursor = next_id
+    def _open(self, node, cursor):
+        node.upload_user = self.client
+        progress = listener_progress(self.client, "bot", self.key(node), cursor)
+        DeliveryScan(self.client, self.client.app, node, progress, mode=node.listener_mode, live=True)
+        node.listener_cursor = progress.next - 1
 
     def remove(self, node):
-        with node.listener_albums.advance_through(2**31):
+        with self.journal.transaction():
             self.db.execute(
                 "DELETE FROM listeners WHERE bot=? AND owner=? AND source=? AND target=? AND topic=?",
                 self.key(node),
             )
-        node.listener_albums.closed = True
+            # A rule that was blocked at startup never opened its progress.
+            progress = node.scan.progress if node.scan else listener_progress(
+                self.client, "bot", self.key(node), 0
+            )
+            progress.remove()
+        progress.closed = True
 
     def restore(self, bot):
         self.allowed = set(bot.allowed_user_ids)
@@ -196,11 +191,12 @@ class ListenerStore:
             )
             node.upload_user = self.client
             node.source_id = source
-            node.listener_cursor = cursor
-            node.listener_albums = ScanState(self.client, "bot", self.key(node))
             node.listener_needs_check = True
             node.listener_mode = mode
             node.listener_blocked = blocked
+            node.listener_cursor = cursor
+            if not blocked:
+                self._open(node, cursor)
             node.is_running = True
             nodes.append(node)
             if not blocked:

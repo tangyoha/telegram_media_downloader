@@ -334,7 +334,7 @@ def _channels(doc, rows):
                 else:
                     doc.pop(k, None)
             return
-        for k in COLUMNS.values():
+        for k in (*COLUMNS.values(), "skip_message_ids"):
             doc.pop(k, None)
     if doc.get("ids_to_retry"):
         require(

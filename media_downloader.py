@@ -5,7 +5,6 @@ import logging
 import os
 import shutil
 import signal
-import sqlite3
 import threading
 import stat
 import sys
@@ -23,9 +22,9 @@ from rich.logging import RichHandler
 from module.app import Application, ChatDownloadConfig, DownloadStatus, TaskNode
 from module.config_yaml import ConfigError
 from module.bot import quiesce_bot, start_download_bot, stop_download_bot
-from module.retry import RetryScan
-from module.albums import AlbumConflict, AlbumScan, MissingAlbumMember, needs_caption, resolve_caption
-from module.download_results import begin_history, receipt, rejected
+from module.pipeline import DownloadScan, needs_caption
+from module.progress import Progress, configured_progress
+from module.download_results import begin_history, receipt
 from module.download_paths import media_format, media_paths, text_path
 from module.forum_topics import prepare_topic
 from module.download_stat import begin_bot_attachment, update_download_status
@@ -36,17 +35,14 @@ from module.pyrogram_extension import (
     get_extension,
     record_download_status,
     report_bot_status,
-    set_meta_data,
     update_cloud_upload_stat,
 )
 from module.user_client import LoginRequired, RustUserClient, delivery_feedback, user_problem
 from module.user_message import UserMessage
-from module.topic_scope import eligible
 from module.web import init_web
 from module.web_transfers import WebTransfers, bot_download, wait_for_bot_limit, wait_for_transfer
 from utils.log import LogFilter
 from utils.meta import print_meta
-from utils.meta_data import MetaData
 
 logging.basicConfig(
     level=logging.INFO,
@@ -253,14 +249,11 @@ async def add_download_task(
     node: TaskNode,
 ):
     """Add Download task"""
-    if message.empty or (node.is_stop_transmission and node.web_origin != "config"):
+    if message.empty or node.is_stop_transmission:
         return False
-    node.record_download(message.id, DownloadStatus.Downloading)
     transfers = getattr(app, "web_transfers", None)
     if transfers is not None:
         if not await transfers.put((message, node)):
-            if not node.is_stop_transmission or node.web_origin == "config":
-                node.record_download(message.id, DownloadStatus.FailedDownload)
             return False
     else:
         await queue.put((message, node))
@@ -765,6 +758,7 @@ async def download_chat_task(
             raise ValueError("wrong_peer")
         node.has_protected_content = source.has_protected_content
     node.source_id = source.id
+    skip = app.skipped_ids(source, node.chat_id)
     if node.upload_telegram_chat_id:
         from module.user_delivery import run_upload_history
 
@@ -775,68 +769,26 @@ async def download_chat_task(
             chat_download_config,
             download_media,
             save_msg_to_file,
+            skip,
         )
-    begin_history(node, source, chat_download_config.download_filter, "channel")
-    chat_download_config.node = node
-
-    captions = needs_caption(app, chat_download_config.download_filter)
-    candidates = RetryScan(chat_download_config, node, client, captions=captions)
-    scan = AlbumScan(candidates.state if captions else None)
-    registry = getattr(app, "task_registry", None)
-
-    def stopped():
-        return node.is_stop_transmission or not app.is_running or getattr(registry, "closing", False)
-
-    async for message in candidates.rows():
-        if stopped():
-            return
-        allowed = eligible(node, message)
-        await node.wait_resume()
-        if stopped():
-            return
-        reason = "unsupported" if not allowed else "filter"
-        if not allowed and node.source_topic_id and message.message_thread_id != node.source_topic_id:
-            reason = "scope"
-        if allowed:
-            try:
-                caption = await resolve_caption(
-                    client, app, node, message, chat_download_config.download_filter,
-                    scan=scan, page=candidates.page,
-                )
-            except (MissingAlbumMember, AlbumConflict) as exc:
-                if isinstance(exc, AlbumConflict) and (node.bot or node.web_origin != "config"):
-                    raise
-                if stopped():
-                    return
-                if not node.bot and node.web_origin == "config":
-                    node.pending_retry_ids.add(message.id)
-                    app.set_download_id(node, message.id, DownloadStatus.FailedDownload)
-                else:
-                    node.total_task += 1
-                    receipt(app, node, message, DownloadStatus.FailedDownload)
-                continue
-            # A stop during metadata I/O must not produce a receipt or enqueue a file.
-            if stopped():
-                return
-            meta_data = MetaData()
-            set_meta_data(meta_data, message, caption)
-            allowed = app.exec_filter(chat_download_config, meta_data)
-        await prepare_topic(client, app, node, message)
-        if stopped():
-            return
-        if allowed:
-            if not await add_download_task(message, node) and (
-                node.is_stop_transmission or not app.is_running
-            ):
-                return
-        else:
-            rejected(
-                node, message, reason, chat_download_config.download_filter,
-                getattr(app, "download_filter", None),
-            )
-            if not node.bot and node.web_origin != "web":
-                app.set_download_id(node, message.id, DownloadStatus.SkipDownload)
-
+    expression = chat_download_config.download_filter
+    begin_history(node, source, expression, "channel")
+    configured = not node.bot and node.web_origin == "config"
+    node.download_filter = expression
+    scan = DownloadScan(
+        client, app, node,
+        configured_progress(client, node, chat_download_config, skip=skip) if configured
+        else Progress.temporary(chat_download_config.last_read_message_id),
+        # Only captions need the whole album. Files are otherwise independent.
+        grouped=needs_caption(app, expression),
+        skip=skip,
+        enqueue=add_download_task,
+    )
+    if await scan.run():
+        if configured:
+            app.download_failed |= scan.problem() is not None
+        elif not node.failed_download_task:
+            node.scan_failed("message_unavailable")
     node.is_running = True
 
 
@@ -849,16 +801,16 @@ async def download_all_chat(client: pyrogram.Client):
                 app.task_registry.attach(value.node, "config")
             await download_chat_task(client, value, value.node)
         except Exception as e:
-            code = user_problem(e)
-            if code == "configured_peer_changed":
-                value.node.pending_retry_ids.update(value.ids_to_retry)
-            value.node.scan_failed(code)
+            value.node.scan_failed(user_problem(e))
             app.download_failed = True
             logger.warning("History task failed {}", delivery_feedback(e))
         finally:
             count = len(value.node.pending_retry_ids)
             if count:
-                logger.warning("{} messages deferred for the next configured run", count)
+                logger.warning(
+                    "{} messages are unfinished and will be tried again on the next run. "
+                    "List them in skip_message_ids to give them up.", count
+                )
                 job = value.node.web_job
                 if job and job.history:
                     try:
@@ -924,13 +876,6 @@ async def _cancel_tasks(tasks):
 async def stop_server(client: pyrogram.Client, workers=()):
     """Let the engine flush checkpoints before cancelling its callers."""
     await _cancel_tasks(workers)
-    if any(rule.state for rule in getattr(app, "chat_download_config", {}).values()):
-        # The last outcomes belong in the journal, which closes with the client.
-        try:
-            app.update_config()
-        except (OSError, ConfigError, sqlite3.Error) as exc:
-            app.download_failed = True
-            logger.error("Checkpoint failed ({})", type(exc).__name__)
     await client.stop()
 
 
@@ -1063,7 +1008,6 @@ def main():
             logger.info(f"{_t('update config')}......")
             app.update_config()
             logger.success(
-                f"{_t('Updated last read message_id to config file')},"
                 f"{_t('total download')} {app.total_download_task}, "
                 f"{_t('total upload file')} "
                 f"{app.cloud_drive_config.total_upload_success_file_count}"

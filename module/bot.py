@@ -29,14 +29,14 @@ from module.app import (
     TaskNode,
     TaskType,
 )
-from module.albums import ManualHistory, resolve_caption
 from module.download_results import begin_history, receipt, rejected
 from module.forum_topics import prepare_topic
 from module.filter import Filter
 from module.language import Language, _t
+from module.pipeline import RoundOver, refusal, single_caption
 from module.state_files import atomic_yaml
 from module.user_client import RustUserClient, delivery_feedback, operator_can_access, user_problem
-from module.user_delivery import batches, forward_batch
+from module.user_delivery import forward_range
 from module.user_listeners import ListenerStore
 from module.user_message import UserMessage
 from module.topic_scope import batch_link, resolve_topic, scope_label
@@ -782,11 +782,11 @@ def _attachment_identity(message: pyrogram.types.Message) -> tuple:
     )
 
 
-def _direct_metadata(message: pyrogram.types.Message, *, from_link: bool) -> MetaData:
+def _direct_metadata(message: pyrogram.types.Message) -> MetaData:
     """Match history filters without changing the message used for transfer."""
     metadata = MetaData()
-    set_meta_data(metadata, message, message.download_caption if from_link else None)
-    if not from_link and getattr(message, "forward_from_chat", None):
+    set_meta_data(metadata, message)
+    if getattr(message, "forward_from_chat", None):
         # Telegram assigns a new ID and date to the copy in the Bot's inbox.
         metadata.message_id = getattr(message, "forward_from_message_id", None)
         metadata.message_date = getattr(message, "forward_date", None)
@@ -833,7 +833,7 @@ async def direct_download(
                 download_bot.client, download_bot.app, node, download_message,
                 track_history=bool(getattr(registry, "ledger", None)),
             )
-            await resolve_caption(
+            await single_caption(
                 download_bot.client, download_bot.app, node, download_message, rule.download_filter
             )
         except Exception as exc:
@@ -857,25 +857,35 @@ async def direct_download(
             )
             return
 
-    if rule.download_filter:
-        metadata = _direct_metadata(download_message, from_link=linked)
-        if not download_bot.app.exec_filter(rule, metadata):
-            # Preserve the Bot's single reply and its task numbering. Capture
-            # the failed clause before any other command can reuse the parser.
-            if registry:
-                registry.attach(node, "bot")
-                begin_history(node, source, rule.download_filter, "one")
-                rejected(
-                    node, download_message, "filter", rule.download_filter,
-                    download_bot.app.download_filter,
-                )
-                node.is_running = True
-            await download_bot.bot.send_message(
-                message.from_user.id,
-                _t("Skipped by download filter"),
-                reply_to_message_id=message.id,
+    reason = None
+    if linked:
+        node.download_filter = rule.download_filter
+        if download_message.id in download_bot.app.skipped_ids(source, link_peer):
+            reason = "scope"
+        elif rule.download_filter:
+            reason = refusal(
+                download_bot.app, node, download_message,
+                download_message.download_caption or "", forwarding=False,
             )
-            return
+    elif rule.download_filter and not download_bot.app.exec_filter(rule, _direct_metadata(download_message)):
+        reason = "filter"
+    if reason:
+        # Preserve the Bot's single reply and its task numbering. Capture
+        # the failed clause before any other command can reuse the parser.
+        if registry:
+            registry.attach(node, "bot")
+            begin_history(node, source, rule.download_filter, "one")
+            rejected(
+                node, download_message, reason, rule.download_filter,
+                download_bot.app.download_filter,
+            )
+            node.is_running = True
+        await download_bot.bot.send_message(
+            message.from_user.id,
+            _t("Skipped by download filter"),
+            reply_to_message_id=message.id,
+        )
+        return
 
     if client is not None:
         # Keep the request's combined rule, including its visible forward source.
@@ -887,7 +897,7 @@ async def direct_download(
             if _attachment_identity(fresh) != identity:
                 return False
             return not rule.download_filter or download_bot.app.exec_filter(
-                rule, _direct_metadata(fresh, from_link=False)
+                rule, _direct_metadata(fresh)
             )
 
         node.attachment_check = check_attachment
@@ -1328,28 +1338,17 @@ async def forward_message_impl(
         return
 
     try:
-        history = _bot.client.history(
-            node.source_id,
-            cursor=offset_id,
-            end=node.end_offset_id,
-            limit=node.limit,
-        )
-        manual = ManualHistory(history)
-        async for rows in batches(manual):
-            if node.is_stop_transmission or not _bot.is_running:
-                break
-            await node.wait_resume()
-            if node.is_stop_transmission or not _bot.is_running:
-                break
-            await forward_batch(_bot.client, _bot.app, node, rows, manual=manual)
-            await report_bot_status(client, node)
+        source = await _bot.client.get_chat(node.source_id)
+        await forward_range(_bot.client, _bot.app, node, source, _bot.app.telegram_forward_mode)
     except Exception as exc:
         if node.web_job:
             node.web_job.error = user_problem(exc)
         feedback = delivery_feedback(exc)
-        if node.missing_album_ids:
-            ids = ", ".join(f"#{mid}" for mid in node.missing_album_ids)
-            feedback = f"{_t('Incomplete album. Missing messages')} {ids}"
+        if node.pending_retry_ids:
+            ids = ", ".join(f"#{mid}" for mid in sorted(node.pending_retry_ids)[:20])
+            if (more := len(node.pending_retry_ids) - 20) > 0:
+                ids += f" +{more}"
+            feedback += f"\n{_t('Unfinished messages')} {ids}"
         await client.edit_message_text(
             message.from_user.id,
             node.reply_message_id,
@@ -1379,68 +1378,49 @@ async def forward_messages(client: pyrogram.Client, message: pyrogram.types.Mess
     return await forward_message_impl(client, message, False)
 
 
-async def check_new_messages(
-    client: RustUserClient, chat_id: int, node: TaskNode,
-):
-    """Forward only from the rule’s last durable cursor."""
+async def check_new_messages(client: RustUserClient, node: TaskNode) -> None:
+    """One round of a listener. Its position and unfinished messages are saved."""
     if _bot.listeners is None or node.listener_cursor is None:
         raise ValueError("uninitialized_listener")
-    try:
-        if node.from_user_id not in _bot.allowed_user_ids:
-            return node.listener_cursor
-        if node.listener_needs_check and not node.listener_blocked:
-            source = await client.get_chat(node.source_id)
-            target = await client.get_chat(node.upload_telegram_chat_id)
-            # Old rows never kept the source link. Only an explicit
-            # registration in this process confirms a whole forum.
-            node.listener_blocked = (
-                source.is_forum
-                or source.has_protected_content
-                or (bool(node.topic_id) and not target.is_forum)
-                or target.is_bot
-                or target.id == _bot.bot_info.id
-                or not operator_can_access(
-                    source.id, node.from_user_id, _bot.admin_id
-                )
-                or not operator_can_access(
-                    target.id, node.from_user_id, _bot.admin_id
-                )
+    if node.from_user_id not in _bot.allowed_user_ids:
+        return
+    source = await client.get_chat(node.source_id)
+    if node.listener_needs_check and not node.listener_blocked:
+        target = await client.get_chat(node.upload_telegram_chat_id)
+        # Old rows never kept the source link. Only an explicit
+        # registration in this process confirms a whole forum.
+        node.listener_blocked = (
+            source.is_forum
+            or source.has_protected_content
+            or (bool(node.topic_id) and not target.is_forum)
+            or target.is_bot
+            or target.id == _bot.bot_info.id
+            or not operator_can_access(source.id, node.from_user_id, _bot.admin_id)
+            or not operator_can_access(target.id, node.from_user_id, _bot.admin_id)
+        )
+        node.listener_needs_check = False
+    if node.listener_blocked:
+        if not node.listener_pause_notified and not node.is_stop_transmission:
+            await _bot.bot.edit_message_text(
+                node.from_user_id,
+                node.reply_message_id,
+                _t("Listener paused. Position saved. Check the source before registering again or use /stop."),
             )
-            node.listener_needs_check = False
-        if node.listener_blocked:
-            if not node.listener_pause_notified and not node.is_stop_transmission:
-                node.listener_pause_notified = True
-                await _bot.bot.edit_message_text(
-                    node.from_user_id,
-                    node.reply_message_id,
-                    _t("Listener paused. Position saved. Check the source before registering again or use /stop."),
-                )
-            return node.listener_cursor
-        if node.listener_cursor == ChatDownloadConfig.HISTORY_END - 1:
-            return node.listener_cursor
-        # Do not split an album at the poll budget. Cursor 0 denotes
-        # an empty chat at registration and must include the first item.
-        history = client.history(
-            node.source_id, cursor=node.listener_cursor + 1,
-            observe=node.listener_albums.observe,
-        )
-        count = 0
-        async for rows in batches(history, listener=node):
-            if node.is_stop_transmission or not _bot.is_running:
-                break
-            await forward_batch(client, _bot.app, node, rows)
-            if node.is_stop_transmission or not _bot.is_running:
-                break
-            _bot.listeners.advance(node, rows[-1].id)
-            count += len(rows)
-            await report_bot_status(_bot.bot, node)
-            if count >= 100:
-                break
-    except Exception as exc:
-        logger.warning(
-            "Listener paused at last confirmed message ({})", user_problem(exc)
-        )
-    return node.listener_cursor
+            node.listener_pause_notified = True
+        return
+    node.scan.skip = frozenset(_bot.app.skipped_ids(source))
+    error = None
+    try:
+        await node.scan.once()
+    except RoundOver as exc:
+        error = exc
+        logger.warning("Listener round ended early ({})", exc)
+    finally:
+        node.listener_cursor = node.scan.progress.next - 1
+    node.scan_error = node.scan.problem()
+    if node.web_job:
+        node.web_job.notice = node.scan.notice(error)
+    await report_bot_status(_bot.bot, node)
 
 
 async def start_message_monitor():
@@ -1461,9 +1441,11 @@ async def start_message_monitor():
         try:
             # A pause or replacement can race the first event-loop turn.
             if ready(key, node):
-                await check_new_messages(owner.client, node.chat_id, node)
+                await check_new_messages(owner.client, node)
         except Exception as exc:
             logger.warning("Listener poll failed ({})", user_problem(exc))
+            if node.web_job and node.scan and not node.is_stop_transmission:
+                node.web_job.notice = node.scan.notice(exc)
 
     try:
         while owner.is_running:
@@ -1552,6 +1534,8 @@ async def set_listen_forward_msg(
         _bot.monitor()
         return
     if previous:
+        if previous.scan:
+            previous.scan.progress.closed = True
         previous.stop_transmission()
         _bot.remove_task_node(previous.task_id)
 

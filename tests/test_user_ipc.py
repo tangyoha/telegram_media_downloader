@@ -16,9 +16,10 @@ import media_downloader as md
 import module.bot as bot
 from module.app import Application, DownloadStatus, TaskNode
 from module.pyrogram_extension import parse_link, set_meta_data
-from module.scan_state import Work
 from module.user_client import LoginRequired, RustUserClient, StartupError
-from module.user_delivery import forward_batch, render_text
+from module.pipeline import Scan
+from module.progress import Progress
+from module.user_delivery import DeliveryScan, forward_range, render_text
 from module.user_listeners import ListenerStore
 from module.user_message import UserMessage, SUPPORTED
 from utils.meta_data import MetaData
@@ -114,7 +115,7 @@ class Log:
     def unresolved(self):
         return ()
 
-    def delivery_states(self, source, target, ids, *, topic=None, reply=None):
+    def member_states(self, source, target, ids, *, topic=None, reply=None):
         return {}
 
     def close(self):
@@ -179,7 +180,7 @@ class Engine:
         ]
         page = (rows if ascending else rows[::-1])[: limit or None]
         if observe is not None:
-            observe(page)
+            observe(page, None)
         for m in page:
             yield m
 
@@ -202,6 +203,9 @@ class Engine:
 
 class IpcFixture(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
+        cm = patch.object(Scan, "DELAYS", (0.001, 0.001))
+        cm.start()
+        self.addCleanup(cm.stop)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
@@ -256,6 +260,66 @@ class IpcFixture(unittest.IsolatedAsyncioTestCase):
         self.app.config = settings(chat=[cfg])
         self.app.assign_config(self.app.config)
         return self.app.chat_download_config["source"]
+
+    async def forward(self, node, *rows, mode="copy"):
+        """Send these rows once, like one round of a manual forward."""
+        self.engine.content = [r.raw if hasattr(r, "raw") else r for r in rows]
+        first = min(r["id"] for r in self.engine.content)
+        scan = DeliveryScan(self.client, self.app, node, Progress.temporary(first), mode=mode)
+        await scan.once()
+        return scan
+
+    async def run_config(self):
+        """One run of the configured chats, with a single download worker."""
+        async def work():
+            while True:
+                message, node = await md.queue.get()
+                await md.consume_download(self.client, message, node)
+                md.queue.task_done()
+
+        self.app.is_running, self.app.download_failed = True, False
+        tasks = asyncio.create_task(md.download_all_chat(self.client)), asyncio.create_task(work())
+        try:
+            for item in (await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED))[0]:
+                item.result()
+        except BaseExceptionGroup as exc:
+            raise exc.exceptions[0]
+        finally:
+            for item in tasks:
+                item.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def queued(self, *producers):
+        """The IDs these producers put into the download queue. Nothing is downloaded."""
+        ids, work = [], asyncio.gather(*producers)
+        while not work.done() or not md.queue.empty():
+            try:
+                message, node = await asyncio.wait_for(md.queue.get(), 0.02)
+            except asyncio.TimeoutError:
+                continue
+            ids.append(message.id)
+            if node.scan:
+                node.scan.settle(message.id, True)
+            md.queue.task_done()
+        await work
+        return ids
+
+    def _rows(self, sql):
+        db = self.client.journal.db
+        found = db.execute("SELECT 1 FROM sqlite_master WHERE name='scan_progress'").fetchone()
+        return [value for value, in db.execute(sql)] if found else []
+
+    def pending(self):
+        """Every message that any task has not finished."""
+        return self._rows("SELECT mid FROM scan_pending ORDER BY mid")
+
+    def position(self):
+        """Where the only task continues reading."""
+        value, = self._rows("SELECT next FROM scan_progress")
+        return value
+
+    def downloaded(self):
+        return [call.args[1] for call in self.engine.download.await_args_list]
 
     def command(self, text):
         return NS(id=19, from_user=NS(id=OWNER), text=text)
@@ -479,10 +543,6 @@ class UserTests(IpcFixture):
             ),
         )
         rule.ids_to_retry = [268, 269, 270, 271, 272]
-        self.app.update_config()
-        self.app.load_config()
-        rule = self.app.chat_download_config["source"]
-        self.assertEqual(rule.ids_to_retry, [268, 269, 270, 271, 272])
         # Mid-month timestamps avoid any dependency on the host time zone.
         september = 1726358400
         engine.content = [
@@ -493,25 +553,11 @@ class UserTests(IpcFixture):
             row(272, text="unrelated", date=september),
             row(273, text="new #sample", date=september),
         ]
-        await md.download_all_chat(self.client)
+        await self.run_config()
         self.assertFalse(self.app.download_failed)
         self.assertEqual(engine.messages.await_args.args, (SRC, [268, 269, 270, 271]))
-        self.assertEqual(md.queue.qsize(), 2)
-        for expected in (270, 273):
-            message, node = md.queue.get_nowait()
-            try:
-                self.assertEqual(message.id, expected)
-                await md.consume_download(self.client, message, node)
-            finally:
-                md.queue.task_done()
-        self.assertEqual(
-            [c.args[1] for c in engine.download.await_args_list], [270, 273]
-        )
-        self.app.update_config()
-        self.app.load_config()
-        rule = self.app.chat_download_config["source"]
-        self.assertEqual(rule.ids_to_retry, [])
-        self.assertEqual(rule.last_read_message_id, 274)
+        self.assertCountEqual(self.downloaded(), [270, 273])
+        self.assertEqual((self.pending(), self.position()), ([], 274))
 
     async def test_inclusive_range_and_out_of_order_retry_never_skips_history(self):
         e = await self.connected()
@@ -520,21 +566,12 @@ class UserTests(IpcFixture):
             {"chat": [{"chat_id": "source", "ids_to_retry": [3, 11]}]}
         )
         e.content = [row(3), row(8), row(9), row(11), row(14)]
-        await md.download_all_chat(self.client)
+        await self.run_config()
         self.assertEqual(e.cursors, [(SRC, 8, 12, True, 0)])
         self.assertEqual(e.messages.await_args.args, (SRC, [3]))
-        items = [md.queue.get_nowait() for _ in range(4)]
-        self.assertEqual([msg.id for msg, _ in items], [3, 8, 9, 11])
-        await md.download_task(self.client, *items[0])
-        self.app.update_config(False)
-        self.assertEqual(self.app.config["chat"][0]["last_read_message_id"], 8)
-        await md.download_task(self.client, *items[-1])
-        self.app.update_config()
-        self.assertEqual(rule.ids_to_retry, [8, 9])
-        self.assertEqual(self.app.config["chat"][0]["last_read_message_id"], 12)
-        self.assertEqual(
-            YAML().load(Path(self.app.app_data_file))["chat"][0]["ids_to_retry"], [8, 9]
-        )
+        self.assertEqual(self.downloaded(), [8, 9, 11, 3])
+        self.assertEqual((self.pending(), self.position()), ([], 12))
+        self.assertTrue(rule.retries_imported)
         self.assertEqual(
             [r.id async for r in self.client.history(SRC, ascending=False, limit=1)], [14]
         )
@@ -545,8 +582,9 @@ class UserTests(IpcFixture):
         self.app.upload_file = AsyncMock(side_effect=[False, True])
         node = TaskNode(SRC)
         for expected in [DownloadStatus.FailedDownload, DownloadStatus.SkipDownload]:
+            before = node.failed_download_task
             await md.download_task(self.client, UserMessage(row()), node)
-            self.assertIs(node.download_status[8], expected)
+            self.assertEqual(node.failed_download_task > before, expected is DownloadStatus.FailedDownload)
         self.assertEqual(node.upload_success_count, 1)
         self.assertEqual(e.download.await_count, 2)
         self.assertTrue(Path(self.app.upload_file.await_args.args[0]).exists())
@@ -574,8 +612,11 @@ class UserTests(IpcFixture):
         await bot.download_from_bot(
             self.bot, self.command("/download https://t.me/source 8 9")
         )
+        for mid in (8, 9):
+            message, task = await asyncio.wait_for(md.queue.get(), 2)
+            self.assertEqual(message.id, mid)
+            await md.consume_download(self.client, message, task)
         await asyncio.gather(*b.producers)
-        self.assertEqual([md.queue.get_nowait()[0].id for _ in range(2)], [8, 9])
         self.assertEqual(e.cursors, [(SRC, 8, 9, True, 2)])
         await bot.get_info(self.bot, self.command("/get_info https://t.me/source/8"))
         self.assertIn("sender_id", self.bot.send_message.await_args.args[1])
@@ -674,22 +715,19 @@ class UserTests(IpcFixture):
         self.attach_bot()
         node = TaskNode(SRC, upload_telegram_chat_id=DST)
         node.upload_user = self.client
-        with self.assertRaisesRegex(ValueError, "content_protected"):
-            await forward_batch(
-                self.client, self.app, node, [UserMessage(row(protected=True))]
-            )
+        node.source_id = SRC
+        await self.forward(node, row(protected=True))
         self.app.filter_advertisement_list = ["fixture"]
-        await forward_batch(self.client, self.app, node, [UserMessage(row())])
+        await self.forward(node, row())
         self.app.filter_advertisement_list = []
         node.download_filter = "id > 88"
-        await forward_batch(self.client, self.app, node, [UserMessage(row())])
-        self.assertEqual(node.skip_forward_task, 2)
+        await self.forward(node, row())
         e.deliver.assert_not_awaited()
         e.download.assert_not_awaited()
         node.download_filter = ""
         node.upload_user = self.bot
         with self.assertRaisesRegex(ValueError, "wrong_user_client"):
-            await forward_batch(self.client, self.app, node, [UserMessage(row())])
+            await self.forward(node, row())
 
     async def test_config_album_requires_all_receipts_and_commits_after_delivery(self):
         e = await self.connected()
@@ -708,10 +746,12 @@ class UserTests(IpcFixture):
         e.download.side_effect = interrupted
         await md.download_all_chat(self.client)
         self.assertTrue(self.app.download_failed)
-        self.app.update_config(False)
-        self.assertEqual(self.app.config["chat"][0]["last_read_message_id"], 8)
-        e.deliver.assert_not_awaited()
-        self.assertEqual(rule.ids_to_retry, [])
+        # Three attempts keep the album together. Then the readable part goes ahead.
+        self.assertEqual(self.downloaded(), [8, 9] * 3)
+        self.assertEqual([m["message_id"] for m in e.deliver.await_args.args[3]], [8])
+        # An unfinished album stays whole. The real journal then drops what it confirmed.
+        self.assertEqual((self.pending(), rule.node.pending_retry_ids), ([8, 9], {9}))
+        e.deliver.reset_mock()
         self.app.download_failed = False
         e.download.side_effect = e.save
         await md.download_all_chat(self.client)
@@ -728,21 +768,16 @@ class UserTests(IpcFixture):
             )
         self.assertEqual(request.kwargs["mode"], "upload")
         self.assertIs(request.kwargs["cleanup"], False)
-        self.assertEqual(
-            YAML().load(Path(self.app.config_file))["chat"][0]["last_read_message_id"],
-            10,
-        )
+        self.assertEqual((self.pending(), self.position()), ([], 10))
 
     async def test_unknown_delivery_keeps_its_file_and_is_not_a_download_retry(self):
         e = await self.connected()
         rule = self.rule(upload_telegram_chat_id=DST)
-        e.deliver.side_effect = Error("send_unknown")
+        e.deliver.side_effect = ValueError("send_unknown")
         await md.download_all_chat(self.client)
-        self.app.update_config(False)
         self.assertTrue(self.app.download_failed)
-        self.assertEqual(self.app.config["chat"][0]["last_read_message_id"], 9)
-        self.assertEqual({m.mid: m.work for m in rule.state.members.values()}, {8: Work.SENT})
-        self.assertEqual(rule.ids_to_retry, [])
+        self.assertEqual((self.pending(), self.position()), ([8], 9))
+        self.assertEqual(rule.node.scan_error, "send_unknown")
         self.assertTrue(Path(e.download.await_args.args[4]).exists())
 
     async def test_listener_persists_only_confirmed_progress_and_stops_explicitly(self):
@@ -765,8 +800,8 @@ class UserTests(IpcFixture):
             dict(ids=[33], duplicate=False, retained=[]),
             Error("send_unknown"),
         ]
-        self.assertEqual(await bot.check_new_messages(self.client, SRC, node), 1)
-        self.assertEqual(node.listener_cursor, 1)
+        await bot.check_new_messages(self.client, node)
+        self.assertEqual((node.listener_cursor, self.pending()), (6, [4, 6]))
         self.assertEqual(e.cursors[:2], [(SRC, 0, 0, False, 1), (SRC, 1, 0, True, 0)])
         await bot.stop_download_bot()
         await self.client.stop()
@@ -780,11 +815,11 @@ class UserTests(IpcFixture):
             b.allowed_user_ids = [OWNER]
             self.assertEqual(list(ListenerStore(self.client, BOT + 1).restore(b)), [])
             resumed = next(b.listeners.restore(b))
-            self.assertEqual(resumed.listener_cursor, 1)
+            self.assertEqual(resumed.listener_cursor, 6)
             b.add_task_node(resumed)
             b.listen_forward_chat[b.listeners.key(resumed)] = resumed
-            self.assertEqual(await bot.check_new_messages(self.client, SRC, resumed), 6)
-            self.assertEqual(second.cursors[0][1], 2)
+            await bot.check_new_messages(self.client, resumed)
+            self.assertEqual((second.cursors[0][1], self.pending()), (7, []))
             self.assertEqual(
                 [m["message_id"] for m in second.deliver.await_args.args[3]], [4, 6]
             )
@@ -870,13 +905,12 @@ class UserTests(IpcFixture):
         node.upload_user = self.client
         node.source_id = SRC
         msg = UserMessage(row(kind="photo", text="ab🧭cde"))
-        with self.assertRaisesRegex(ValueError, "^caption_too_long$"):
-            await forward_batch(self.client, self.app, node, [msg])
+        scan = await self.forward(node, row(kind="photo", text="ab🧭cde"))
+        self.assertEqual([f.code for f in scan.failures.values()], ["caption_too_long"])
         engine.deliver.assert_not_awaited()
         self.assertEqual(node.success_forward_task, 0)
         self.assertEqual(node.failed_forward_task, 1)
-        node.listener_mode = "forward"
-        await forward_batch(self.client, self.app, node, [msg])
+        await self.forward(node, row(kind="photo", text="ab🧭cde"), mode="forward")
         sent = engine.deliver.await_args
         self.assertEqual(sent.kwargs["mode"], "forward")
         self.assertEqual(sent.args[3][0]["text"], "")
@@ -902,7 +936,7 @@ class UserTests(IpcFixture):
         body = row(9, None, text="b" * 8191 + "🧭",
                    entities=[dict(kind="italic", offset=8191, length=2)])
         for sample in (photo, body):
-            await forward_batch(self.client, self.app, node, [UserMessage(sample)])
+            await self.forward(node, sample)
         self.rule(upload_telegram_chat_id=DST)
         engine.content = [photo, body]
         await md.download_all_chat(self.client)
@@ -920,13 +954,11 @@ class UserTests(IpcFixture):
         engine.content = [row(kind="photo", text="c" * 1024)]
         engine.deliver.side_effect = Error("caption_too_long")
         await md.download_all_chat(self.client)
-        self.app.update_config(False)
         self.assertTrue(self.app.download_failed)
         self.assertEqual(rule.node.success_forward_task, 0)
         self.assertEqual(rule.node.failed_forward_task, 1)
-        self.assertEqual(self.app.config["chat"][0]["last_read_message_id"], 8)
+        self.assertEqual(self.pending(), [8])
         self.assertTrue(Path(engine.download.await_args.args[4]).is_file())
-        engine.deliver.assert_awaited_once()
         self.assertEqual(engine.deliver.await_args.args[3][0]["text"], "c" * 1024)
 
     async def test_oversize_upload_retains_download_and_cursor_until_edited(self):
@@ -934,9 +966,8 @@ class UserTests(IpcFixture):
         rule = self.rule(upload_telegram_chat_id=DST)
         engine.content = [row(kind="photo", text="x" * 1025)]
         await md.download_all_chat(self.client)
-        self.app.update_config(False)
         self.assertTrue(self.app.download_failed)
-        self.assertEqual(self.app.config["chat"][0]["last_read_message_id"], 8)
+        self.assertEqual(self.pending(), [8])
         self.assertEqual(rule.node.success_forward_task, 0)
         engine.deliver.assert_not_awaited()
         self.assertTrue(Path(engine.download.await_args.args[4]).is_file())
@@ -947,7 +978,7 @@ class UserTests(IpcFixture):
         engine.deliver.assert_awaited_once()
         sent = engine.deliver.await_args.args[3][0]
         self.assertEqual((sent["text"], sent["edit_date"]), ("x" * 1024, 1670000001))
-        self.assertEqual(self.app.config["chat"][0]["last_read_message_id"], 9)
+        self.assertEqual((self.pending(), self.position()), ([], 9))
 
     async def test_cached_user_wrong_bot_and_test_profile_refused_before_connect(self):
         self.app.bot_token = f"{BOT}:fixture"
@@ -992,38 +1023,6 @@ class UserTests(IpcFixture):
         e.deliver.assert_not_awaited()
         self.assertTrue(md.queue.empty())
 
-    async def test_listener_interleaved_album_waits_then_only_delivers_in_scope(self):
-        from module.user_delivery import DeliveryNotStarted
-
-        e = await self.connected()
-        e.content = [
-            row(7, "photo", group_id="101", text=""),
-            row(9, "video", group_id="101", text=""),
-        ]
-        node = TaskNode(SRC, upload_telegram_chat_id=DST)
-        node.upload_user = self.client
-        node.listener_cursor = 6
-        first = [UserMessage(e.content[0])]
-        with patch("module.user_delivery.time.time", return_value=1670000005):
-            with self.assertRaisesRegex(ValueError, "album_pending"):
-                await forward_batch(self.client, self.app, node, first)
-        e.deliver.assert_not_awaited()
-        self.app.is_running = False
-        with self.assertRaises(DeliveryNotStarted):
-            await forward_batch(self.client, self.app, node, first)
-        e.deliver.assert_not_awaited()
-        self.app.is_running = True
-        for part in [
-            first,
-            [UserMessage(row(8, kind=None))],
-            [UserMessage(e.content[1])],
-        ]:
-            await forward_batch(self.client, self.app, node, part)
-        self.assertEqual(
-            [[r["message_id"] for r in c.args[3]] for c in e.deliver.await_args_list],
-            [[7], [8], [9]],
-        )
-
     async def test_selection_uses_album_caption_outside_range_without_extra_sends(self):
         e = await self.connected()
         e.content = [
@@ -1032,11 +1031,13 @@ class UserTests(IpcFixture):
         ]
         node = TaskNode(SRC, upload_telegram_chat_id=DST)
         node.upload_user = self.client
+        node.source_id, node.start_offset_id = SRC, 8
         self.app.filter_advertisement_list = ["sponsor"]
-        await forward_batch(self.client, self.app, node, [UserMessage(e.content[1])])
+        source = await self.client.get_chat(SRC)
+        await forward_range(self.client, self.app, node, source, "copy")
         e.deliver.assert_not_awaited()
         self.app.filter_advertisement_list = []
-        await forward_batch(self.client, self.app, node, [UserMessage(e.content[1])])
+        await forward_range(self.client, self.app, node, source, "copy")
         self.assertEqual([m["message_id"] for m in e.deliver.await_args.args[3]], [8])
 
     async def test_private_targets_and_bots_are_checked_before_forward_and_restore(
@@ -1083,7 +1084,8 @@ class UserTests(IpcFixture):
         restored = list(b.listeners.restore(b))
         self.assertEqual(len(restored), 3)
         for node in restored:
-            self.assertEqual(await bot.check_new_messages(self.client, SRC, node), 7)
+            await bot.check_new_messages(self.client, node)
+            self.assertEqual(node.listener_cursor, 7)
             self.assertTrue(node.listener_blocked)
         self.assertFalse(e.cursors)
         e.deliver.assert_not_awaited()
@@ -1225,47 +1227,9 @@ class UserTests(IpcFixture):
         with self.assertRaisesRegex(ValueError, "stop_existing_listener_first"):
             b.listeners.register(node, 8)
         restored = next(b.listeners.restore(b))
-        self.assertEqual(await bot.check_new_messages(self.client, SRC, restored), 8)
+        await bot.check_new_messages(self.client, restored)
+        self.assertEqual(restored.listener_cursor, 8)
         self.assertEqual(e.deliver.await_args.kwargs["mode"], "copy")
-
-    async def test_checkpoint_survives_reorder_with_pending_and_failed_downloads(self):
-        rule = self.rule(end_message_id=0)
-        self.app.app_data = {
-            "chat": [
-                {"chat_id": "offline", "ids_to_retry": [7]},
-                {"chat_id": "source", "ids_to_retry": [111]},
-            ]
-        }
-        self.app.assign_app_data(self.app.app_data)
-        node = rule.node = TaskNode("source", start_offset_id=8)
-        node.download_status[9] = DownloadStatus.Downloading
-        for mid in range(10, 110):
-            state = (
-                DownloadStatus.FailedDownload
-                if mid == 17
-                else DownloadStatus.SuccessDownload
-            )
-            node.download_status[mid] = state
-            self.app.set_download_id(node, mid, state)
-        self.assertEqual(node.download_status, {9: DownloadStatus.Downloading})
-        self.assertEqual(rule.ids_to_retry, [9, 17, 111])
-        self.assertEqual(
-            YAML().load(Path(self.app.config_file))["chat"][0]["last_read_message_id"],
-            110,
-        )
-        node.download_status[9] = DownloadStatus.SuccessDownload
-        self.app.set_download_id(node, 9, DownloadStatus.SuccessDownload)
-        self.app.update_config()
-        self.app.load_config()
-        self.assertEqual(
-            self.app.chat_download_config["source"].ids_to_retry, [17, 111]
-        )
-        self.assertEqual(
-            self.app.app_data["chat"][1], {"chat_id": "offline", "ids_to_retry": [7]}
-        )
-        self.assertEqual(
-            self.app.chat_download_config["source"].last_read_message_id, 110
-        )
 
     async def test_text_cloud_retry_uses_verified_text_only(self):
         await self.connected()
@@ -1274,8 +1238,9 @@ class UserTests(IpcFixture):
         self.app.upload_file = AsyncMock(side_effect=[False, True])
         node = TaskNode(SRC)
         for expected in [DownloadStatus.FailedDownload, DownloadStatus.SkipDownload]:
+            before = node.failed_download_task
             await md.download_task(self.client, UserMessage(row(8, None)), node)
-            self.assertIs(node.download_status[8], expected)
+            self.assertEqual(node.failed_download_task > before, expected is DownloadStatus.FailedDownload)
         target = Path(self.app.upload_file.await_args.args[0])
         self.assertEqual(target.read_text(encoding="utf-8"), "fixture")
         target.write_text("changed", encoding="utf-8")

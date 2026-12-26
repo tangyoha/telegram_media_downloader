@@ -41,6 +41,7 @@ class TestDownloadRecovery(unittest.IsolatedAsyncioTestCase):
             is_running=True,
             save_path=str(self.root / "files"),
             cloud_drive_config=NS(enable_upload_file=False),
+            skipped_ids=lambda *peers: set(),
         )
         self.enterContext(patch.object(md, "app", self.app))
         self.message = NS(

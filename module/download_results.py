@@ -5,10 +5,7 @@ from datetime import datetime
 from module.app import Application, DownloadStatus, TaskNode
 from module.download_paths import relative_output
 from module.pyrogram_compat import pyrogram
-from module.pyrogram_extension import set_meta_data
-from module.topic_scope import eligible
 from module.user_message import UserMessage
-from utils.meta_data import MetaData
 
 
 _REASONS = {
@@ -92,8 +89,6 @@ def record(node, message, status, reason, detail="", *, size=0):
 def rejected(node, message, reason, expression="", engine=None):
     # These messages never enter the transfer queue. Increasing total_download_task
     # would let is_finish() complete too early or wait forever.
-    if node.web_origin != "config":
-        node.record_download(message.id, DownloadStatus.SkipDownload)
     node.filtered_before_queue += 1
     detail = ""
     if reason == "filter":
@@ -119,12 +114,10 @@ def receipt(
     """Settle one queued result after text, media and cloud operations."""
     if status is DownloadStatus.CancelledDownload:
         return
-    if node.web_origin == "config":
-        app.set_download_id(node, message.id, status)
-        if status is DownloadStatus.FailedDownload:
-            app.download_failed = True
-    else:
-        node.record_download(message.id, status)
+    if node.scan:
+        node.scan.settle(message.id, status is not DownloadStatus.FailedDownload)
+    if status is DownloadStatus.SuccessDownload and node.web_origin == "config":
+        app.total_download_task += 1
     if app.is_running:
         node.stat(status)
         node.total_download_byte += size
@@ -142,20 +135,3 @@ def receipt(
         record(node, message, "filtered", message.filter_reason)
     else:
         record(node, message, "failed", "failed")
-
-
-def single_allowed(app, node, message, expression):
-    """Evaluate and record the rule synchronously after the final stop check."""
-    if not expression:
-        return True
-    if not isinstance(message, UserMessage) or not eligible(node, message):
-        rejected(node, message, "unsupported")
-        return False
-    metadata = MetaData()
-    set_meta_data(metadata, message, message.download_caption)
-    engine = app.download_filter
-    engine.set_meta_data(metadata)
-    if engine.exec(expression):
-        return True
-    rejected(node, message, "filter", expression, engine)
-    return False

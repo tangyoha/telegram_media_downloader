@@ -1,10 +1,12 @@
 """Run the batch downloader repeatedly against one isolated on-disk checkpoint."""
 
 import json
+import sqlite3
 import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
@@ -76,9 +78,9 @@ class ScanRestartTests(unittest.TestCase):
                     )
                     report = json.loads((root / "report.json").read_text("utf-8"))
                     self.assertEqual(report, dict(scans=[cursor], downloads=downloads))
-                    self.assertEqual(
-                        YAML().load(config)["chat"][0]["last_read_message_id"], saved
-                    )
-                    self.assertEqual(
-                        YAML().load(root / "data.yaml")["chat"][0]["ids_to_retry"], []
-                    )
+                    with closing(sqlite3.connect(next(root.rglob("user-v2.db")))) as db:
+                        self.assertEqual(db.execute("SELECT next FROM scan_progress").fetchall(), [(saved,)])
+                        self.assertEqual(db.execute("SELECT mid FROM scan_pending").fetchall(), [])
+                    # The files belong to the user.
+                    self.assertEqual(YAML().load(config)["chat"][0]["last_read_message_id"], 8)
+                    self.assertFalse((root / "data.yaml").exists())

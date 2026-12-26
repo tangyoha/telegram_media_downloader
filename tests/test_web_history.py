@@ -25,6 +25,7 @@ class HistoryAPITests(unittest.IsolatedAsyncioTestCase):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         app = NS(
             is_running=True,
+            skipped_ids=lambda *peers: set(),
             loop=asyncio.get_running_loop(),
             enable_web=True,
             web_host="127.0.0.1",

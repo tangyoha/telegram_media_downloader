@@ -30,8 +30,7 @@ class BotDownloadFilters(IpcFixture):
         await bot.download_from_bot(
             self.bot, self.command(f"/download https://t.me/source 8 10 {expression}")
         )
-        await asyncio.gather(*self.download_bot.producers)
-        return self.queued_ids()
+        return await self.queued(*self.download_bot.producers)
 
     async def test_single_link_matches_id_username_and_link_alias_only(self):
         for peer in [SRC, str(SRC), "@ChAnNeL", "@Source", DST]:
@@ -68,11 +67,10 @@ class BotDownloadFilters(IpcFixture):
         self.rule(download_filter="caption != 'blocked_album'")
         self.app.file_name_prefix = ["message_id", "caption"]
         await bot.download_from_bot(self.bot, self.command("/download https://t.me/source 8 10"))
-        await asyncio.gather(*self.download_bot.producers)
-        self.assertEqual(md.queue.qsize(), 2)
         for mid in (8, 9):
-            message, node = md.queue.get_nowait()
+            message, node = await asyncio.wait_for(md.queue.get(), 2)
             md.queue.task_done()
+            node.scan.settle(mid, True)
             self.assertEqual(message.id, mid)
             self.assertEqual(message.download_caption, "blocked/album")
             target, _, _ = await md._get_media_meta(
@@ -116,8 +114,7 @@ class BotDownloadFilters(IpcFixture):
             )
         )
         self.assertEqual(await self.batch(), [10])
-        await md.download_all_chat(self.client)
-        self.assertEqual(self.queued_ids(), [8, 10])
+        self.assertEqual(await self.queued(md.download_all_chat(self.client)), [8, 10])
 
     async def test_attachment_and_forward_use_only_visible_source(self):
         self.app.assign_config(

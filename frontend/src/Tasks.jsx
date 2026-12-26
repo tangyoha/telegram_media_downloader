@@ -54,13 +54,13 @@ function Info({ job: j, restored }) {
         <span className="progress-cell fail-info">
           <span className="inline-value">
             <CircleAlert size={14} />
-            {j.error === 'retry_route_mismatch' || j.error === 'configured_peer_changed'
+            {j.error === 'configured_peer_changed'
               ? t('records.checkRoute')
               : describeJob(j)}
           </span>
           <span>
             {j.pendingRetry > 0
-              ? t('records.pendingRetry', { n: j.pendingRetry })
+              ? `${t('records.pendingRetry', { n: j.pendingRetry })} · ${j.pendingIds.map((id) => '#' + id).join(', ')}`
               : f
                 ? pair(j)
                 : t('tasks.forwarded', { n: j.done })}

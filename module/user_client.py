@@ -23,7 +23,8 @@ from module.download_stat import (
 from module.user_message import Chat, UserMessage, SUPPORTED
 
 
-ReadObserver = Callable[[list[UserMessage]], None]
+# Receives a whole verified page and the ID that history continues from.
+PageObserver = Callable[[list[UserMessage], "int | None"], None]
 
 
 _MESSAGE_ID_ERRORS = ("message_ids_empty", "message_id_invalid")
@@ -67,9 +68,13 @@ def operator_can_access(peer_id, caller, owner):
     )
 
 
+class Unfinished(ValueError):
+    """A task ended with messages left over. Its text is a code from user_problem()."""
+
+
 def user_problem(exc):
     """Do not format library exceptions that may contain private data."""
-    if isinstance(exc, (StartupError, ConfigError, RecoveryError)):
+    if isinstance(exc, (StartupError, ConfigError, RecoveryError, Unfinished)):
         return str(exc)
     if (
         type(exc).__module__.startswith("tmd_grammers.") or isinstance(exc, ValueError)
@@ -167,7 +172,7 @@ class RustUserClient:
             if not matches_engine(status, app.telegram_schedule):
                 raise StartupError("Unexpected Rust download engine. Check the installed wheel.")
             self.journal.bind(me.id, self.engine.binding)
-            self.me = me
+            self.me, self.app.account_id = me, me.id
             self.is_connected = True
             count = sum(1 for _ in self.journal.unresolved())
             if count:
@@ -258,10 +263,8 @@ class RustUserClient:
             album and code == "no_album"
         )
 
-    async def _retry_rows(
-        self, chat_id: int, ids: list[int], observe: ReadObserver | None
-    ) -> list[UserMessage]:
-        """Publish each verified response before another RPC, even during a split."""
+    async def _read_ids(self, chat_id: int, ids: list[int]) -> list[UserMessage]:
+        """Read what exists. One unusable ID must not hide the others."""
         try:
             rows = await self.engine.messages(chat_id, ids)
         except self._user_error as exc:
@@ -269,24 +272,18 @@ class RustUserClient:
                 raise
             if len(ids) == 1:
                 return []
-        else:
-            messages = [UserMessage(row) for row in rows if row is not None]
-            if any(row.chat.id != chat_id for row in messages):
-                raise ValueError("wrong_peer")
-            if observe is not None:
-                found = [row.id for row in messages]
-                if found != sorted(set(found)) or not set(found).issubset(ids):
-                    raise ValueError("source_changed")
-                observe(messages)
-            return messages
-
-        mid = len(ids) // 2
-        left = await self._retry_rows(chat_id, ids[:mid], observe)
-        right = await self._retry_rows(chat_id, ids[mid:], observe)
-        return left + right
+            mid = len(ids) // 2
+            return await self._read_ids(chat_id, ids[:mid]) + await self._read_ids(chat_id, ids[mid:])
+        messages = [UserMessage(row) for row in rows if row is not None]
+        if any(row.chat.id != chat_id for row in messages):
+            raise ValueError("wrong_peer")
+        found = [row.id for row in messages]
+        if len(found) != len(set(found)) or not set(found).issubset(ids):
+            raise ValueError("source_changed")
+        return messages
 
     async def get_messages(
-        self, chat_id: str | int, message_ids: int | Iterable[int], *, observe: ReadObserver | None = None
+        self, chat_id: str | int, message_ids: int | Iterable[int]
     ) -> UserMessage | list[UserMessage] | None:
         chat_id = await self._pin(chat_id)
         if isinstance(message_ids, int):
@@ -302,13 +299,12 @@ class RustUserClient:
         result = []
         # Retain the caller's delivery boundary while admitting smaller SDK reads.
         for pos in range(0, len(identifiers), 32):
-            batch = identifiers[pos : pos + 32]
-            result.extend(await self._retry_rows(chat_id, batch, observe))
+            result.extend(await self._read_ids(chat_id, identifiers[pos : pos + 32]))
         return result
 
     async def history(
         self, chat_id, *, cursor=0, end=0, ascending=True, limit=0,
-        observe: ReadObserver | None = None,
+        observe: PageObserver | None = None,
     ):
         """Yield rows in order. observe gets each whole page before its first row."""
         # Resolve a mutable username once, and pin subsequent pages to its id.
@@ -323,10 +319,10 @@ class RustUserClient:
         page: dict[int, UserMessage] = {}
         options = {}
         if observe is not None:
-            def received(rows):
+            def received(rows, following):
                 page.clear()
                 page.update((row["id"], decode(row)) for row in rows)
-                observe(list(page.values()))
+                observe(list(page.values()), following)
 
             options["observe"] = received
         async for row in self.engine.history(

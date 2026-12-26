@@ -3,7 +3,7 @@
 import unittest
 
 import media_downloader as md
-from module.app import Application, DownloadStatus
+from module.app import Application
 from module.config_yaml import ConfigError, retry_ids
 from module.web_settings import _channel, _channels
 from tests.test_user_ipc import IpcFixture, SRC, row, settings
@@ -21,58 +21,35 @@ class MaxCursorTests(IpcFixture):
             download_filter=f"id < {LAST}",
         )
         engine.content = [row(LAST - 1), row(LAST)]
-        await md.download_all_chat(self.client)
-        self.assertEqual(md.queue.qsize(), 1)
-        self.app.update_config()
-        self.app.load_config()
-        rule = self.app.chat_download_config["source"]
-        self.assertEqual(rule.last_read_message_id, END)
-        self.assertEqual(rule.ids_to_retry, [LAST - 1])
-        md.queue.get_nowait()
-        md.queue.task_done()
-        await md.download_all_chat(self.client)
-        engine.messages.assert_awaited_once_with(SRC, [LAST - 1])
+        engine.download.side_effect = OSError
+        await self.run_config()
+        self.assertEqual((self.position(), self.pending()), (END, [LAST - 1]))
+        engine.download.side_effect = engine.save
+        await self.run_config()
+        engine.messages.assert_awaited_with(SRC, [LAST - 1])
         self.assertEqual(len(engine.cursors), 1)
-        self.assertEqual(md.queue.qsize(), 1)
-        message, node = md.queue.get_nowait()
-        try:
-            self.assertEqual(message.id, LAST - 1)
-            await md.consume_download(self.client, message, node)
-        finally:
-            md.queue.task_done()
-        self.app.update_config()
-        self.app.load_config()
-        rule = self.app.chat_download_config["source"]
-        self.assertEqual(rule.last_read_message_id, END)
-        self.assertEqual(rule.ids_to_retry, [])
+        self.assertEqual((self.position(), self.pending()), (END, []))
 
     async def test_last_message_failure_retries_without_history(self):
         engine = await self.connected()
         self.rule(last_read_message_id=LAST, end_message_id=LAST)
         engine.content = [row(LAST)]
-        await md.download_all_chat(self.client)
-        msg, node = md.queue.get_nowait()
-        md.queue.task_done()
-        node.record_download(msg.id, DownloadStatus.FailedDownload)
-        self.app.set_download_id(node, msg.id, DownloadStatus.FailedDownload)
-        self.app.update_config()
-        self.app.load_config()
-        await md.download_all_chat(self.client)
+        path = self.root / "files" / "saved"
+
+        async def second(*args, **kwargs):
+            if not path.exists():
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch()
+                raise OSError
+            return await engine.save(*args, **kwargs)
+
+        engine.download.side_effect = second
+        await self.run_config()
         engine.messages.assert_awaited_once_with(SRC, [LAST])
-        self.assertEqual(len(engine.cursors), 1)
-        self.assertEqual(md.queue.qsize(), 1)
-        msg, node = md.queue.get_nowait()
-        try:
-            await md.consume_download(self.client, msg, node)
-        finally:
-            md.queue.task_done()
-        self.app.update_config()
-        self.app.load_config()
-        await md.download_all_chat(self.client)
+        await self.run_config()
         self.assertFalse(self.app.download_failed)
         self.assertEqual(len(engine.cursors), 1)
-        self.assertTrue(md.queue.empty())
-        self.assertEqual(self.app.chat_download_config["source"].ids_to_retry, [])
+        self.assertEqual(self.pending(), [])
 
     async def test_last_upload_is_not_sent_twice(self):
         engine = await self.connected()
@@ -84,10 +61,7 @@ class MaxCursorTests(IpcFixture):
         engine.content = [row(LAST)]
         await md.download_all_chat(self.client)
         self.assertFalse(self.app.download_failed)
-        self.app.load_config()
-        self.assertEqual(
-            self.app.chat_download_config["source"].last_read_message_id, END
-        )
+        self.assertEqual(self.position(), END)
         await md.download_all_chat(self.client)
         self.assertFalse(self.app.download_failed)
         self.assertEqual(len(engine.cursors), 1)

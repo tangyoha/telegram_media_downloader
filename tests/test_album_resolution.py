@@ -42,10 +42,9 @@ class AlbumResolutionTests(IpcFixture):
             row(9, group_id="A", text="second"),
             row(10, group_id="A", text=""),
         ]
-        await md.download_all_chat(self.client)
-        await self.drain()
-        self.assertEqual([c.args[1] for c in self.engine.download.await_args_list], [10])
-        self.engine.album.assert_awaited_once_with(SRC, 10)
+        await self.run_config()
+        self.assertEqual(self.downloaded(), [10])
+        self.engine.album.assert_awaited_once_with(SRC, 8)
 
     async def test_one_snapshot_serves_both_later_and_preceding_captions(self):
         self.rule(last_read_message_id=13, end_message_id=0, download_filter="id > 0")
@@ -57,8 +56,7 @@ class AlbumResolutionTests(IpcFixture):
             row(11, group_id="A", text="second"),
             row(12, group_id="A", text=""),
         ]
-        await md.download_all_chat(self.client)
-        await self.drain()
+        await self.run_config()
         names = [Path(c.args[4]).name for c in self.engine.download.await_args_list]
         self.assertEqual(names, ["8 - first.mp4", "12 - second.mp4"])
         self.engine.album.assert_awaited_once_with(SRC, 8)
@@ -92,19 +90,16 @@ class AlbumResolutionTests(IpcFixture):
         self.assertFalse(self.app.download_failed)
         self.assertTrue(md.queue.empty())
 
-    async def test_unreadable_anchor_does_not_hide_a_later_caption(self):
-        rule = self.rule(last_read_message_id=9, download_filter="caption == 'own'")
-        self.app.assign_app_data({"chat": [dict(chat_id="source", ids_to_retry=[8])]})
+    async def test_failed_album_lookup_still_uses_what_history_showed(self):
+        self.rule(download_filter="caption == 'own'")
         self.engine.content = [
             row(8, group_id="A", text=""), row(9, group_id="A", text="own"),
             row(10, group_id="A", text=""), row(11, text="own"),
         ]
         self.engine.album.side_effect = Error("no_album")
-        await md.download_all_chat(self.client)
-        await self.drain()
-        self.assertEqual(rule.node.pending_retry_ids, {8})
-        self.assertEqual([c.args[1] for c in self.engine.download.await_args_list], [9, 10, 11])
-        self.engine.album.assert_awaited_once()
+        await self.run_config()
+        self.assertCountEqual(self.downloaded(), [8, 9, 10, 11])
+        self.assertEqual(self.pending(), [])
 
     async def test_new_snapshot_cannot_replace_an_already_read_caption(self):
         self.rule(download_filter="id == 11 && caption == 'old'")

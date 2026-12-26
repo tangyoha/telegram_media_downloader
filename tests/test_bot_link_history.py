@@ -123,7 +123,7 @@ class BotLinkHistoryTests(IpcFixture):
     async def test_verified_link_album_error_replies_once_and_records_failure(self):
         self.app.file_name_prefix = ["message_id", "caption"]
         self.engine.content = [row(8, group_id="42", text="")]
-        self.engine.album.side_effect = Error("no_album")
+        self.engine.album.side_effect = Error("query_failed")
         await self.link(8)
         self.bot.send_message.assert_awaited_once_with(
             OWNER, "Download failed (Error)", reply_to_message_id=19
@@ -185,7 +185,6 @@ class BotLinkHistoryTests(IpcFixture):
         target = Path(self.app.upload_file.await_args.args[0])
         self.assertEqual(target.read_bytes(), b"test")
         self.assertEqual(failed.web_job.state, "failure")
-        self.assertIs(failed.download_status[msg.id], DownloadStatus.FailedDownload)
         self.assertEqual((failed.failed_download_task, failed.upload_success_count), (1, 0))
 
         msg.forward_from_chat = NS(id=SRC, username="source")
@@ -216,7 +215,7 @@ class BotLinkHistoryTests(IpcFixture):
             await bot.download_forward_media(self.bot, msg)
             node = await self.consume()
             self.assertEqual(node.web_job.state, "done")
-            self.assertIs(node.download_status[msg.id], status)
+            self.assertEqual(node.success_download_task, status is DownloadStatus.SuccessDownload)
 
         self.app.cloud_drive_config.enable_upload_file = True
         await bot.download_forward_media(self.bot, msg)

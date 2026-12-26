@@ -11,8 +11,8 @@ from pathlib import Path
 from loguru import logger
 
 from module.app import ChatDownloadConfig, DownloadStatus, TaskNode, TaskType
-from module.albums import ManualHistory, resolve_caption
-from module.download_results import begin_history, receipt, single_allowed
+from module.pipeline import single_allowed, single_caption
+from module.download_results import begin_history, receipt
 from module.task_history import TaskHistory
 from module.web_history import history_request, topic_request
 from module.forum_topics import archive_spec, prepare_topic, valid_archive
@@ -21,9 +21,9 @@ from module.download_stat import get_download_state, set_download_state, Downloa
 from utils.format import extract_info_from_link
 from module.topic_scope import in_source
 from module.user_client import user_problem, operator_can_access
-from module.user_delivery import batches, forward_batch
+from module.user_delivery import forward_range
 from module.user_message import Chat, UserMessage
-from module.web_login import TRANSIENT, WebError
+from module.web_login import WebError
 from module.web_listeners import WebListeners, check_endpoints
 from module.web_downloads import WebDownloads, digest, task_fingerprint
 from module.web_settings import peer, integer
@@ -322,6 +322,7 @@ class Job:
             hideFileName=bool(self.ledger and self.ledger.hidden),
             results=self.results if self.history else None,
             pendingRetry=len(n.pending_retry_ids),
+            pendingIds=sorted(n.pending_retry_ids)[:20],
             missingAlbumIds=n.missing_album_ids,
             filter=self.expression,
             range=self.scope if self.kind == "download" else None,
@@ -474,25 +475,14 @@ class TaskRegistry:
         job.notice = None
         try:
             await self.listeners.poll(node, self.app)
-            if node.missing_album_ids and not node.is_stop_transmission:
-                # Waiting is deliberate. Say so instead of looking idle.
-                job.notice = "album_pending"
-        except asyncio.CancelledError:
-            if node.listener_pending and not node.is_stop_transmission:
-                self.listeners.block(node)
-            raise
         except Exception as exc:
-            if node.is_stop_transmission:
-                return
-            code = user_problem(exc)
-            if not node.listener_pending and code != "send_unknown":
-                if self.closing or not self.app.is_running:
-                    return
-                if isinstance(exc, OSError) or code in TRANSIENT | {"source_changed"}:
-                    job.notice = "listener_retry"
-                    return
-            job.error = code
-            self.listeners.block(node)
+            if not node.is_stop_transmission and self.app.is_running:
+                # Whatever was read is on the list, so the next round tries again.
+                job.notice = node.scan.notice(exc)
+                logger.warning("Listener will try again ({})", user_problem(exc))
+            return
+        if node.scan:
+            job.notice = node.scan.notice()
 
     async def _source(self, peer: str | int, *, topic_source: int | None = None) -> Chat:
         options = {"topic_source": topic_source} if topic_source is not None else {}
@@ -640,7 +630,7 @@ class TaskRegistry:
                 if stopped():
                     return
                 if isinstance(message, UserMessage):
-                    await resolve_caption(self.client, self.app, n, message, job.expression)
+                    await single_caption(self.client, self.app, n, message, job.expression)
                     if stopped():
                         return
                 if not single_allowed(self.app, n, message, job.expression):
@@ -671,19 +661,9 @@ class TaskRegistry:
                     self.listeners.register(n, cursor)
                     n.is_running = True
                 return
-            history = self.client.history(
-                src.id, cursor=n.start_offset_id, end=n.end_offset_id
-            )
-            manual = ManualHistory(history)
-            async for rows in batches(manual):
-                await n.wait_resume()
-                if n.is_stop_transmission:
-                    return
-                if any(
-                    not n.start_offset_id <= row.id <= n.end_offset_id for row in rows
-                ):
-                    raise ValueError("out_of_range")
-                await forward_batch(self.client, self.app, n, rows, manual=manual)
+            await forward_range(self.client, self.app, n, src, n.listener_mode)
+            if n.is_stop_transmission:
+                return
             if n.total_forward_task == 0:
                 raise ValueError("message_unavailable")
             n.web_done = True

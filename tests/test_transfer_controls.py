@@ -95,7 +95,6 @@ class TransferControls(IpcFixture):
         self.assertEqual(job.state, "stopped")
         self.assertEqual(job.snapshot()["failed"], 0)
         self.assertEqual(job.node.total_download_task, 0)
-        self.assertFalse(job.node.download_status)
         self.assertEqual(self.registry.ledger.page(job.history, "all")["total"], 0)
         self.engine.download.assert_awaited_once()
 
@@ -412,7 +411,7 @@ class TransferControls(IpcFixture):
         node.attachment_check.assert_not_called()
         self.assertEqual(node.failed_download_task, 0)
         self.assertEqual(node.web_job.snapshot()["failed"], 0)
-        self.assertFalse(node.download_status)
+        self.assertEqual(node.total_download_task, 0)
         if not second.is_stop_transmission:
             self.assertEqual(second.success_download_task, 1)
             self.assertEqual(self.bot.download_media.await_count, 2 if refresh else 1)
@@ -505,7 +504,7 @@ class TransferControls(IpcFixture):
         self.bot.get_messages.assert_awaited_once()
         await asyncio.wait_for(queue.join(), 4)
         self.assertEqual(node.web_job.snapshot()["failed"], 0)
-        self.assertFalse(node.download_status)
+        self.assertEqual(node.total_download_task, 0)
         self.assertEqual(len(requests), 3)
         self.assertGreaterEqual(requests[1] - requests[0], 0.95)
         self.assertEqual(self.owner.task_node[2].success_download_task, 1)
@@ -635,6 +634,7 @@ class TransferControls(IpcFixture):
         queue, node, release = await self.stalled_bot_edit()
         await asyncio.wait_for(queue.join(), 2)
         self.assertEqual(node.success_download_task, 2)
+        await asyncio.wait_for(asyncio.gather(*self.owner.producers), 2)
         final = asyncio.create_task(self.poll_once())
         await checkpoint()
         self.assertFalse(final.done())

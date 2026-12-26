@@ -38,6 +38,8 @@ chat: []
 #     last_read_message_id: 354
 #     end_message_id: 354
 #     limit: 1
+#     # Never download or forward these. Also clears unfinished records of them.
+#     skip_message_ids: [355, 356]
 #     download_filter: "id > 0"
 #     upload_telegram_chat_id: destination_channel
 save_path: ./downloads

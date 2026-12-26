@@ -24,6 +24,7 @@ class Client:
         self.journal.bind(self.me.id)
         self.signed = False
         self.engine = self
+        self.app = NS(telegram_forward_mode="forward")
 
     async def start(self):
         if not self.signed:
@@ -68,7 +69,7 @@ class Client:
             message = row(mid, "audio", chat, text="Fixture audio description")
             message["media"]["name"] = "sample.mp3"
             return UserMessage(message)
-        return NS(id=mid, empty=(mid == 404))
+        return NS(id=mid, empty=(mid == 404), chat=NS(id=chat, username=None))
 
     async def history(self, chat, **kwargs):
         if chat == -1003344:

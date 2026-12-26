@@ -76,8 +76,8 @@ class DeliveryFeedbackTests(unittest.IsolatedAsyncioTestCase):
 
         instance = bot.DownloadBot()
         instance.is_running = True
-        instance.client = NS(history=rows)
-        instance.app = NS()
+        instance.client = NS(history=rows, get_chat=AsyncMock())
+        instance.app = NS(telegram_forward_mode="copy")
         node = TaskNode(12, task_type=TaskType.Forward, task_id=5, from_user_id=11)
         node.source_id = 12
         node.reply_message_id = 123
@@ -88,7 +88,7 @@ class DeliveryFeedbackTests(unittest.IsolatedAsyncioTestCase):
         with (
             patch.object(bot, "_bot", instance),
             patch.object(bot, "get_forward_task_node", return_value=node),
-            patch.object(bot, "forward_batch", side_effect=UserError(CONFLICT)),
+            patch.object(bot, "forward_range", side_effect=UserError(CONFLICT)),
             patch.object(language, "_language", language.Language.ZH),
         ):
             await bot.forward_message_impl(client, message, False)

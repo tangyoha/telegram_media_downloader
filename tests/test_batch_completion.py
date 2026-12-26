@@ -47,18 +47,16 @@ class BatchCompletionTests(IpcFixture):
 
     async def test_download_failure_never_becomes_an_upload_on_restart(self):
         await self.run_batch()
-        self.app.update_config()
-        self.app.load_config()
-        rule = self.app.chat_download_config["source"]
-        self.assertEqual(rule.ids_to_retry, [8])
+        rule = self.config
+        self.assertEqual(self.pending(), [8])
         self.engine.download.side_effect = self.engine.save
         rule.upload_telegram_chat_id = "target"
         rule.last_read_message_id, rule.end_message_id = 100, 120
         self.app.download_failed = False
         await md.download_all_chat(self.client)
         self.engine.deliver.assert_not_awaited()
-        self.assertTrue(self.app.download_failed)
-        self.assertEqual(rule.ids_to_retry, [8])
+        self.assertFalse(self.app.download_failed)
+        self.assertEqual(self.pending(), [8])
 
     async def test_invalid_message_finishes_batch_and_only_failure_is_retried(self):
         await self.run_batch()
@@ -68,31 +66,23 @@ class BatchCompletionTests(IpcFixture):
         self.assertEqual(
             (node.failed_download_task, node.success_download_task), (1, 1)
         )
-        self.assertEqual(self.config.finish_task, 2)
         calls = self.engine.download.await_args_list
-        self.assertEqual([call.args[1] for call in calls], [8, 9])
+        self.assertEqual(self.downloaded(), [8, 9, 8, 8])
         self.assertFalse(Path(calls[0].args[4]).exists())
         self.assertEqual(Path(calls[1].args[4]).read_bytes(), b"test")
 
-        # Reload the actual temporary config.yaml and data.yaml checkpoint.
-        self.app.update_config()
-        self.app.load_config()
-        restored = self.app.chat_download_config["source"]
-        self.assertEqual(restored.last_read_message_id, 10)
-        self.assertEqual(restored.ids_to_retry, [8])
+        self.assertEqual((self.position(), self.pending()), (10, [8]))
         self.app.download_failed = False
+        self.engine.messages.reset_mock()
+        self.engine.download.reset_mock()
         self.engine.download.side_effect = self.engine.save
         await self.run_batch()
         self.assertFalse(self.app.download_failed)
         self.engine.messages.assert_awaited_once_with(SRC, [8])
         calls = self.engine.download.await_args_list
-        self.assertEqual([call.args[1] for call in calls], [8, 9, 8])
+        self.assertEqual(self.downloaded(), [8])
         self.assertEqual(Path(calls[-1].args[4]).read_bytes(), b"test")
-        self.app.update_config()
-        self.app.load_config()
-        restored = self.app.chat_download_config["source"]
-        self.assertEqual(restored.ids_to_retry, [])
-        self.assertEqual(restored.last_read_message_id, 10)
+        self.assertEqual((self.position(), self.pending()), (10, []))
 
     async def test_invalid_lookup_only_defers_bad_ids_and_keeps_scanning(self) -> None:
         def lookup(peer: int, ids: list[int]) -> list:
@@ -103,30 +93,20 @@ class BatchCompletionTests(IpcFixture):
             return self.engine.lookup_ids(peer, ids)
 
         self.config.ids_to_retry = [4, 5, 6, 7]
-        self.app.update_config()
-        self.app.load_config()
         self.engine.messages.side_effect = lookup
         self.engine.download.side_effect = self.engine.save
         self.engine.content = [row(i) for i in (4, 6, 8, 9)]
         await self.run_batch()
         self.assertFalse(self.app.download_failed)
         calls = self.engine.download.await_args_list
-        self.assertEqual([call.args[1] for call in calls], [4, 6, 8, 9])
-        self.app.update_config()
-        self.app.load_config()
-        restored = self.app.chat_download_config["source"]
-        self.assertEqual(restored.last_read_message_id, 10)
-        self.assertEqual(restored.ids_to_retry, [5, 7])
+        self.assertEqual([call.args[1] for call in calls], [8, 9, 4, 6])
+        self.assertEqual((self.position(), self.pending()), (10, [5, 7]))
 
         self.engine.content.extend([row(5), row(7)])
         self.engine.messages.side_effect = self.engine.lookup_ids
         await self.run_batch()
-        self.assertEqual([call.args[1] for call in calls], [4, 6, 8, 9, 5, 7])
-        self.app.update_config()
-        self.app.load_config()
-        restored = self.app.chat_download_config["source"]
-        self.assertEqual(restored.last_read_message_id, 10)
-        self.assertEqual(restored.ids_to_retry, [])
+        self.assertEqual([call.args[1] for call in calls], [8, 9, 4, 6, 5, 7])
+        self.assertEqual((self.position(), self.pending()), (10, []))
 
     async def test_missing_retries_are_visible_across_restarts_and_recovery(self):
         registry = self.app.task_registry = TaskRegistry(
@@ -134,8 +114,6 @@ class BatchCompletionTests(IpcFixture):
         )
         self.addAsyncCleanup(registry.close)
         self.config.ids_to_retry = [4, 5]
-        self.app.update_config()
-        self.app.load_config()
         self.engine.content = []
         self.engine.messages.side_effect = Error("message_ids_empty")
         await self.run_batch()
@@ -147,9 +125,7 @@ class BatchCompletionTests(IpcFixture):
             snapshot["results"], dict(saved=0, filtered=0, existing=0, failed=0)
         )
         self.assertFalse(self.app.download_failed)
-        self.app.update_config()
-        self.app.load_config()
-        self.assertEqual(self.app.chat_download_config["source"].ids_to_retry, [4, 5])
+        self.assertEqual(self.pending(), [4, 5])
         self.assertEqual(registry.ledger.get(job.history)["pendingRetry"], 2)
 
         self.engine.messages.side_effect = self.engine.lookup_ids
@@ -165,16 +141,11 @@ class BatchCompletionTests(IpcFixture):
         rule = self.rule(limit=1)
         rule.ids_to_retry = [8, 9, 10, 12, 13]
         await self.run_batch()
-        self.assertEqual(rule.node.pending_retry_ids, {8})
-        self.engine.messages.assert_not_awaited()
-        self.app.update_config()
-        self.app.load_config()
-        rule = self.app.chat_download_config["source"]
-        self.assertEqual(rule.ids_to_retry, [8, 10, 12, 13])
-        rule.limit = 0
-        await self.run_batch()
+        # Messages behind the end of the range wait without being read.
+        self.assertEqual(self.pending(), [8, 10, 12, 13])
         self.assertEqual(rule.node.pending_retry_ids, {8, 10, 12})
-        self.engine.messages.assert_awaited_once_with(SRC, [8])
+        for call in self.engine.messages.await_args_list:
+            self.assertEqual(call.args, (SRC, [8, 10, 12]))
 
     async def test_unrelated_lookup_errors_do_not_split_or_discard_retries(self) -> None:
         for code in ("channel_private", "query_failed", "flood_wait", "rpc_bad_request"):
@@ -193,8 +164,10 @@ class BatchCompletionTests(IpcFixture):
         self.addAsyncCleanup(registry.close)
         self.engine.download.side_effect = self.engine.save
 
-        async def interrupted(*args, **kwargs):
-            for message in self.engine.content:
+        async def interrupted(*args, observe, **kwargs):
+            rows = [m for m in self.engine.content if m["id"] >= kwargs["cursor"]]
+            observe(rows, 10)
+            for message in rows:
                 yield message
             raise TimeoutError()
 
@@ -206,18 +179,17 @@ class BatchCompletionTests(IpcFixture):
             await bot.download_from_bot(
                 self.bot, self.command("/download https://t.me/source 8 12")
             )
-            await asyncio.gather(*handler.producers)
             (node,) = handler.task_node.values()
-            self.assertEqual(node.total_task, 2)
             self.engine.download.assert_not_awaited()
             set_download_state(DownloadState.Downloading)
+            await asyncio.gather(*handler.producers)
             await self.transfers.join()
         self.assertEqual(self.engine.download.await_count, 2)
         self.assertTrue(node.is_finish())
         self.assertEqual(node.web_job.state, "failure")
         self.assertEqual(node.web_job.snapshot()["results"]["saved"], 2)
         self.assertIn("TimeoutError", self.bot.edit_message_text.await_args.args[2])
-        self.assertEqual(self.config.ids_to_retry, [])
+        self.assertEqual(self.pending(), [])
 
     async def test_web_history_separates_failed_and_saved_messages(self):
         self.app.enable_web = True

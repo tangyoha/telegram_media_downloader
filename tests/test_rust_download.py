@@ -208,7 +208,8 @@ class ReleaseBoundary(unittest.IsolatedAsyncioTestCase):
                 encoding="utf8",
             )
             b.write_text("ids_to_retry: [17, 20]\n", encoding="utf8")
-            for _ in range(2):
+            data = b.read_bytes()
+            for imported in (False, True):
                 app = Application(str(a), str(b), "test")
                 self.addCleanup(app.executor.shutdown)
                 app.load_config()
@@ -219,13 +220,15 @@ class ReleaseBoundary(unittest.IsolatedAsyncioTestCase):
                 )
                 self.assertEqual(chat.download_filter, "id > 3")
                 self.assertEqual(chat.upload_telegram_chat_id, "dst")
-                self.assertEqual(chat.ids_to_retry, [17, 19, 20])
+                self.assertEqual((chat.ids_to_retry, chat.old_retries), ([17, 19], [17, 20]))
+                # The lists stay in the file until a scan has taken them over.
+                chat.retries_imported = imported
                 app.update_config()
-                self.assertNotIn("ids_to_retry", app.config)
+                self.assertEqual("ids_to_retry" in app.config, not imported)
                 self.assertEqual(app.config["chat_id"], -100123)
                 self.assertEqual(app.config["limit"], 7)
                 self.assertNotIn("chat", app.config)
-                self.assertNotIn("ids_to_retry", app.app_data)
+                self.assertEqual(b.read_bytes(), data)
 
     def test_ambiguous_legacy_options_never_drop_filter_or_retry_ids(self):
         app = Application("unused", "unused", "test")
@@ -249,7 +252,7 @@ class ReleaseBoundary(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError, "unique"):
             app.assign_app_data({"chat": rows + rows})
         app.assign_app_data({"chat": [{"chat_id": "1", "ids_to_retry": [2]}]})
-        self.assertEqual(app.chat_download_config[1].ids_to_retry, [2])
+        self.assertEqual(app.chat_download_config[1].old_retries, [2])
 
     def test_web_is_opt_in_and_requires_a_password(self):
         app = Application("unused", "unused", "test")
@@ -320,15 +323,8 @@ class ReleaseBoundary(unittest.IsolatedAsyncioTestCase):
                 await work.put((NS(id=message_id), node))
             saved = []
 
-            def settle(task, mid, status):
-                task.record_download(mid, status)
-                saved.append((mid, status))
-
-            app = NS(
-                is_running=True,
-                download_failed=False,
-                set_download_id=settle,
-            )
+            node.scan = NS(settle=lambda mid, done: saved.append((mid, done)))
+            app = NS(is_running=True)
             with (
                 patch.object(md, "app", app),
                 patch.object(md, "queue", work),
@@ -351,10 +347,7 @@ class ReleaseBoundary(unittest.IsolatedAsyncioTestCase):
                     self.assertNotIn(
                         "private failure detail", str(log.debug.call_args_list)
                     )
-                    self.assertEqual(app.download_failed, bot is None)
-                    expected = [(i, DownloadStatus.FailedDownload) for i in (8, 9)]
-                    self.assertEqual(list(node.download_status.items()), expected)
-                    self.assertEqual(saved, expected if bot is None else [])
+                    self.assertEqual(saved, [(8, False), (9, False)])
                 finally:
                     task.cancel()
                     await asyncio.gather(task, return_exceptions=True)
@@ -376,7 +369,6 @@ class ReleaseBoundary(unittest.IsolatedAsyncioTestCase):
             task = asyncio.create_task(md.worker(None))
             try:
                 await asyncio.wait_for(queue.join(), 5)
-                self.assertEqual(node.download_status[7], DownloadStatus.FailedDownload)
                 self.assertTrue(node.is_finish())
                 self.assertEqual(
                     (node.total_download_task, node.failed_download_task), (1, 1)

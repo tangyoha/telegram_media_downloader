@@ -35,6 +35,10 @@ class WebFilterTests(IpcFixture):
         spec = dict(kind="download", peer="source", key=uuid4().hex, **params)
         response = await self.tasks.dispatch("create", spec)
         job = self.tasks.jobs[response["id"]]
+        while params.get("range") and not job.runner.done():
+            # A channel task ends after its last file.
+            await self.drain()
+            await asyncio.sleep(0.001)
         await job.runner
         self.assertIsNone(job.error)
         return job
@@ -107,9 +111,6 @@ class WebFilterTests(IpcFixture):
             "&& file_size <= 100MB && caption != r'(?s).*广告.*'"
         )
         job = await self.produce(range="channel", confirm=True, filter=expr)
-        self.assertEqual(md.queue.qsize(), 2)
-        self.assertFalse(job.node.is_finish())
-        await self.drain()
         self.assertEqual(job.state, "done")
         snap = job.snapshot()
         self.assertEqual(snap["skipped"], 3)
@@ -167,15 +168,21 @@ class WebFilterTests(IpcFixture):
 
     async def test_interrupted_scan_can_drain_before_allowing_retry(self):
         async def interrupted(*args, **kwargs):
-            yield row(8)
+            if kwargs["cursor"] <= 8:
+                kwargs["observe"]([row(8)], 9)
+                yield row(8)
             raise RuntimeError("page unavailable")
 
         self.engine.history = interrupted
-        job = await self.produce(range="channel", confirm=True)
-        self.assertFalse(md.queue.empty())
+        body = dict(kind="download", peer="source", key=uuid4().hex, range="channel", confirm=True)
+        job = self.tasks.jobs[self.tasks._create(body)["id"]]
+        async with asyncio.timeout(5):
+            while md.queue.empty():
+                await asyncio.sleep(0)
         self.assertNotIn("retry", job.snapshot()["actions"])
         self.assertIn("pause", job.snapshot()["actions"])
         await self.drain()
+        await job.runner
         self.assertEqual(job.state, "failure")
         self.assertIn("retry", job.snapshot()["actions"])
         self.assertEqual(job.snapshot()["results"]["saved"], 1)
@@ -269,7 +276,7 @@ class WebFilterTests(IpcFixture):
         store = self.tasks.ledger
         preview = store.lookup(previous.history, mid)["path"]
         self.assertEqual(Path(preview).name, expected)
-        self.app.caption_name_dict.clear()
+        self.engine.album.reset_mock()
         result = await self.tasks.dispatch(
             "history",
             dict(action="retry", history=previous.history, confirm=True, ids=[mid], key=uuid4().hex),
@@ -768,9 +775,11 @@ class WebFilterTests(IpcFixture):
         self.forum()
         self.engine.content = [forum_row(8, 42, kind=None, text="own")]
         self.app.enable_download_txt = True
-        job = await self.produce(
-            range="channel", confirm=True, archive=dict(mode="id", order=["topic"])
-        )
+        body = dict(kind="download", peer="source", key=uuid4().hex, range="channel",
+                    confirm=True, archive=dict(mode="id", order=["topic"]))
+        job = self.tasks.jobs[self.tasks._create(body)["id"]]
+        while md.queue.empty():
+            await asyncio.sleep(0)
         prepare = md.prepare_topic
 
         async def stop_on_reserve(*args, **kwargs):
@@ -780,6 +789,7 @@ class WebFilterTests(IpcFixture):
 
         with patch.object(md, "prepare_topic", stop_on_reserve):
             await self.drain()
+        await job.runner
         self.assertEqual(job.state, "stopped")
         self.assertFalse(any(Path(self.app.save_path).rglob("*.txt")))
         self.assertEqual(sum(job.snapshot()["results"].values()), 0)
