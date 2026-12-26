@@ -113,9 +113,11 @@ class DeliveryFeedbackTests(unittest.IsolatedAsyncioTestCase):
             instance.client = NS(get_chat=AsyncMock(side_effect=UserError(code)))
             handler = instance.message_handler(bot.download_from_link, pyrogram.filters.all)
             message = NS(
-                text="https://t.me/c/1234567890/5", from_user=NS(id=11), chat=NS(id=11)
+                id=19, text="https://t.me/c/1234567890/5", from_user=NS(id=11), chat=NS(id=11)
             )
-            client = NS(send_message=AsyncMock())
+            client = NS(
+                send_message=AsyncMock(return_value=NS(id=20)), edit_message_text=AsyncMock()
+            )
             with (
                 self.subTest(code=code),
                 patch.object(bot, "_bot", instance),
@@ -123,6 +125,8 @@ class DeliveryFeedbackTests(unittest.IsolatedAsyncioTestCase):
             ):
                 await handler.callback(client, message)
                 client.send_message.assert_awaited_once()
-                text = client.send_message.await_args.args[1]
+                client.edit_message_text.assert_awaited_once()
+                caller, reply, text = client.edit_message_text.await_args.args
+                self.assertEqual((caller, reply), (11, 20))
                 self.assertIn(f"({code}) ", text)
                 self.assertIn(term, text)

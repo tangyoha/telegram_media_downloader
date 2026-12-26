@@ -196,6 +196,7 @@ html:has(.task-page) {
 }
 .paused-alert span {
   min-width: 0;
+  padding-block: 6px;
   overflow-wrap: anywhere;
 }
 .applied button,

@@ -188,6 +188,8 @@ class TaskNode:
         self.web_origin = "config" if bot is None else "bot"
         self.web_done = False
         self.is_paused = False
+        # Waiting for Telegram to describe the chat or message, not for a turn.
+        self.looking_up = False
         self._resume = asyncio.Event()
         self.on_pause = None
         self.paused = asyncio.Event()

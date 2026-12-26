@@ -41,3 +41,11 @@ test('finished downloads without history report skipped files even without a fil
   for (const patch of [{ completed: 1 }, { state: 'waiting' }, { history: 'saved' }, { pendingRetry: 1 }])
     assert.equal(pair({ ...job, ...patch }), 'tasks.files');
 });
+
+test('a task that is still asking Telegram is not described as queued', () => {
+  const { status } = jobText((key) => key, 'en');
+  const job = { kind: 'download', state: 'waiting' };
+  assert.equal(status(job), 'state.waiting');
+  assert.equal(status({ ...job, lookingUp: true }), 'tasks.lookingUp');
+  assert.equal(status({ kind: 'forward', state: 'active', lookingUp: true }), 'tasks.lookingUp');
+});

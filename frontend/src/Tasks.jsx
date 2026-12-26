@@ -34,6 +34,7 @@ function Info({ job: j, restored }) {
   } = useI18n();
 
   function routeLine(j) {
+    if (j.lookingUp) return status(j);
     if (j.kind === 'listen') {
       const line = {
         active: 'listener.ready',
@@ -153,7 +154,7 @@ function Info({ job: j, restored }) {
           {j.total > 0 && <span>{t('tasks.waiting')}</span>}
         </span>
         <span className="pace">
-          <b>{j.state === 'active' ? speed(j.rate) : stateLabels[j.state]}</b>
+          <b>{j.state === 'active' ? speed(j.rate) : status(j)}</b>
         </span>
       </>
     );
@@ -173,7 +174,7 @@ function Info({ job: j, restored }) {
             {j.rate > 0 && j.total > j.done && <span>{t('eta.left', { time: remaining(j) })}</span>}
           </>
         ) : (
-          <b>{stateLabels[j.state]}</b>
+          <b>{status(j)}</b>
         )}
       </span>
     </>
@@ -347,6 +348,8 @@ export default function Tasks({
   goSettings,
   notify,
   selection,
+  bot,
+  botError,
 }) {
   const {
     t,
@@ -633,6 +636,15 @@ export default function Tasks({
             <div className="task-error" role="alert">
               {feedback}
               <IconButton label={t('tasks.dismiss')} icon={X} onClick={clearError} />
+            </div>
+          )}
+          {bot && (
+            <div className="paused-alert" role="status">
+              <CircleAlert size={15} />
+              <span>{bot === 'failed' ? t('bot.failed', { reason: botError }) : t('bot.connecting')}</span>
+              <button onClick={() => goSettings(bot === 'failed' ? 'bot' : 'proxy')}>
+                {t(bot === 'failed' ? 'bot.settings' : 'details.proxy')}
+              </button>
             </div>
           )}
           {heldHint && (

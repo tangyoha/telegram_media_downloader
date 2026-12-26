@@ -437,6 +437,8 @@ function App() {
               syncMessage={disconnected ? (queue.delayed ? t('notice.sync') : t('notice.reconnect')) : ''}
               clearError={() => showError('')}
               goSettings={(k) => go('settings', k)}
+              bot={state.bot}
+              botError={state.botError}
             />
           )}
         </div>

@@ -31,6 +31,15 @@ class BotLinkHistoryTests(IpcFixture):
             self.bot, self.command(f"https://t.me/source/{mid}")
         )
 
+    def assert_replied_once(self, text):
+        """The reply that said the lookup had started now says this."""
+        self.bot.send_message.assert_awaited_once_with(
+            OWNER, bot._t(bot.LOOKING_UP), reply_to_message_id=19
+        )
+        self.bot.edit_message_text.assert_awaited_once_with(
+            OWNER, self.bot.send_message.return_value.id, text
+        )
+
     async def consume(self):
         message, node = md.queue.get_nowait()
         try:
@@ -49,9 +58,7 @@ class BotLinkHistoryTests(IpcFixture):
         self.engine.content = [row(8), row(9)]
         self.engine.content[1]["media"]["size"] = 2 * 1024**2
         await self.link()
-        self.bot.send_message.assert_awaited_once_with(
-            OWNER, bot._t("Skipped by download filter"), reply_to_message_id=19
-        )
+        self.assert_replied_once(bot._t("Skipped by download filter"))
         self.assertTrue(md.queue.empty())
         self.assertFalse(self.handler.task_node)
         self.assertEqual(self.handler.task_id, 0)
@@ -76,7 +83,7 @@ class BotLinkHistoryTests(IpcFixture):
         self.engine.content = [row(9)]
         await self.link(8)
         self.bot.send_message.assert_awaited_once()
-        self.assertIn(bot._t(bot.MESSAGE_NOT_FOUND), self.bot.send_message.await_args.args[1])
+        self.assertIn(bot._t(bot.MESSAGE_NOT_FOUND), self.bot.edit_message_text.await_args.args[2])
         self.assertTrue(md.queue.empty())
 
     async def test_link_filter_reads_literal_url_before_path_cleanup(self):
@@ -132,9 +139,7 @@ class BotLinkHistoryTests(IpcFixture):
         self.engine.content = [row(8, group_id="42", text="")]
         self.engine.album.side_effect = Error("query_failed")
         await self.link(8)
-        self.bot.send_message.assert_awaited_once_with(
-            OWNER, "Download failed (Error)", reply_to_message_id=19
-        )
+        self.assert_replied_once("Download failed (Error)")
         self.assertTrue(md.queue.empty())
         self.assertFalse(self.handler.task_node)
         self.assertEqual(self.handler.task_id, 0)
@@ -147,11 +152,10 @@ class BotLinkHistoryTests(IpcFixture):
         self.engine.download.assert_not_awaited()
 
         self.bot.send_message.reset_mock()
+        self.bot.edit_message_text.reset_mock()
         with patch.object(self.app, "task_registry", None):
             await self.link(8)
-        self.bot.send_message.assert_awaited_once_with(
-            OWNER, "Download failed (Error)", reply_to_message_id=19
-        )
+        self.assert_replied_once("Download failed (Error)")
         self.assertEqual(self.store.list_tasks()["total"], 1)
 
     async def test_cancelled_link_album_read_is_not_a_failed_download(self):
@@ -160,7 +164,7 @@ class BotLinkHistoryTests(IpcFixture):
         self.engine.album.side_effect = asyncio.CancelledError()
         with self.assertRaises(asyncio.CancelledError):
             await self.link(8)
-        self.bot.send_message.assert_not_awaited()
+        self.bot.edit_message_text.assert_not_awaited()
         self.assertFalse(self.registry.jobs)
         self.assertTrue(md.queue.empty())
 
@@ -261,6 +265,7 @@ class BotLinkHistoryTests(IpcFixture):
 
     async def test_final_reply_already_sent_by_worker_is_not_repeated(self):
         await self.link()
+        self.bot.edit_message_text.reset_mock()
         self.handler.task_node[1].last_reply_time = 0
         await self.consume()
         self.bot.edit_message_text.assert_awaited_once()

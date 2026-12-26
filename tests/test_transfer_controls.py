@@ -607,10 +607,11 @@ class TransferControls(IpcFixture):
             entered.set()
             await release.wait()
 
-        self.bot.edit_message_text.side_effect = edit
         await bot.download_from_bot(
             self.bot, self.command("/download https://t.me/source 8 9")
         )
+        self.bot.edit_message_text.reset_mock()
+        self.bot.edit_message_text.side_effect = edit
         node = self.owner.task_node[1]
         node.last_reply_time = 0
         await asyncio.wait_for(entered.wait(), 2)
@@ -662,10 +663,11 @@ class TransferControls(IpcFixture):
             yield
 
         self.engine.history = fail
-        self.bot.edit_message_text.side_effect = [RuntimeError("temporary"), None]
         await bot.download_from_bot(
             self.bot, self.command("/download https://t.me/source 8 10")
         )
+        self.bot.edit_message_text.reset_mock()
+        self.bot.edit_message_text.side_effect = [RuntimeError("temporary"), None]
         await asyncio.gather(*self.owner.producers)
         node = self.owner.task_node[1]
         self.assertTrue(node.scan_error)

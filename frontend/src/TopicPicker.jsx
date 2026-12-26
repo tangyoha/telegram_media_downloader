@@ -17,6 +17,8 @@ import { filterLength, isMessageId, maxFilterLength, topicIds, topicSelection } 
 import { ArchiveEditor, archiveExample } from './ArchiveEditor';
 import './topicPicker.css';
 
+// Most lookups end sooner. A hint that only flashes would move the form.
+const slowLookup = 1000;
 const merge = (prev, items) => [...new Map([...prev, ...items].map((t) => [t.id, t])).values()];
 function label(id, topics) {
   const name = topics.catalog?.find((item) => item.id === +id)?.name;
@@ -56,15 +58,19 @@ export function useTopics(source, forum) {
     if (!peer) return;
     const controller = new AbortController();
     const { signal } = controller;
+    const hint = setTimeout(() => set({ lookup, loading: true, slow: true }), 400 + slowLookup);
     const timer = setTimeout(async () => {
       try {
         const page = await fetchPage(peer, '', 0, signal);
         if (!signal.aborted) set({ ...page, lookup, catalog: page.topics });
-      } catch {
-        if (!signal.aborted) set({ lookup, failed: true });
+      } catch (error) {
+        if (!signal.aborted) set({ lookup, failed: error.message });
+      } finally {
+        clearTimeout(hint);
       }
     }, 400);
     return () => {
+      clearTimeout(hint);
       clearTimeout(timer);
       controller.abort();
     };
@@ -90,7 +96,7 @@ export function TopicPicker({ topics, value, ...props }) {
 }
 
 function TopicDraft({ value, topics, apply, close, canClear = false, valid }) {
-  const { t } = useI18n();
+  const { t, describe } = useI18n();
   const [draft, set] = useState(() => topicIds(value));
   const [search, type] = useState('');
   const [offset, more] = useState(0);
@@ -125,9 +131,9 @@ function TopicDraft({ value, topics, apply, close, canClear = false, valid }) {
               topics: offset ? merge(old?.topics || [], page.topics) : page.topics,
             }));
           }
-        } catch {
+        } catch (error) {
           if (!signal.aborted)
-            write((old) => ({ ...(offset && old), term, request: offset, attempt, failed: true }));
+            write((old) => ({ ...(offset && old), term, request: offset, attempt, failed: error.message }));
         }
       },
       offset ? 0 : 300,
@@ -160,6 +166,7 @@ function TopicDraft({ value, topics, apply, close, canClear = false, valid }) {
     const ids = visible.map((item) => String(item.id));
     set(checked ? draft.filter((id) => !ids.includes(id)) : [...new Set([...draft, ...ids])]);
   };
+  const problem = current?.failed || current?.problem || topics.problem;
   const manual = topics.limited || current?.limited || current?.failed || !peer || !forum;
   return (
     <Modal
@@ -201,7 +208,12 @@ function TopicDraft({ value, topics, apply, close, canClear = false, valid }) {
         />
         {search && <IconButton label={t('picker.reset')} icon={X} onClick={() => searchFor('')} />}
       </div>
-      {manual && <p className="note tp-limited">{t('picker.limited')}</p>}
+      {manual && (
+        <p className="note tp-limited">
+          {!loading && problem && describe(problem) + ' '}
+          {t('picker.limited')}
+        </p>
+      )}
       {manual && isMessageId(manualId) && !draft.includes(manualId) && (
         <button
           className="link-btn"
@@ -352,12 +364,18 @@ export function TaskTopics({
   setArchive,
   openRules,
 }) {
-  const { t } = useI18n();
+  const { t, describe } = useI18n();
   const [layer, show] = useState('');
+  if (topics.slow)
+    return (
+      <small className="note" role="status">
+        {t('picker.lookingUp')}
+      </small>
+    );
   if (topics.failed && !topics.forum)
     return (
       <small className="note">
-        {t('picker.failed')}{' '}
+        {t('picker.failed')} {describe(topics.failed)}{' '}
         <button className="link-btn" onClick={topics.retry}>
           {t('common.retry')}
         </button>

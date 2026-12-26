@@ -165,7 +165,7 @@ export default function Details({
                 )}
               </div>
             )}
-            {file && j.state === 'waiting' && !note && <p>{t('details.wait')}</p>}
+            {file && j.state === 'waiting' && !note && <p>{t(j.lookingUp ? 'details.lookingUp' : 'details.wait')}</p>}
             {file && pending && <p>{t('details.verify')}</p>}
             {note && <p>{note}</p>}
             {file && held && !['done', 'stopped', 'failure'].includes(j.state) && <p>{t('tasks.held')}</p>}

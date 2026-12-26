@@ -32,7 +32,7 @@ from module.app import (
 from module.download_results import begin_history, receipt, rejected
 from module.forum_topics import prepare_topic
 from module.filter import Filter
-from module.language import MESSAGE_NOT_FOUND, Language, _t
+from module.language import LOOKING_UP, MESSAGE_NOT_FOUND, Language, _t
 from module.pipeline import RoundOver, refusal, single_caption
 from module.state_files import atomic_yaml
 from module.user_client import RustUserClient, delivery_feedback, operator_can_access, user_problem
@@ -97,6 +97,8 @@ class DownloadBot:
         self.allowed_user_ids: List[Union[int, str]] = []
         self.monitor_task = None
         self.stop_menus: dict[str, StopMenu] = {}
+        # The reply that each running command has already sent, by its request.
+        self.notes: dict[tuple[int, int], int] = {}
         self.listeners = None
         self.producers = set()
 
@@ -138,13 +140,35 @@ class DownloadBot:
                 self.failed_commands += 1
                 logger.warning("Bot command failed ({})", user_problem(exc))
                 if self.is_running:
-                    await client.send_message(
-                        message.from_user.id, f"Command failed {delivery_feedback(exc)}"
-                    )
+                    await self.answer(client, message, f"Command failed {delivery_feedback(exc)}")
             finally:
+                self.notes.pop((message.from_user.id, message.id), None)
                 self.producers.discard(task)
 
         return MessageHandler(guarded, filters=pyrogram.filters.private & filters)
+
+    async def looking_up(self, client, message):
+        """Reply before asking Telegram. A slow lookup must not look like a lost command."""
+        note = await client.send_message(
+            message.from_user.id, _t(LOOKING_UP), reply_to_message_id=message.id
+        )
+        self.notes[message.from_user.id, message.id] = note.id
+
+    async def answer(self, client, message, text, **options) -> int:
+        """Turn the lookup note into the result. Return the ID of the reply."""
+        caller = message.from_user.id
+        note = self.notes.pop((caller, message.id), None)
+        if note is not None:
+            try:
+                await client.edit_message_text(caller, note, text, **options)
+                return note
+            except pyrogram.errors.BadRequest as exc:
+                # The operator may have deleted the note.
+                logger.debug("Bot reply could not be edited ({})", type(exc).__name__)
+        reply = await client.send_message(
+            caller, text, reply_to_message_id=message.id, **options
+        )
+        return reply.id
 
     def download_rule(self, source, link_peer=None, command_filter=None):
         """Combine limits for this request without borrowing a history cursor."""
@@ -165,14 +189,13 @@ class DownloadBot:
         rule.download_filter = " && ".join(f"({expr})" for expr in filters if expr)
         return rule
 
-    async def may_read(self, chat, caller):
+    async def may_read(self, chat, message):
+        caller = message.from_user.id
         if caller in self.allowed_user_ids and operator_can_access(
             chat.id, caller, self.admin_id
         ):
             return True
-        await self.bot.send_message(
-            caller, "This chat is unavailable for Bot commands."
-        )
+        await self.answer(self.bot, message, "This chat is unavailable for Bot commands.")
         return False
 
     def gen_task_id(self) -> int:
@@ -370,6 +393,9 @@ class DownloadBot:
             or str(self.bot_info.id) != str(app.bot_token).partition(":")[0]
         ):
             raise ValueError("bot_identity_mismatch")
+        # The last request that may fail. A retry must not restore listeners twice.
+        if not self.downloads_only:
+            await self.bot.set_bot_commands(commands)
 
         for allowed_user_id in () if self.downloads_only else self.app.allowed_user_ids:
             try:
@@ -394,6 +420,9 @@ class DownloadBot:
         admin = await self.client.get_me()
         self.admin_id = admin.id
         self.allowed_user_ids.append(admin.id)
+        if not self.is_running:
+            # The program began to stop while the Bot was still connecting.
+            return
         if not self.downloads_only:
             self.listeners = ListenerStore(client, self.bot_info.id)
             for node in self.listeners.restore(self):
@@ -401,9 +430,6 @@ class DownloadBot:
                 self.add_task_node(node)
         self.loaded_filter = list(self.download_filter)
         self.config_loaded = True
-
-        if not self.downloads_only:
-            await self.bot.set_bot_commands(commands)
 
         self.bot.add_handler(
             self.message_handler(
@@ -539,6 +565,19 @@ def quiesce_bot():
     _bot.stop_task("all")
 
 
+async def _disconnect(client):
+    """An interrupted start leaves a connection or the session file open."""
+    if client.is_connected and getattr(client, "is_initialized", True):
+        await client.stop()
+    elif client.is_connected:
+        await client.disconnect()
+    else:
+        if getattr(client, "session", None):
+            await client.session.stop()
+        if getattr(getattr(client, "storage", None), "conn", None):
+            await client.storage.close()
+
+
 async def stop_download_bot():
     """Stop download bot"""
     quiesce_bot()
@@ -550,8 +589,8 @@ async def stop_download_bot():
         await asyncio.gather(*tasks, return_exceptions=True)
     _bot.producers.clear()
     try:
-        if _bot.bot and _bot.bot.is_connected:
-            await _bot.bot.stop()
+        if _bot.bot:
+            await _disconnect(_bot.bot)
     finally:
         if _bot.config_loaded and _bot.loaded_filter != _bot.download_filter:
             _bot.update_config()
@@ -704,6 +743,7 @@ async def get_info(client: pyrogram.Client, message: pyrogram.types.Message):
         )
         return
 
+    await _bot.looking_up(client, message)
     chat_id, message_id, _ = await parse_link(_bot.client, args[1])
 
     entity = None
@@ -711,7 +751,7 @@ async def get_info(client: pyrogram.Client, message: pyrogram.types.Message):
         entity = await _bot.client.get_chat(chat_id)
 
     if entity:
-        if not await _bot.may_read(entity, message.from_user.id):
+        if not await _bot.may_read(entity, message):
             return
         if message_id:
             _message = await retry(
@@ -737,10 +777,9 @@ async def get_info(client: pyrogram.Client, message: pyrogram.types.Message):
                         msg += f"├─ {key}: {value or None}\n"
 
                 msg += "`"
-    await client.send_message(
-        message.from_user.id,
-        msg,
-    )
+            else:
+                msg = _t(MESSAGE_NOT_FOUND)
+    await _bot.answer(client, message, msg)
 
 
 async def add_filter(client: pyrogram.Client, message: pyrogram.types.Message):
@@ -851,10 +890,7 @@ async def direct_download(
                 )
                 node.scan_failed(code)
                 node.is_running = True
-            await download_bot.bot.send_message(
-                message.from_user.id, f"Download failed ({code})",
-                reply_to_message_id=message.id,
-            )
+            await download_bot.answer(download_bot.bot, message, f"Download failed ({code})")
             return
 
     reason = None
@@ -880,10 +916,8 @@ async def direct_download(
                 download_bot.app.download_filter,
             )
             node.is_running = True
-        await download_bot.bot.send_message(
-            message.from_user.id,
-            _t("Skipped by download filter"),
-            reply_to_message_id=message.id,
+        await download_bot.answer(
+            download_bot.bot, message, _t("Skipped by download filter")
         )
         return
 
@@ -903,11 +937,9 @@ async def direct_download(
         node.attachment_check = check_attachment
 
     replay_message = "Direct download..."
-    last_reply_message = await download_bot.bot.send_message(
-        message.from_user.id, replay_message, reply_to_message_id=message.id
+    node.reply_message_id = await download_bot.answer(
+        download_bot.bot, message, replay_message
     )
-
-    node.reply_message_id = last_reply_message.id
     node.reply_message = replay_message
     node.task_id = download_bot.gen_task_id()
     download_bot.add_task_node(node)
@@ -980,13 +1012,14 @@ async def download_from_link(client: pyrogram.Client, message: pyrogram.types.Me
     link = text[0]
     if link.startswith(("t.me/", "telegram.me/", "www.t.me/", "www.telegram.me/")):
         link = "https://" + link
+    await _bot.looking_up(client, message)
     chat_id, message_id, topic = await parse_link(_bot.client, link)
 
     entity = None
     if chat_id:
         entity = await _bot.client.get_chat(chat_id)
     if entity:
-        if not await _bot.may_read(entity, message.from_user.id):
+        if not await _bot.may_read(entity, message):
             return
         if message_id:
             download_message = await retry(
@@ -1006,16 +1039,13 @@ async def download_from_link(client: pyrogram.Client, message: pyrogram.types.Me
                     source=entity, link_peer=chat_id,
                 )
             else:
-                await client.send_message(
-                    message.from_user.id,
+                await _bot.answer(
+                    client, message,
                     f"{_t('From')} {entity.title} {_t('download')} {message_id} {_t('error')}! {_t(MESSAGE_NOT_FOUND)}",
-                    reply_to_message_id=message.id,
                 )
-        return
+            return
 
-    await client.send_message(
-        message.from_user.id, msg, parse_mode=pyrogram.enums.ParseMode.HTML
-    )
+    await _bot.answer(client, message, msg, parse_mode=pyrogram.enums.ParseMode.HTML)
 
 
 # pylint: disable = R0912, R0915,R0914
@@ -1071,9 +1101,10 @@ async def download_from_bot(client: pyrogram.Client, message: pyrogram.types.Mes
         source = batch_link(
             url, _bot.client, message.from_user.id, _bot.admin_id, _bot.allowed_user_ids
         )
+        await _bot.looking_up(client, message)
         entity = await _bot.client.get_chat(source.group_id)
         if entity:
-            if not await _bot.may_read(entity, message.from_user.id):
+            if not await _bot.may_read(entity, message):
                 return
             source_topic = await resolve_topic(_bot.client, entity, source)
             reply_message = f"from {entity.title} · {_t('Source topic')} {scope_label(source_topic)}\n"
@@ -1084,13 +1115,10 @@ async def download_from_bot(client: pyrogram.Client, message: pyrogram.types.Mes
             reply_message += (
                 f"download message id = {start_offset_id} - {end_offset_id} !"
             )
-            last_reply_message = await client.send_message(
-                message.from_user.id, reply_message, reply_to_message_id=message.id
-            )
             node = TaskNode(
                 chat_id=entity.id,
                 from_user_id=message.from_user.id,
-                reply_message_id=last_reply_message.id,
+                reply_message_id=await _bot.answer(client, message, reply_message),
                 replay_message=reply_message,
                 limit=limit,
                 start_offset_id=start_offset_id,
@@ -1102,8 +1130,8 @@ async def download_from_bot(client: pyrogram.Client, message: pyrogram.types.Mes
             _bot.add_task_node(node)
             _bot.run_producer(chat_download_config, node)
     except Exception as e:
-        await client.send_message(
-            message.from_user.id,
+        await _bot.answer(
+            client, message,
             f"{_t('chat input error, please enter the channel or group link')}\n\n"
             f"{_t('Error type')} {delivery_feedback(e)}",
         )
@@ -1167,55 +1195,49 @@ async def get_forward_task_node(
             )
             return None
 
+    await _bot.looking_up(client, message)
     try:
         src_chat = await _bot.client.get_chat(src_chat_id)
         dst_chat = await _bot.client.get_chat(dst_chat_id)
     except Exception as e:
-        await client.send_message(
-            message.from_user.id,
-            f"{_t('Invalid chat link')} {delivery_feedback(e)}",
-            reply_to_message_id=message.id,
+        await _bot.answer(
+            client, message, f"{_t('Invalid chat link')} {delivery_feedback(e)}"
         )
         logger.warning("Chat resolution failed ({})", user_problem(e))
         return None
 
-    if not await _bot.may_read(src_chat, message.from_user.id):
+    if not await _bot.may_read(src_chat, message):
         return None
     if (
         dst_chat.is_bot
         or not operator_can_access(dst_chat.id, message.from_user.id, _bot.admin_id)
     ):
-        await client.send_message(
-            message.from_user.id, "This destination is unavailable for Bot commands."
-        )
+        await _bot.answer(client, message, "This destination is unavailable for Bot commands.")
         return None
     if (
         src_chat.has_protected_content
         or (not reply_comment and src_chat.id == dst_chat.id and not end_offset_id)
     ):
-        await client.send_message(
-            message.from_user.id,
+        await _bot.answer(
+            client, message,
             "Source content is protected."
             if src_chat.has_protected_content
             else "Cannot listen and send to the same chat.",
-            reply_to_message_id=message.id,
         )
         return None
     me = await client.get_me()
     if dst_chat.id == me.id:
         # TODO: when bot receive message judge if download
-        await client.send_message(
-            message.from_user.id,
-            _t("Cannot be forwarded to this bot, will cause an infinite loop"),
-            reply_to_message_id=message.id,
+        await _bot.answer(
+            client, message, _t("Cannot be forwarded to this bot, will cause an infinite loop")
         )
         return None
 
     try:
         source_topic = await resolve_topic(_bot.client, src_chat, source)
         if task_type == TaskType.ListenForward and source_topic is not None:
-            await client.send_message(
-                message.from_user.id,
+            await _bot.answer(
+                client, message,
                 _t("Topic listeners cannot be restored safely. No listener was added."),
             )
             return None
@@ -1223,25 +1245,20 @@ async def get_forward_task_node(
             _bot.client, dst_chat, target, destination=True
         )
     except Exception as exc:
-        await client.send_message(
-            message.from_user.id,
-            f"{_t('Invalid chat link')} {delivery_feedback(exc)}",
-            reply_to_message_id=message.id,
+        await _bot.answer(
+            client, message, f"{_t('Invalid chat link')} {delivery_feedback(exc)}"
         )
         return None
 
-    last_reply_message = await client.send_message(
-        message.from_user.id,
-        f"{_t('Source topic')} {scope_label(source_topic)}",
-        reply_to_message_id=message.id,
-    )
+    reply_message = f"{_t('Source topic')} {scope_label(source_topic)}"
+    reply_message_id = await _bot.answer(client, message, reply_message)
 
     node = TaskNode(
         chat_id=src_chat.id,
         from_user_id=message.from_user.id,
         upload_telegram_chat_id=dst_chat.id,
-        reply_message_id=last_reply_message.id,
-        replay_message=last_reply_message.text,
+        reply_message_id=reply_message_id,
+        replay_message=reply_message,
         has_protected_content=src_chat.has_protected_content,
         download_filter=download_filter,
         limit=limit,
@@ -1274,7 +1291,7 @@ async def get_forward_task_node(
         except Exception as exc:
             await client.edit_message_text(
                 message.from_user.id,
-                last_reply_message.id,
+                reply_message_id,
                 f"Discussion unavailable {delivery_feedback(exc)}",
             )
             return None
