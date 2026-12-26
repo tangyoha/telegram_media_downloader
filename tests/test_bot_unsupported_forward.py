@@ -14,12 +14,12 @@ from tests.test_user_ipc import BOT, OWNER, IpcFixture
 OPERATOR = OWNER + 1
 
 
-def decoded(value):
+def decoded(value: TLObject) -> TLObject:
     return TLObject.read(BytesIO(value.write()))
 
 
 class UnsupportedForwardTests(IpcFixture):
-    async def start_bot(self, *, downloads_only=False):
+    async def start_bot(self, *, downloads_only: bool = False) -> None:
         await self.connected()
         bot._bot.downloads_only = downloads_only
         bot._bot.config_path = str(self.root / "bot.yaml")
@@ -38,8 +38,15 @@ class UnsupportedForwardTests(IpcFixture):
         self.bot.send_message.reset_mock()
 
     async def receive(
-        self, media, text="", *, user=OWNER, forwarded=True, group=False, outgoing=False
-    ):
+        self,
+        media: TLObject | None,
+        text: str = "",
+        *,
+        user: int = OWNER,
+        forwarded: bool = True,
+        group: bool = False,
+        outgoing: bool = False,
+    ) -> None:
         dispatcher = Dispatcher(self.bot)
         for call in self.bot.add_handler.call_args_list:
             dispatcher.add_handler(call.args[0], group=0)
@@ -73,7 +80,7 @@ class UnsupportedForwardTests(IpcFixture):
             )
             await dispatcher.stop()
 
-    async def test_unsupported_forward_replies_once_without_downloading(self):
+    async def test_unsupported_forward_replies_once_without_downloading(self) -> None:
         await self.start_bot()
         with patch.object(language, "_language", language.Language.EN):
             await self.receive(raw.MessageMediaUnsupported(), user=OPERATOR)
@@ -87,7 +94,7 @@ class UnsupportedForwardTests(IpcFixture):
         self.assertFalse(bot._bot.task_node)
         self.engine.messages.assert_not_awaited()
 
-    async def test_downloads_only_explains_the_next_step_in_each_language(self):
+    async def test_downloads_only_explains_the_next_step_in_each_language(self) -> None:
         await self.start_bot(downloads_only=True)
         await self.receive(raw.MessageMediaUnsupported(), user=OPERATOR)
         self.bot.send_message.assert_not_awaited()
@@ -110,7 +117,9 @@ class UnsupportedForwardTests(IpcFixture):
         self.assertTrue(md.queue.empty())
         self.engine.messages.assert_not_awaited()
 
-    async def test_no_reply_without_marker_or_authorized_incoming_private_forward(self):
+    async def test_no_reply_without_marker_or_authorized_incoming_private_forward(
+        self,
+    ) -> None:
         await self.start_bot()
         await self.receive(None)
         await self.receive(None, "plain text")
@@ -124,7 +133,7 @@ class UnsupportedForwardTests(IpcFixture):
         self.assertTrue(md.queue.empty())
         self.engine.messages.assert_not_awaited()
 
-    async def test_help_and_message_links_keep_priority_over_the_marker(self):
+    async def test_help_and_message_links_keep_priority_over_the_marker(self) -> None:
         await self.start_bot()
         await self.receive(raw.MessageMediaUnsupported(), "/help")
         self.bot.send_message.assert_awaited_once()
@@ -136,7 +145,7 @@ class UnsupportedForwardTests(IpcFixture):
         self.assertIsNone(node.client)
         self.assertEqual(self.bot.send_message.await_count, 2)
 
-    async def test_forwarded_video_still_queues_the_bot_copy(self):
+    async def test_forwarded_video_still_queues_the_bot_copy(self) -> None:
         await self.start_bot()
         video = raw.Document(
             id=42,
