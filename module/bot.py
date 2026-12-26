@@ -115,6 +115,7 @@ class DownloadBot:
                 download_from_bot,
                 download_from_link,
                 download_forward_media,
+                explain_unsupported_forward,
                 stop,
                 set_language,
                 add_filter,
@@ -492,6 +493,16 @@ class DownloadBot:
                 & pyrogram.filters.user(self.allowed_user_ids),
             )
         )
+        # Keep commands and links ahead of this fallback, even for forwarded text.
+        self.bot.add_handler(
+            self.message_handler(
+                explain_unsupported_forward,
+                filters=pyrogram.filters.user(self.allowed_user_ids)
+                & pyrogram.filters.incoming
+                & pyrogram.filters.forwarded
+                & pyrogram.filters.create(_unsupported_media),
+            )
+        )
         if self.downloads_only:
             self.bot.add_handler(
                 self.message_handler(
@@ -818,6 +829,26 @@ async def direct_download(
     )
 
     node.is_running = True
+
+
+async def _unsupported_media(_, __, message: pyrogram.types.Message) -> bool:
+    # Pyrogram leaves the unsupported marker on the raw message only.
+    return message.media is None and isinstance(
+        getattr(message.raw, "media", None), pyrogram.raw.types.MessageMediaUnsupported
+    )
+
+
+async def explain_unsupported_forward(
+    client: pyrogram.Client, message: pyrogram.types.Message
+) -> None:
+    await client.send_message(
+        message.from_user.id,
+        _t(
+            "I can't download media from this forwarded message. "
+            "Please send the video, photo or file separately."
+        ),
+        reply_to_message_id=message.id,
+    )
 
 
 async def download_forward_media(
