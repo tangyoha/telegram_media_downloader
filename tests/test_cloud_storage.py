@@ -12,7 +12,7 @@ from unittest.mock import AsyncMock, Mock, patch
 from zipfile import ZipFile
 
 from module.app import Application
-from module.cloud_drive import CloudDrive, CloudDriveConfig
+from module.cloud_drive import CloudDrive, CloudDriveConfig, _UploadResult
 
 
 class CloudStorageTests(unittest.IsolatedAsyncioTestCase):
@@ -25,9 +25,12 @@ class CloudStorageTests(unittest.IsolatedAsyncioTestCase):
         self.path.write_bytes(b"safe")
         self.cfg = CloudDriveConfig(enable_upload_file=True, remote_dir="test:/archive")
 
-    def upload(self):
-        return CloudDrive.upload_file(
-            self.cfg, str(self.root / "downloads"), str(self.path)
+    async def upload(self, *, progress_callback: Mock | None = None) -> bool:
+        return await CloudDrive.upload_file(
+            self.cfg,
+            str(self.root / "downloads"),
+            str(self.path),
+            progress_callback=progress_callback,
         )
 
     async def test_missing_aligo_does_not_disable_web_or_delete_the_file(self):
@@ -99,6 +102,7 @@ class CloudStorageTests(unittest.IsolatedAsyncioTestCase):
                 run.call_args.args[-1], "test:/archive/folder with spaces/" + target
             )
             if zipped:
+                self.assertFalse(Path(run.call_args.args[-2]).exists())
                 with ZipFile(copied) as archive:
                     self.assertEqual(archive.namelist(), [self.path.name])
                     self.assertEqual(archive.read(self.path.name), b"original")
@@ -106,6 +110,69 @@ class CloudStorageTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(copied.read_bytes(), b"original")
             self.assertEqual(self.path.read_bytes(), b"original")
             self.assertEqual(sibling.read_bytes(), b"safe")
+
+    async def test_skipped_sibling_zip_keeps_both_local_files(self) -> None:
+        sibling = self.path
+        self.path = sibling.with_suffix(".bin")
+        self.path.write_bytes(b"safe")
+        with ZipFile(sibling, "w") as archive:
+            archive.writestr(self.path.name, b"else")
+        existing = sibling.read_bytes()
+        self.cfg.remote_dir = str(self.root / "downloads")
+        self.cfg.before_upload_file_zip = True
+        self.cfg.after_upload_file_delete = False
+        skipped = self.finished(0, transfers=0, bytes=0, totalBytes=0)
+        metadata = self.reply(
+            {
+                "Size": len(existing),
+                "Hashes": {"sha256": hashlib.sha256(existing).hexdigest()},
+            }
+        )
+        with patch(
+            "asyncio.create_subprocess_exec", side_effect=[skipped, metadata]
+        ) as run:
+            self.assertFalse(await self.upload())
+        copy, verify = run.call_args_list
+        self.assertEqual(copy.args[1], "copyto")
+        self.assertIn("--ignore-existing", copy.args)
+        self.assertEqual(Path(copy.args[-1]), sibling)
+        self.assertEqual(verify.args[1], "lsjson")
+        self.assertFalse(Path(copy.args[-2]).exists())
+        self.assertEqual(self.path.read_bytes(), b"safe")
+        self.assertEqual(sibling.read_bytes(), existing)
+        self.assertEqual(self.cfg.total_upload_success_file_count, 0)
+
+    async def test_compression_failure_discards_only_the_temporary_zip(self) -> None:
+        self.cfg.before_upload_file_zip = True
+        self.cfg.after_upload_file_delete = False
+        with (
+            patch.object(
+                ZipFile, "write", autospec=True, side_effect=OSError("disk full")
+            ) as write,
+            patch("asyncio.create_subprocess_exec") as run,
+        ):
+            self.assertFalse(await self.upload())
+        write.assert_called_once()
+        run.assert_not_awaited()
+        self.assertFalse(Path(write.call_args.args[0].filename).exists())
+        self.assertEqual(self.path.read_bytes(), b"safe")
+        self.assertEqual(self.cfg.total_upload_success_file_count, 0)
+
+    async def test_cleanup_requires_opt_in_at_start_and_finish(self) -> None:
+        async def verified(*args: object, **kwargs: object) -> _UploadResult:
+            self.cfg.after_upload_file_delete = not self.cfg.after_upload_file_delete
+            return _UploadResult.INDEPENDENT
+
+        for initial in (False, True):
+            self.path.write_bytes(b"safe")
+            self.cfg.after_upload_file_delete = initial
+            with (
+                self.subTest(initial=initial),
+                patch("module.cloud_drive._rclone", side_effect=verified),
+            ):
+                self.assertTrue(await self.upload())
+                self.assertIs(self.cfg.after_upload_file_delete, not initial)
+                self.assertEqual(self.path.read_bytes(), b"safe")
 
     async def test_local_destination_must_be_a_separate_file(self) -> None:
         root = self.root / "downloads"
@@ -541,20 +608,33 @@ class CloudStorageTests(unittest.IsolatedAsyncioTestCase):
                 else:
                     self.assertEqual(self.path.read_bytes(), b"safe")
 
-    async def test_final_exit_wins_over_full_progress(self):
-        self.cfg.after_upload_file_delete = True
-        with patch(
-            "asyncio.create_subprocess_exec", return_value=self.finished(9)
-        ) as run:
-            self.assertFalse(await self.upload())
-        self.assertEqual(
-            run.call_args.args[-2:],
-            (
-                str(self.path.resolve()),
-                "test:/archive/folder with spaces/report & 1.zip",
-            ),
-        )
-        self.assertEqual(self.path.read_bytes(), b"safe")
+    async def test_final_exit_wins_over_full_progress(self) -> None:
+        def fail(*args: str, **kwargs: object) -> SimpleNamespace:
+            size = Path(args[-2]).stat().st_size
+            return self.finished(9, bytes=size, totalBytes=size)
+
+        for cleanup in (False, True):
+            for zipped in (False, True):
+                self.cfg.after_upload_file_delete = cleanup
+                self.cfg.before_upload_file_zip = zipped
+                with (
+                    self.subTest(cleanup=cleanup, zipped=zipped),
+                    patch("asyncio.create_subprocess_exec", side_effect=fail) as run,
+                ):
+                    progress = Mock()
+                    self.assertFalse(await self.upload(progress_callback=progress))
+                    progress.assert_called_once()
+                    self.assertEqual(progress.call_args.args[2], "100")
+                    run.assert_awaited_once()
+                    payload, target = run.call_args.args[-2:]
+                    self.assertEqual(
+                        target, "test:/archive/folder with spaces/report & 1.zip"
+                    )
+                    if zipped:
+                        self.assertFalse(Path(payload).exists())
+                    else:
+                        self.assertEqual(Path(payload), self.path.resolve())
+                    self.assertEqual(self.path.read_bytes(), b"safe")
         self.assertEqual(self.cfg.total_upload_success_file_count, 0)
 
     async def test_replacement_is_not_deleted(self):
