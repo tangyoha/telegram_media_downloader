@@ -10,8 +10,6 @@
 !examples/config.full.example.yaml
 !examples/data.example.yaml
 !module/__init__.py
-!module/albums.py
-!module/album_journal.py
 !module/app.py
 !module/bot.py
 !module/cloud_drive.py
@@ -28,7 +26,6 @@
 !module/progress.py
 !module/pyrogram_compat.py
 !module/pyrogram_extension.py
-!module/retry.py
 !module/runtime_check.py
 !module/state_files.py
 !module/task_history.py
