@@ -366,27 +366,6 @@ class RustUserClient:
     async def permissions(self, chat_id):
         return await self.engine.permissions(chat_id, "me")
 
-    async def prepare_download(self, message):
-        """Hint only after a single link passes the operator and file filters."""
-        prepare = getattr(self.engine, "prepare_download", None)
-        if (
-            prepare is None
-            or not self.is_connected
-            or not self.app.is_running
-            or get_download_state() == DownloadState.StopDownload
-            or not isinstance(message, UserMessage)
-            or message.unsupported
-            or not message.media_info
-            or message.media_info.kind not in SUPPORTED
-        ):
-            return
-        media = message.media_info
-        try:
-            await prepare(message.chat.id, message.id, media.media_id, media.file_size)
-        except (self._user_error, ValueError):
-            # A missing hint must not veto or retry the real download.
-            return
-
     async def download(self, message, media_id, size, path, ui_name, node, root):
         if (
             not isinstance(message, UserMessage)

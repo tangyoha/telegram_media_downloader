@@ -20,7 +20,7 @@ from module.config_yaml import ConfigError
 from module.download_stat import get_download_state, set_download_state, DownloadState
 from utils.format import extract_info_from_link
 from module.topic_scope import in_source
-from module.user_client import RustUserClient, user_problem, operator_can_access
+from module.user_client import user_problem, operator_can_access
 from module.user_delivery import forward_range
 from module.user_message import Chat, UserMessage
 from module.web_login import WebError
@@ -637,10 +637,6 @@ class TaskRegistry:
                     n.is_running = True
                     job.finish_download()
                     return
-                if isinstance(self.client, RustUserClient) and not n.is_paused:
-                    await self.client.prepare_download(message)
-                    if stopped():
-                        return
                 if not await self.enqueue(message, n):
                     transfers = getattr(self.app, "web_transfers", None)
                     if n.is_stop_transmission or (transfers and transfers.closed):

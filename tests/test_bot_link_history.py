@@ -39,29 +39,7 @@ class BotLinkHistoryTests(IpcFixture):
             md.queue.task_done()
         return node
 
-    async def test_only_an_accepted_link_prepares_the_user_download(self):
-        self.engine.content = [row(8)]
-        self.engine.content[0]["media"]["size"] = 32 << 20
-        self.engine.prepare_download = AsyncMock(return_value=True)
-        await self.client.get_messages(SRC, 8)
-        self.engine.prepare_download.assert_not_awaited()
-        await self.link()
-        self.engine.prepare_download.assert_awaited_once_with(SRC, 8, "document:208", 32 << 20)
-        self.assertEqual(md.queue.qsize(), 1)
-
-    async def test_web_link_queues_even_if_the_optional_hint_is_rejected(self):
-        self.engine.content = [row(8)]
-        self.engine.content[0]["media"]["size"] = 32 << 20
-        self.engine.prepare_download = AsyncMock(side_effect=Error("busy"))
-        job = self.registry._create(dict(
-            kind="download", key="a" * 32, peer="source", msg=8
-        ))
-        await self.registry.jobs[job["id"]].runner
-        self.engine.prepare_download.assert_awaited_once_with(SRC, 8, "document:208", 32 << 20)
-        self.assertEqual(md.queue.qsize(), 1)
-
     async def test_rejection_is_complete_without_a_bot_task_or_extra_reply(self):
-        self.engine.prepare_download = AsyncMock()
         self.app.assign_config(
             settings(
                 bot_download_filter="id >= 7",
@@ -71,7 +49,6 @@ class BotLinkHistoryTests(IpcFixture):
         self.engine.content = [row(8), row(9)]
         self.engine.content[1]["media"]["size"] = 2 * 1024**2
         await self.link()
-        self.engine.prepare_download.assert_not_awaited()
         self.bot.send_message.assert_awaited_once_with(
             OWNER, bot._t("Skipped by download filter"), reply_to_message_id=19
         )
