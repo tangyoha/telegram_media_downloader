@@ -90,6 +90,9 @@ def _check_download_finish(media_size: int, download_path: str, ui_file_name: st
         raise pyrogram.errors.exceptions.bad_request_400.BadRequest()
 
 
+_SHARED_VOLUME = "temporary and destination"
+
+
 def _attachment_volume(directory: Path) -> tuple[Path, int] | None:
     """Find the nearest existing directory without creating any output."""
     for parent in (directory, *directory.parents):
@@ -103,36 +106,32 @@ def _attachment_volume(directory: Path) -> tuple[Path, int] | None:
     return None
 
 
-def _attachment_free_bytes(directory: Path) -> int | None:
-    """One unavailable probe must not suppress checks on other volumes."""
-    try:
-        free = shutil.disk_usage(directory).free
-    except Exception:
-        return None
-    return free if type(free) is int else None
-
-
 def _attachment_space(staging: Path, destination: Path) -> dict[str, int]:
     """Sample free space once per volume, without reserving any bytes."""
     temporary = _attachment_volume(staging)
     target = _attachment_volume(destination)
     volumes = {"temporary": temporary, "destination": target}
     if temporary and target and temporary[1] == target[1]:
-        volumes = {"temporary and destination": temporary}
+        volumes = {_SHARED_VOLUME: temporary}
 
     available = {}
     for role, volume in volumes.items():
-        if volume is not None:
-            free = _attachment_free_bytes(volume[0])
-            if free is not None:
-                available[role] = free
+        if volume is None:
+            continue
+        try:
+            free = shutil.disk_usage(volume[0]).free
+        except Exception:
+            # The other volume may still be accessible.
+            continue
+        if type(free) is int:
+            available[role] = free
     return available
 
 
 def _warn_attachment_space(role: str, size: int, free: int) -> None:
     logger.warning(
         "Low disk space for Bot attachment ({}). "
-        "Estimated {} bytes needed, {} bytes available",
+        "{} bytes needed, estimated {} bytes available",
         role,
         size,
         free,
@@ -150,7 +149,7 @@ def _publish_attachment(source: Path, target: Path):
 
 
 def _move_to_download_path(
-    temp_download_path: str, download_path: str, *, destination_warned: bool = False
+    temp_download_path: str, download_path: str, *, shared_free: int | None = None
 ) -> None:
     """Publish only a complete Bot attachment, including across filesystems."""
     source = Path(temp_download_path)
@@ -164,12 +163,10 @@ def _move_to_download_path(
     except OSError as exc:
         if exc.errno != errno.EXDEV and getattr(exc, "winerror", None) != 17:
             raise
-        # Separate bind mounts can share st_dev. Only now do we know a second
-        # copy is needed, while the first is still occupying staging space.
-        if not destination_warned:
-            free = _attachment_free_bytes(target.parent)
-            if free is not None and free < info.st_size:
-                _warn_attachment_space("destination copy", info.st_size, free)
+        # Bind mounts can share st_dev but require two copies. Reuse the
+        # preflight estimate without blocking publication on a new probe.
+        if shared_free is not None and info.st_size <= shared_free < 2 * info.st_size:
+            _warn_attachment_space("destination copy", info.st_size, shared_free - info.st_size)
         # Copy out of view first. Never expose partial data at the final name.
         with tempfile.TemporaryDirectory(dir=target.parent, prefix=".tmd-") as folder:
             staged = Path(folder) / "attachment"
@@ -677,7 +674,7 @@ async def download_media(
     if _media is None:
         return DownloadStatus.SkipDownload, None
 
-    publish_options: dict[str, bool] = {}
+    available: dict[str, int] = {}
     message_id = message.id
 
     from module.web_transfers import wait_for_transfer
@@ -701,14 +698,12 @@ async def download_media(
                     )
             except Exception:
                 # Ignore probe or scheduling errors, but propagate cancellation.
-                available = {}
+                pass
             # A pause or stop may have arrived during the filesystem query.
             await wait_for_transfer(node)
             for role, free in available.items():
                 if not node.is_stop_transmission and free < media_size:
                     _warn_attachment_space(role, media_size, free)
-                    if role != "temporary":
-                        publish_options["destination_warned"] = True
         if node.is_stop_transmission:
             return DownloadStatus.FailedDownload, None
         try:
@@ -734,7 +729,10 @@ async def download_media(
                 _check_download_finish(media_size, str(partial), ui_file_name)
                 try:
                     await asyncio.to_thread(
-                        _move_to_download_path, str(partial), file_name, **publish_options
+                        _move_to_download_path,
+                        str(partial),
+                        file_name,
+                        shared_free=available.get(_SHARED_VOLUME),
                     )
                 except FileExistsError:
                     if await asyncio.to_thread(_same_attachment, Path(file_name), partial, media_size):

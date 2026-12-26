@@ -110,7 +110,9 @@ async def async_download_media(
     return await download_media(client, message, media_types, file_formats, node)
 
 
-def mock_move_to_download_path(temp_download_path: str, download_path: str):
+def mock_move_to_download_path(
+    temp_download_path: str, download_path: str, *, shared_free: int | None = None
+) -> None:
     pass
 
 

@@ -160,10 +160,12 @@ class BotAttachmentSpaceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(list(self.target.parent.iterdir()), [self.target])
         self.assertEqual(self.target.read_bytes(), b"photo")
 
-    async def test_bind_mount_copy_rechecks_free_space_after_staging(self) -> None:
+    async def test_bind_mount_copy_estimates_free_space_without_another_probe(
+        self,
+    ) -> None:
         # Separate bind mounts can share st_dev and still reject a hard link.
         self.force_copy()
-        self.usage.side_effect = [NS(free=7), NS(free=2)]
+        self.usage.side_effect = [NS(free=7), AssertionError("unexpected second probe")]
         copy = md.shutil.copyfile
         before_copy = []
 
@@ -177,26 +179,56 @@ class BotAttachmentSpaceTests(unittest.IsolatedAsyncioTestCase):
                 (DownloadStatus.SuccessDownload, str(self.target)),
             )
         self.assertEqual(self.started, [0])
+        self.usage.assert_called_once_with(self.staging)
         self.assertEqual(before_copy, [1])
-        self.assertEqual(
-            self.usage.call_args_list, [call(self.staging), call(self.target.parent)]
-        )
         self.log.warning.assert_called_once()
+        self.assertIn(
+            "estimated {} bytes available", self.log.warning.call_args.args[0]
+        )
         self.assertEqual(
             self.log.warning.call_args.args[1:], ("destination copy", 5, 2)
         )
         self.assertEqual(self.target.read_bytes(), b"photo")
 
-    async def test_copy_probe_error_still_publishes(self) -> None:
+    async def test_copy_only_warns_if_initial_space_fits_exactly_one_copy(self) -> None:
         self.force_copy()
-        self.usage.side_effect = [NS(free=7), ValueError("private-error")]
+        for first, warning in (
+            (ValueError("private-error"), None),
+            (NS(free=4), ("temporary and destination", 5, 4)),
+            (NS(free=5), ("destination copy", 5, 0)),
+            (NS(free=10), None),
+        ):
+            with self.subTest(first=first):
+                self.target.unlink(missing_ok=True)
+                self.usage.reset_mock()
+                self.log.warning.reset_mock()
+                self.usage.side_effect = [
+                    first,
+                    AssertionError("unexpected second probe"),
+                ]
+                self.assertEqual(
+                    await self.download(),
+                    (DownloadStatus.SuccessDownload, str(self.target)),
+                )
+                self.usage.assert_called_once()
+                if warning is None:
+                    self.log.warning.assert_not_called()
+                else:
+                    self.log.warning.assert_called_once()
+                    self.assertEqual(self.log.warning.call_args.args[1:], warning)
+                self.assertEqual(self.target.read_bytes(), b"photo")
+
+    async def test_distinct_volumes_do_not_subtract_staging_from_destination(
+        self,
+    ) -> None:
+        self.separate_volumes()
+        self.force_copy()
+        self.usage.side_effect = [NS(free=7), NS(free=7), AssertionError("extra probe")]
         self.assertEqual(
             await self.download(), (DownloadStatus.SuccessDownload, str(self.target))
         )
         self.assertEqual(self.usage.call_count, 2)
         self.log.warning.assert_not_called()
-        self.log.error.assert_not_called()
-        self.assertEqual(self.target.read_bytes(), b"photo")
 
     async def test_probe_thread_failure_still_downloads_and_publishes(self) -> None:
         to_thread = asyncio.to_thread
@@ -207,10 +239,12 @@ class BotAttachmentSpaceTests(unittest.IsolatedAsyncioTestCase):
             return await to_thread(func, *args, **kwargs)
 
         self.running_app()
+        self.force_copy()
         with patch.object(asyncio, "to_thread", run):
             await md.consume_download(self.client, self.message, self.node)
         self.assertEqual(self.node.success_download_task, 1)
         self.assertEqual(self.node.failed_download_task, 0)
+        self.usage.assert_not_called()
         self.client.download_media.assert_awaited_once()
         self.log.warning.assert_not_called()
         self.log.error.assert_not_called()
