@@ -621,7 +621,7 @@ class ListenerReasons(ScanWorld):
 
 
 class Configured(ScanWorld):
-    async def test_recovered_legacy_retries_obey_the_date_filter_after_restart(self):
+    async def test_recovered_legacy_retries_obey_the_date_filter_after_restart(self) -> None:
         """Unavailable retries must not bypass the filter when they reappear (#155)."""
         route = ROUTES["download"](
             self, download_filter="message_date >= 2024-03-01 00:00:00"
@@ -647,6 +647,7 @@ class Configured(ScanWorld):
         await route.turn()
         self.engine.messages.assert_not_awaited()
         self.assertEqual((route.got(), self.position(), self.pending()), ([8, 6], 9, []))
+        self.assertFalse(self.app.download_failed)
 
     async def test_data_yaml_list_is_adopted_once(self):
         self.rule(end_message_id=0, last_read_message_id=20, upload_telegram_chat_id=DST)
