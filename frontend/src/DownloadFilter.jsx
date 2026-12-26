@@ -335,7 +335,7 @@ function Value({ r, patch, n }) {
               ],
             })
           }
-          onBlur={() => patch({ raw: undefined })}
+          onBlur={() => r.raw !== undefined && patch({ raw: undefined })}
         />
       </div>
     );
@@ -357,7 +357,7 @@ function Value({ r, patch, n }) {
           label={t('filter.unit', { n })}
           value={unit}
           options={['KB', 'MB', 'GB']}
-          onChange={(unit) => patch({ unit })}
+          onChange={(unit) => unit !== r.unit && patch({ unit })}
         />
       ) : (
         field === 'media_duration' && <span>{t('filter.seconds')}</span>
@@ -402,7 +402,7 @@ function Condition({ n, r, join, patch, remove, topics, choices }) {
             value,
             label: multi ? t(value === '==' ? 'filter.in' : 'filter.notin') : opLabel(r.field, value, t),
           }))}
-          onChange={(op) => patch({ op })}
+          onChange={(op) => op !== r.op && patch({ op })}
         />
         <div className={'df-value' + (failure ? ' bad' : '')}>
           {multi ? (
