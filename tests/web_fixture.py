@@ -195,6 +195,7 @@ async def run(root):
     app.loop = asyncio.get_running_loop()
     app.is_running = True
     client = Client(root)
+    client.app = app
     service = WebServer(app)
     controller = service.controller
     controller.factory = lambda: Pipe(client)
@@ -265,6 +266,8 @@ async def run(root):
                     controller.registry.attach(node, origin)
                 upload = TaskNode("sent_before", upload_telegram_chat_id=-1002233)
                 controller.registry.attach(upload, "config").error = "operation_payload_mismatch"
+                held = TaskNode("check_delivery", upload_telegram_chat_id=-1002233)
+                controller.registry.attach(held, "config").error = "send_review"
                 continue
             attempt = controller.attempt
             if not attempt:

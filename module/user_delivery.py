@@ -16,7 +16,7 @@ from loguru import logger
 from module.app import DownloadStatus, ForwardStatus, TaskNode, UploadProgressStat
 from module.forum_topics import prepare_topic
 from module.pipeline import Key, RoundOver, Scan
-from module.progress import MAX_SENDS, Progress, configured_progress
+from module.progress import MAX_SENDS, Pending, Progress, configured_progress
 from module.pyrogram_extension import report_bot_status
 from module.topic_scope import in_source
 from module.user_client import RustUserClient, Unfinished, operator_can_access, user_problem
@@ -178,12 +178,26 @@ class DeliveryScan(Scan):
         if node.has_protected_content:
             raise ValueError("content_protected")
         self._unanswered = 0
+        self._review: set[int] = set()
 
     def _states(self, ids: Collection[int]) -> dict[int, str]:
         return self.client.journal.member_states(self.source, self.target, sorted(ids), **self.route)
 
     def _delivered(self, ids: Collection[int]) -> set[int]:
-        return {mid for mid, state in self._states(ids).items() if state == "confirmed"}
+        states = self._states(ids)
+        self._review.difference_update(ids)
+        self._review.update(mid for mid, state in states.items() if state in ("review", "pending"))
+        return {mid for mid, state in states.items() if state == "confirmed"}
+
+    def _drop(self, rows: list[Pending]) -> list[Pending]:
+        """Keep the whole unresolved album on the list, out of filters, downloads and retries."""
+        remaining = super()._drop(rows)
+        blocked = {self._key(row) for row in remaining if row.mid in self._review}
+        return [row for row in remaining if self._key(row) not in blocked]
+
+    def _retryable(self, key: Key) -> bool:
+        failure = self.failures.get(key)
+        return (not failure or failure.code != "send_review") and super()._retryable(key)
 
     def _list(self, rows: Collection[UserMessage], following: int | None = None) -> set[int]:
         """Count what a page shows but needs no work as skipped."""
@@ -198,8 +212,11 @@ class DeliveryScan(Scan):
         await super().once()
 
     def problem(self) -> str | None:
-        if any(self._in_range(row.mid) and row.sends >= MAX_SENDS for row in self.progress.pending()):
-            return "send_unknown"
+        if any(
+            self._in_range(row.mid) and (row.mid in self._review or row.sends >= MAX_SENDS)
+            for row in self.progress.pending()
+        ):
+            return "send_review"
         return super().problem()
 
     def notice(self, error: Exception | None = None) -> str | None:
@@ -246,7 +263,13 @@ class DeliveryScan(Scan):
                 self.node.stat_forward(ForwardStatus.SuccessForward)
                 self.settle(mid, True)
             rows = [row for row in rows if row.id not in confirmed]
-            if user_problem(exc) != "send_unknown":
+            code = user_problem(exc)
+            if code == "send_review" or any(row.id in self._review for row in rows):
+                self._unanswered = 0
+                for row in rows:
+                    self.settle(row.id, False, "send_review")
+                return
+            if code != "send_unknown":
                 self._unanswered = 0
                 await self._refused(rows, mode, exc)
                 return
@@ -269,7 +292,10 @@ class DeliveryScan(Scan):
         code = user_problem(exc)
         if code == "flood_wait":
             await self._cool_down()
-        elif code not in ("write_forbidden", "send_not_sent") and len(rows) > 1:
+        elif (
+            code not in ("write_forbidden", "send_not_sent", "send_review") and len(rows) > 1
+            and not {"unknown", "pending", "review"}.intersection(self._states([r.id for r in rows]).values())
+        ):
             # One refused member must not hold back the others.
             for row in rows:
                 await self._send([row], mode)
@@ -322,7 +348,7 @@ class DeliveryScan(Scan):
                 if self.stopped():
                     raise ValueError("cancelled")
                 ids = [row.id for row in rows]
-                with self.progress.sending(client.journal.db, ids, self._states) as attempt:
+                with self.progress.sending(client.journal.db, ids) as attempt:
                     receipt = await client.engine.deliver(
                         client.journal,
                         self.source,

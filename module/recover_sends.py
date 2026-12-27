@@ -1,4 +1,4 @@
-"""List stopped sends offline. Restore one task only after checking the destination."""
+"""List held or unfinished publications offline. Restore one task only after checking the destination."""
 
 import argparse
 import hashlib
@@ -8,12 +8,21 @@ from contextlib import closing
 from pathlib import Path
 
 from module.progress import MAX_SENDS
+from module.user_client import StartupError, _sdk
 
 try:
     from tmd_grammers import Journal, UserError
     from tmd_grammers.reconcile import inspect_delivery
 except ImportError:
     raise SystemExit("Install the matching TMD engine wheel before reviewing sends.") from None
+
+
+def require_recovery_sdk() -> None:
+    """Older versions cannot recognize active publish tickets."""
+    try:
+        _sdk()
+    except StartupError as exc:
+        raise SystemExit(str(exc)) from None
 
 
 def _parse_task(task):
@@ -46,9 +55,12 @@ def _parse_task(task):
 def _stopped(db, *, token=None):
     if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='scan_pending'").fetchone():
         return
+    links = set()
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='scan_send_tickets'").fetchone():
+        links = set(db.execute("SELECT task,mid FROM scan_send_tickets"))
     for task, mid, sends in db.execute(
         "SELECT p.task,mid,sends FROM scan_pending p JOIN scan_progress s ON p.task=s.task "
-        "WHERE sends>=? ORDER BY p.task,mid", (MAX_SENDS,)
+        "ORDER BY p.task,mid"
     ):
         digest = hashlib.sha256(task.encode()).hexdigest()
         if token is not None and token != digest:
@@ -57,7 +69,10 @@ def _stopped(db, *, token=None):
             continue
         route, identity = parsed
         if entry := inspect_delivery(db, **route, message=mid):
-            yield task, dict(task=digest, message=mid, sends=sends, **identity, **route, **entry)
+            if (task, mid) in links:
+                entry.update(active=True, conflict=True)
+            if sends >= MAX_SENDS or entry.get("active") or entry.get("review"):
+                yield task, dict(task=digest, message=mid, sends=sends, **identity, **route, **entry)
 
 
 def _selection(db, args):
@@ -74,23 +89,30 @@ def _restore(journal, args):
     db = journal.db
     with journal.recovery() as decide:
         selected = _selection(db, args)
+        if any(row.get("active") for _, row in selected):
+            raise UserError("receipt_conflict")
         task, first = selected[0]
         members = first["members"]
         route, _ = _parse_task(task)
         for mid in members:
             row = inspect_delivery(db, **route, message=mid)
             if (
-                not row or row["conflict"] or row["operation"] != args.operation
+                not row or row.get("active") or row["conflict"] or row["operation"] != args.operation
                 or not db.execute("SELECT 1 FROM scan_pending WHERE task=? AND mid=?", (task, mid)).fetchone()
             ):
                 raise UserError("receipt_conflict")
         if args.operation:
             state = first["state"], first["reason"]
             if state == ("ready", "ready"):
-                if {row["message"] for _, row in selected} != set(members):
+                if (
+                    {row["message"] for _, row in selected} != set(members)
+                    or len({row["sends"] for _, row in selected}) != 1
+                ):
                     raise UserError("receipt_conflict")
                 decide(args.operation, verified_absent=True, stalled_ready=True)
-            elif first["state"] in ("unknown", "pending"):
+            elif first["state"] in ("unknown", "pending") or (
+                first["state"] == "rejected" and first.get("review")
+            ):
                 decide(args.operation, verified_absent=True)
             elif state != ("ready", "manually_verified_absent"):
                 raise UserError("invalid_delivery_state")
@@ -114,6 +136,7 @@ def main(argv=None):
     group.add_argument("--message", type=int, help="One stalled source ID without a delivery record")
     parser.add_argument("--verified-absent", action="store_true", help="No member was delivered")
     args = parser.parse_args(argv)
+    require_recovery_sdk()
     if not args.database.is_file():
         parser.error("Use an existing user-v2.db")
     writing = args.task is not None or args.operation is not None or args.message is not None or args.verified_absent

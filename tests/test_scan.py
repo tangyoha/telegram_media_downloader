@@ -4,7 +4,7 @@ import ast
 import asyncio
 import sqlite3
 import unittest
-from contextlib import closing, contextmanager, nullcontext
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -208,8 +208,12 @@ class AtomicAttempts(ScanWorld):
         def oversized(request):
             raise UserError("request_too_large")
 
-        async def encode(request, *, prepare, **options):
-            return prepare(oversized)
+        call = self.engine._call
+
+        async def encode(request, **options):
+            if request["op"] == "send_prepare":
+                return options["prepare"](oversized)
+            return await call(request, **options)
 
         self.world.after = lost
         await route.turn()
@@ -241,125 +245,131 @@ class AtomicAttempts(ScanWorld):
                 self.assertEqual(self.world.sent, [])
 
     @on("web", rows=[single(8)])
-    async def test_definite_answers_refund_only_this_attempt_before_finish_returns(self, route):
+    async def test_definite_answers_leave_previous_unknown_attempts_intact(self, route):
         journal = self.client.journal
-        finish_send, saved = journal.finish, []
+        handler, saved = journal.ticket_handler, []
 
-        def observe(*args, **kwargs):
-            state = finish_send(*args, **kwargs)
-            saved.append((state, self._rows("SELECT sends FROM scan_pending")))
-            return state
+        def observe(db, ticket, unknown):
+            handler(db, ticket, unknown)
+            saved.append((set(unknown), self._rows("SELECT sends FROM scan_pending")))
 
         def answer(ids):
             raise error
 
-        self.world.before = answer
-        with patch.object(journal, "finish", observe):
-            for error in (
-                ConnectionError(), UserError("flood_wait"), UserError("send_not_sent"),
-                UserError("send_cancelled"), UserError("send_rejected"),
-            ):
+        with patch.object(journal, "ticket_handler", observe):
+            error = ConnectionError()
+            self.world.after = answer
+            await route.turn()
+            self.world.after = lambda ids: None
+            self.world.before = answer
+            for code in ("flood_wait", "send_not_sent", "send_cancelled", "send_rejected"):
+                error = UserError(code)
                 await route.turn()
-        self.assertEqual(saved, [(state, [1]) for state in ("unknown", "ready", "ready", "ready", "rejected")])
+        self.assertEqual(saved, [({8}, [1])] + [(set(), [1])] * 4)
         self.assertEqual(route.node.scan.notice(), "send_rejected")
 
     @on("web", rows=[photo(8), photo(9)])
-    async def test_failed_refund_preserves_the_whole_pending_send(self, route):
+    async def test_failed_count_keeps_the_ticket_for_atomic_recovery(self, route):
         await route.turn()
         db = self.client.journal.db
         db.execute(
-            "CREATE TRIGGER fail_refund BEFORE UPDATE OF sends ON scan_pending "
-            "WHEN OLD.mid=9 AND NEW.sends<OLD.sends BEGIN SELECT RAISE(ABORT,'failed refund'); END"
+            "CREATE TRIGGER fail_count BEFORE UPDATE OF sends ON scan_pending "
+            "WHEN OLD.mid=9 BEGIN SELECT RAISE(ABORT,'failed count'); END"
         )
-
-        def refused(ids):
-            raise UserError("send_not_sent")
-
-        self.world.before = refused
-        with self.assertRaisesRegex(sqlite3.IntegrityError, "failed refund"):
-            await route.poll()
-        self.assertFalse(db.in_transaction)
-        self.assertEqual(self._rows("SELECT sends FROM scan_pending"), [1, 1])
-        self.assertEqual(self.client.journal.member_states(SRC, DST, [8, 9]), {8: "pending", 9: "pending"})
-        await route.restart()
-        self.assertEqual(self.client.journal.member_states(SRC, DST, [8, 9]), {8: "unknown", 9: "unknown"})
-
-    @on("web", rows=[single(8)])
-    async def test_refund_cannot_touch_a_recreated_listener_or_another_task(self, route):
-        old = route.node.scan.progress
-        # Give both other tasks the very value a late refund would look for.
-        Progress(old.db, "other", 8, imported=[8])
-        old.db.execute("UPDATE scan_pending SET sends=1 WHERE task='other'")
-
-        def replace(ids):
-            route.stores.remove(route.node)
-            Progress(old.db, old.task, 8, imported=[8])
-            old.db.execute("UPDATE scan_pending SET sends=1 WHERE task=?", (old.task,))
-            raise UserError("send_not_sent")
-
-        self.world.before = replace
-        await route.poll()
-        self.assertEqual(self._rows("SELECT sends FROM scan_pending"), [1, 1])
-        self.assertEqual(self.client.journal.member_states(SRC, DST, [8]), {8: "ready"})
-
-    async def test_callbacks_only_work_in_the_current_journal_transaction_and_call(self):
-        journal = self.client.journal
-        db = journal.db
-        progress = Progress(db, "task", 8, imported=[8])
-        with closing(sqlite3.connect(journal.path)) as other:
-            with self.assertRaises(sqlite3.ProgrammingError), progress.sending(other, [8], lambda ids: {}):
-                pass
-            with progress.sending(db, [8], lambda ids: {}) as attempt:
-                with self.assertRaises(sqlite3.ProgrammingError):
-                    attempt.reserve(db)
-                other.execute("BEGIN")
-                with self.assertRaises(sqlite3.ProgrammingError):
-                    attempt.reserve(other)
-                with journal.transaction():
-                    attempt.reserve(db)
-                db.execute("UPDATE scan_pending SET sends=2")
-                with self.assertRaisesRegex(sqlite3.IntegrityError, "scan_changed"), journal.transaction():
-                    attempt.refund(db)
-        self.assertEqual([r.sends for r in progress.pending()], [2])
-        db.execute("UPDATE scan_pending SET sends=1")
-        with self.assertRaises(sqlite3.ProgrammingError), journal.transaction():
-            attempt.refund(db)
-        self.assertEqual([r.sends for r in progress.pending()], [1])
-
-    @on("web", "manual", rows=[photo(8), photo(9)])
-    async def test_partial_confirmation_only_retries_the_unanswered_member(self, route):
-        call, attempts = self.engine._call, []
-
-        async def partial(*args, **kwargs):
-            attempts.append([(r.mid, r.sends) for r in route.node.scan.progress.pending()])
-            result = await call(*args, **kwargs)
-            if len(attempts) == 1:
-                result["ids"][1] = None
-            return result
-
-        with patch.object(self.engine, "_call", partial):
-            await finish(route)
-        self.assertEqual(attempts, [[(8, 0), (9, 0)], [(9, 1)]])
-        self.assertEqual(self.world.sent, [[8, 9], [9]])
-        self.assertEqual(route.node.scan.progress.pending(), [])
-
-    @on("manual", rows=[single(8)])
-    async def test_manual_attempts_only_count_committed_unknown_sends_outside_the_journal(self, route):
-        journal = self.client.journal
-        count_send, transactions = Progress.count_send, []
-
-        def observe(progress, *args):
-            transactions.append(journal.db.in_transaction)
-            count_send(progress, *args)
 
         def lost(ids):
             raise ConnectionError
 
         self.world.after = lost
-        with patch.object(Progress, "count_send", observe):
+        with self.assertRaisesRegex(sqlite3.IntegrityError, "failed count"):
+            await route.poll()
+        self.assertFalse(db.in_transaction)
+        self.assertEqual(self._rows("SELECT sends FROM scan_pending"), [0, 0])
+        self.assertEqual(self._rows("SELECT mid FROM scan_send_tickets ORDER BY mid"), [8, 9])
+        self.assertEqual(self.client.journal.member_states(SRC, DST, [8, 9]), {8: "pending", 9: "pending"})
+        db.execute("DROP TRIGGER fail_count")
+        await route.restart()
+        self.assertEqual(self._rows("SELECT sends FROM scan_pending"), [1, 1])
+        self.assertEqual(self.client.journal.member_states(SRC, DST, [8, 9]), {8: "review", 9: "review"})
+        await finish(route)
+        self.assertEqual(self.world.sent, [[8, 9]])
+
+    @on("web", rows=[single(8)])
+    async def test_settlement_cannot_touch_a_recreated_listener_or_another_task(self, route):
+        old = route.node.scan.progress
+        Progress(old.db, "other", 8, imported=[8])
+
+        def replace(ids):
+            route.stores.remove(route.node)
+            Progress(old.db, old.task, 8, imported=[8])
+            raise ConnectionError
+
+        self.world.after = replace
+        await route.poll()
+        self.assertEqual(self._rows("SELECT sends FROM scan_pending"), [0, 0])
+        self.assertEqual(self.client.journal.member_states(SRC, DST, [8]), {8: "unknown"})
+
+    @on(*SAVED, rows=[single(8)])
+    async def test_killed_after_prepare_never_spends_an_attempt(self, route):
+        def die(ids):
+            raise Killed
+
+        self.world.prepared = die
+        for _ in range(MAX_SENDS):
+            with self.assertRaises(Killed):
+                await route.turn()
+            await route.restart()
+            self.assertEqual(self._rows("SELECT sends FROM scan_pending"), [0])
+            self.assertEqual(self._rows("SELECT mid FROM scan_send_tickets"), [])
+        self.assertEqual(self.world.sent, [])
+        self.world.prepared = lambda ids: None
+        await finish(route)
+        self.assertEqual(self.world.sent, [[8]])
+        self.assertEqual(self.pending(), [])
+
+    @on(*SAVED, "manual", rows=[photo(8), photo(9), single(10)])
+    async def test_partial_confirmation_holds_the_unanswered_member_for_review(self, route):
+        self.world.receipt = lambda ids: [5008, None] if ids == [8, 9] else [5000 + mid for mid in ids]
+        await finish(route)
+        self.assertEqual(self.world.sent, [[8, 9], [10]])
+        scan = route.node.scan if hasattr(route, "node") else self.app.chat_download_config["source"].node.scan
+        self.assertEqual([(r.mid, r.sends) for r in scan.progress.pending()], [(9, 1)])
+        self.assertEqual(scan.problem(), "send_review")
+        self.assertEqual(self.client.journal.member_states(SRC, DST, [8, 9]), {8: "confirmed", 9: "review"})
+        if route.persistent:
+            await route.restart()
+            await finish(route)
+            self.assertEqual(self.world.sent, [[8, 9], [10]])
+            self.assertEqual(self.pending(), [9])
+
+    @on("web", "bot", rows=[single(8), single(9)])
+    async def test_missing_linked_worker_record_holds_only_that_message_even_on_restart(self, route):
+        def interrupted(ids):
+            if ids == [8]:
+                self.world.tickets.clear()
+                raise ConnectionError
+
+        self.world.after = interrupted
+        await finish(route)
+        await route.restart()
+        await finish(route)
+        self.assertEqual(self.world.sent, [[8], [9]])
+        self.assertEqual(self.pending(), [8])
+        self.assertEqual(self._rows("SELECT sends FROM scan_pending"), [0])
+        self.assertEqual(self._rows("SELECT mid FROM scan_send_tickets"), [8])
+        self.assertEqual(route.node.scan.problem(), "send_review")
+
+    @on("manual", rows=[single(8)])
+    async def test_manual_attempts_only_count_committed_unknown_sends_outside_the_journal(self, route):
+        journal = self.client.journal
+
+        def lost(ids):
+            raise ConnectionError
+
+        self.world.after = lost
+        with patch.object(Scan, "DELAYS", ()):
             await route.turn()
-        self.assertEqual(transactions, [False] * MAX_SENDS)
-        self.assertEqual([r.sends for r in route.node.scan.progress.pending()], [MAX_SENDS])
+        self.assertEqual([r.sends for r in route.node.scan.progress.pending()], [1])
 
         # The same route still has an unknown receipt, but the next manual task never submits.
         transaction = journal.transaction
@@ -372,7 +382,7 @@ class AtomicAttempts(ScanWorld):
 
         with patch.object(journal, "transaction", failed_commit), self.assertRaises(sqlite3.OperationalError):
             await route.turn()
-        self.assertEqual(self.world.sent, [[8]] * MAX_SENDS)
+        self.assertEqual(self.world.sent, [[8]])
         self.assertEqual([r.sends for r in route.node.scan.progress.pending()], [0])
 
 
@@ -405,8 +415,8 @@ class Interruptions(ScanWorld):
         self.assertCountEqual(route.got(), [8, 9, 10])
 
     @on("web", "bot", rows=[photo(8), photo(9), single(10)])
-    async def test_member_that_became_unsendable_does_not_hold_the_others(self, route):
-        """Its earlier send had no answer. The next one already fails before it is submitted."""
+    async def test_changed_album_is_not_regrouped_after_an_unknown_publication(self, route):
+        """A different caption cannot turn a held album into a fresh single send."""
         def lose(ids):
             raise ConnectionError
 
@@ -416,12 +426,14 @@ class Interruptions(ScanWorld):
         self.world.rows = [photo(8, "x" * 5000), photo(9), single(10)]
         await route.restart()
         await finish(route)
-        self.assertIn([9], self.world.sent)
-        self.assertEqual(self.pending(), [8])
+        self.assertNotIn([9], self.world.sent)
+        self.assertEqual(self.world.sent.count([8, 9]), 1)
+        self.assertIn([10], self.world.sent)
+        self.assertEqual(self.pending(), [8, 9])
 
     @on("web", "bot", rows=[photo(8)])
-    async def test_failure_before_a_send_is_not_a_lost_answer(self, route):
-        """The older receipt of 8 must neither hold the round open nor use up attempts."""
+    async def test_failure_before_a_send_does_not_authorize_a_regrouped_retry(self, route):
+        """A new album member may not change the selection of an unresolved send."""
         def lose(ids):
             raise ConnectionError
 
@@ -436,7 +448,9 @@ class Interruptions(ScanWorld):
         self.assertEqual([(row.mid, row.sends) for row in route.node.scan.progress.pending()], [(8, 1), (9, 0), (10, 0)])
         await route.restart()
         await finish(route)
-        self.assertCountEqual(route.got(), [8, 8, 9, 10])
+        self.assertCountEqual(route.got(), [8, 10])
+        self.assertEqual(self.pending(), [8, 9])
+        self.assertEqual(route.node.scan.problem(), "send_review")
 
     @on(*FILTERED[:3], rows=[photo(8, "allow"), photo(9), photo(10, "other")], download_filter="caption == 'allow'")
     async def test_saved_caption_of_an_unreadable_member_still_counts(self, route):
@@ -467,17 +481,19 @@ class Interruptions(ScanWorld):
         self.assertEqual(self.pending(), [])
 
     @on("web", rows=[single(8)])
-    async def test_unsaved_receipt_still_counts_as_an_attempt(self, route):
-        real = self.client.journal.finish
-
-        def locked(*args, **options):
-            self.client.journal.finish = real
+    async def test_unsaved_local_receipt_is_recovered_before_the_scan_restarts(self, route):
+        def locked(*args):
             raise sqlite3.OperationalError("database is locked")
 
-        self.client.journal.finish = locked
-        with self.assertRaises(sqlite3.OperationalError):
+        with patch.object(self.client.journal, "ticket_handler", locked), self.assertRaises(sqlite3.OperationalError):
             await route.turn()
-        self.assertEqual([row.sends for row in route.node.scan.progress.pending()], [1])
+        self.assertEqual([row.sends for row in route.node.scan.progress.pending()], [0])
+        self.assertEqual(self._rows("SELECT mid FROM scan_send_tickets"), [8])
+        await route.restart()
+        self.assertEqual(self.client.journal.member_states(SRC, DST, [8]), {8: "confirmed"})
+        await finish(route)
+        self.assertEqual(self.world.sent, [[8]])
+        self.assertEqual(self.pending(), [])
 
     @on("bot", rows=[single(8)])
     async def test_bot_shows_why_a_message_is_left(self, route):
@@ -485,8 +501,10 @@ class Interruptions(ScanWorld):
             raise ConnectionError
 
         self.world.after = lose
-        await finish(route)
+        await route.turn()
         self.assertEqual(route.node.scan_error, "send_unknown")
+        await finish(route)
+        self.assertEqual(route.node.scan_error, "send_review")
 
     @on("upload", "web", "bot", rows=[single(i) for i in range(8, 12)])
     async def test_only_two_lost_answers_in_a_row_end_the_round(self, route):
@@ -503,8 +521,8 @@ class Interruptions(ScanWorld):
         self.assertIn([11], self.world.sent[:4])
 
     async def test_killed_at_every_send(self):
-        """Nothing is lost. Only the interrupted send may appear twice."""
-        for moment in ("before", "after"):
+        """A prepared request can start again. A saved result survives the interruption."""
+        for moment in ("before", "recorded"):
             for number in range(1, 4):
                 @on(*SAVED, rows=[single(8), photo(9), photo(10), single(11)])
                 async def check(self, route):
@@ -521,8 +539,7 @@ class Interruptions(ScanWorld):
                     setattr(self.world, moment, lambda ids: None)
                     await route.restart()
                     await finish(route)
-                    self.assertEqual(set(route.got()), {8, 9, 10, 11})
-                    self.assertLessEqual(len(self.world.sent), 4)
+                    self.assertCountEqual(route.got(), [8, 9, 10, 11])
                     self.assertEqual(self.pending(), [])
 
                 with self.subTest(moment=moment, number=number):
@@ -530,7 +547,7 @@ class Interruptions(ScanWorld):
 
     async def test_killed_around_every_save(self):
         """Progress is written in steps. Stopping between any two of them loses nothing."""
-        for method in ("add", "finish", "keep_captions", "count_send"):
+        for method in ("add", "finish", "keep_captions", "_stage_send"):
             for early in (True, False):
                 for number in range(1, 5):
                     @on("download", *SAVED, rows=[single(8), photo(9, "text"), photo(10), single(11)])

@@ -11,9 +11,10 @@ from loguru import logger
 
 from module.app import DownloadStatus
 from module.mounted_yaml import RecoveryError
-from module.language import DELIVERY_CONFLICT, _t
+from module.language import DELIVERY_CONFLICT, DELIVERY_REVIEW, _t
 from module.config_yaml import ConfigError, local_proxy, runtime_peer
 from module.engine_contract import ENGINE_VERSION, matches_engine
+from module.progress import settle_send_ticket
 from module.download_stat import (
     DownloadState,
     begin_download,
@@ -76,10 +77,11 @@ def user_problem(exc):
     """Do not format library exceptions that may contain private data."""
     if isinstance(exc, (StartupError, ConfigError, RecoveryError, Unfinished)):
         return str(exc)
-    if (
-        type(exc).__module__.startswith("tmd_grammers.") or isinstance(exc, ValueError)
-    ) and re.fullmatch(r"[a-z][a-z_]{1,55}", str(exc)):
-        return str(exc)
+    sdk_error = type(exc).__module__.startswith("tmd_grammers.")
+    if sdk_error or isinstance(exc, ValueError):
+        code = str(exc)
+        if (sdk_error and code == "sha256_mismatch") or re.fullmatch(r"[a-z][a-z_]{1,55}", code):
+            return code
     return type(exc).__name__
 
 
@@ -88,6 +90,8 @@ def delivery_feedback(exc):
     code = user_problem(exc)
     if code == "operation_payload_mismatch":
         return f"({code}) {_t(DELIVERY_CONFLICT)}"
+    if code == "send_review":
+        return f"({code}) {_t(DELIVERY_REVIEW)}"
     return f"({code})"
 
 
@@ -103,9 +107,9 @@ def _sdk():
         raise StartupError(
             f"Install the tmd-grammers {ENGINE_VERSION} platform wheel for rust_ipc"
         ) from None
-    if getattr(UserClient, "atomic_delivery_attempts", False) is not True:
+    if getattr(UserClient, "durable_publish_tickets", False) is not True:
         raise StartupError(
-            f"Upgrade to the matching tmd-grammers {ENGINE_VERSION} wheel with atomic delivery attempts."
+            f"Upgrade to the matching tmd-grammers {ENGINE_VERSION} wheel with durable publish tickets."
         )
     return Journal, UserClient, UserError, login
 
@@ -176,6 +180,8 @@ class RustUserClient:
             if not matches_engine(status, app.telegram_schedule):
                 raise StartupError("Unexpected Rust download engine. Check the installed wheel.")
             self.journal.bind(me.id, self.engine.binding)
+            self.journal.ticket_handler = settle_send_ticket
+            await self.engine.recover_tickets(self.journal)
             self.me, self.app.account_id = me, me.id
             self.is_connected = True
             count = sum(1 for _ in self.journal.unresolved())

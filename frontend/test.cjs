@@ -581,6 +581,13 @@ async function test() {
     await text('这条消息与已有投递记录冲突，本次未再次发送。请核对目标和原投递方式，勿清空投递记录。');
     await details.getByText('重新上传', { exact: true }).waitFor();
     await page.keyboard.press('Escape');
+    await btn(/任务详情 · check_delivery/);
+    for (const locale of ['en', 'ru', 'uk', 'auto']) {
+      await languages.select(locale);
+      const messages = require('./src/locales/' + (locale === 'auto' ? 'zh' : locale) + '.json');
+      await details.getByText(messages['error.send_review'], { exact: true }).waitFor();
+    }
+    await page.keyboard.press('Escape');
     assert.equal(await page.locator('select').count(), 0);
     assert.deepEqual(
       await page.evaluate(() => [localStorage.length, sessionStorage.length, document.cookie]),

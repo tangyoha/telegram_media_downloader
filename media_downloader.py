@@ -1026,8 +1026,10 @@ def cli():
 
         return recover(sys.argv[2:])
     if sys.argv[1:2] == ["--reconcile-delivery"]:
+        from module.recover_sends import require_recovery_sdk
         from tmd_grammers.reconcile import main as reconcile
 
+        require_recovery_sdk()
         return reconcile(sys.argv[2:])
     if sys.argv[1:] in (["--check-runtime"], ["--check-runtime", "--volumes"]):
         from module.runtime_check import check

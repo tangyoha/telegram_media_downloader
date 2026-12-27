@@ -131,6 +131,9 @@ class Log:
 class Engine:
     binding = "f" * 64
 
+    async def recover_tickets(self, journal):
+        pass
+
     def __init__(self, root, **options):
         self.root = Path(root).absolute()
         self.options = options
@@ -339,6 +342,21 @@ class IpcFixture(unittest.IsolatedAsyncioTestCase):
 
 
 class UserTests(IpcFixture):
+    async def test_recover_tickets_after_binding_and_before_scans(self):
+        from module.progress import settle_send_ticket
+
+        async def recover(journal):
+            self.assertEqual(journal.account, OWNER)
+            self.assertIs(journal.ticket_handler, settle_send_ticket)
+            self.assertFalse(self.client.is_connected)
+            raise sqlite3.OperationalError("recovery failed")
+
+        with patch.object(Engine, "recover_tickets", AsyncMock(side_effect=recover)):
+            with self.assertRaisesRegex(sqlite3.OperationalError, "recovery failed"):
+                await self.connected()
+        self.assertFalse(self.client.is_connected)
+        self.assertIsNone(self.client.journal)
+
     def test_rust_default_rejects_old_or_ambiguous_configs(self):
         self.assertIsInstance(md.create_user_client(), RustUserClient)
         self.assertFalse(hasattr(md,"HookClient"))
@@ -1250,11 +1268,11 @@ class UserTests(IpcFixture):
 
 
 class EntrypointTests(unittest.TestCase):
-    def test_same_version_wheel_without_atomic_delivery_requires_an_upgrade(self):
+    def test_same_version_wheel_without_publish_tickets_requires_an_upgrade(self):
         from module.user_client import _sdk
 
-        with patch("tmd_grammers.UserClient", object):
-            with self.assertRaisesRegex(StartupError, "atomic delivery"):
+        with patch("tmd_grammers.UserClient", NS(atomic_delivery_attempts=True)):
+            with self.assertRaisesRegex(StartupError, "publish tickets"):
                 _sdk()
 
     def test_failed_startup_cannot_send_or_advance_progress(self):
