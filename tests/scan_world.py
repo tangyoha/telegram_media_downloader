@@ -44,6 +44,7 @@ class World:
         self.by_id: list[dict] | None = None
         self.sent: list[list[int]] = []
         self.downloads: list[int] = []
+        self.cleanup: list[int] = []
         self.targets: set[int] = set()
         # The worker retains status across a client restart, never the send body.
         self.tickets: dict[str, dict] = {}
@@ -132,6 +133,7 @@ class PagedEngine(Engine):
                 before_write()
         op, args = request["op"], request["args"]
         if op == "cleanup":
+            self.world.cleanup.append(args["item"]["message_id"])
             return False  # These fixtures retain the downloaded files.
         ticket = args["ticket"]
         if op == "send_prepare":
@@ -263,7 +265,8 @@ class WebListenRoute(Route):
 
     async def begin(self) -> None:
         node = self.node = TaskNode(SRC, from_user_id=OWNER, upload_telegram_chat_id=DST, task_type=TaskType.ListenForward)
-        node.source_id, node.upload_user, node.listener_mode = SRC, self.test.client, "copy"
+        node.source_id, node.upload_user = SRC, self.test.client
+        node.listener_mode = self.options.get("listener_mode", "copy")
         self.stores = WebListeners(self.test.client)
         self.stores.register(node, 7)
 

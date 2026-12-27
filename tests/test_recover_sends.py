@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 from tmd_grammers import Journal, UserError
 
-from module.progress import Progress, task_key
+from module.progress import Pending, Progress, task_key
 from module.recover_sends import main
 from tests.scan_world import ROUTES, Killed, ScanWorld, single
 
@@ -133,7 +133,10 @@ class RecoverSends(unittest.TestCase):
     def test_pre_upgrade_database_is_read_only_until_an_explicit_decision(self):
         key = self.send(8, 9)
         self.db.execute("UPDATE scan_pending SET sends=1")
-        for table in ("scan_send_tickets", "publish_acks", "publish_attempts", "publish_history", "publish_parked"):
+        for table in (
+            "scan_send_tickets", "publish_acks", "publish_attempts", "publish_history",
+            "publish_parked", "publish_retained",
+        ):
             self.db.execute(f"DROP TABLE {table}")
         self.journal.close()
         listing = self.command()
@@ -164,6 +167,35 @@ class RecoverSends(unittest.TestCase):
         self.journal.close()
         self.recover(token, key, error="receipt_conflict")
         self.assertEqual(self.counts(), [(8, 3), (9, 2)])
+
+    def test_migration_does_not_erase_a_ready_album_attempt_history_mismatch(self):
+        key = self.send(8, 9, receipt="pending")
+        self.journal.finish(key, retryable=True)
+        self.db.execute("UPDATE scan_pending SET sends=2 WHERE mid=9")
+        self.journal.close()
+        with closing(Journal(self.path)) as reopened:
+            reopened.bind(41)
+        listing = self.command()
+        self.assertEqual([r["reason"] for r in listing], ["ready", "ready"])
+        self.recover(listing[0]["task"], key, error="receipt_conflict")
+        self.assertEqual(self.counts(), [(8, 3), (9, 2)])
+
+    def test_old_untracked_attempt_needs_confirmation_even_below_the_limit(self):
+        self.db.execute("UPDATE scan_pending SET sends=CASE WHEN mid=8 THEN 1 ELSE 0 END")
+        self.journal.close()
+        row, = self.command()
+        self.assertEqual((row["message"], row["state"], row["review"]), (8, "untracked", True))
+        args = ("--task", row["task"], "--message", "8", "--verified-absent")
+        self.read("CREATE TRIGGER reject_reset BEFORE UPDATE OF sends ON scan_pending "
+                  "BEGIN SELECT RAISE(ABORT,'reject reset'); END")
+        self.command(*args, error="IntegrityError")
+        self.assertEqual(self.counts(), [(8, 1), (9, 0)])
+        self.assertEqual(self.read("SELECT count(*) FROM publish_retained"), [(0,)])
+        self.read("DROP TRIGGER reject_reset")
+        self.command(*args)
+        self.assertEqual(self.read("SELECT count(*) FROM publish_retained"), [(1,)])
+        self.assertEqual(self.counts(), [(8, 0), (9, 0)])
+        self.assertEqual(self.command(), [])
 
     def test_an_unrelated_reply_cannot_supply_the_operation(self):
         key = self.send(8, reply=7)
@@ -338,6 +370,29 @@ class TicketRecovery(ScanWorld):
         self.assertEqual(self.world.sent, [[8]] * 4)
         self.assertEqual(self._rows("SELECT random_id FROM members"), original)
         self.assertEqual(self.pending(), [])
+
+    async def test_verified_untracked_upload_keeps_its_file_but_other_uploads_can_clean_up(self):
+        route = ROUTES["upload"](self)
+        await route.begin()
+        await route.turn()
+        progress = self.app.chat_download_config["source"].node.scan.progress
+        progress.add([Pending(8)], following=9)
+        progress.db.execute("UPDATE scan_pending SET sends=1 WHERE mid=8")
+        path = self.client.journal.path
+        await self.client.stop()
+        with redirect_stdout(io.StringIO()) as listing:
+            main([str(path)])
+        row = json.loads(listing.getvalue())
+        self.assertEqual((row["message"], row["state"], row["review"]), (8, "untracked", True))
+        with redirect_stdout(io.StringIO()):
+            main([str(path), "--task", row["task"], "--message", "8", "--verified-absent"])
+        await route.restart()
+        self.app.after_upload_telegram_delete = True
+        self.world.rows = [single(8), single(9)]
+        await route.turn()
+        self.assertCountEqual(self.world.sent, [[8], [9]])
+        self.assertEqual(self.pending(), [])
+        self.assertEqual(self.world.cleanup, [9])
 
     async def test_edited_content_stays_held_after_an_explicit_absence_decision(self):
         route, original = await self.authorize_retry("web")

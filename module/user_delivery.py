@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import sqlite3
 import time
 from collections.abc import Callable, Collection
@@ -122,6 +124,19 @@ def families(rows: list[UserMessage]) -> list[list[UserMessage]]:
     return [list(batch) for _, batch in groupby(rows, _family)]
 
 
+def _source_digest(message: UserMessage) -> str | None:
+    """Forward sends no rendered text. Prove the original text and entities to the worker."""
+    if not message.has_source_content:
+        return None
+    try:
+        _validate_ranges(message.original_text, message.raw_entities)
+        entities = [[e["kind"], e["offset"], e["length"], e.get("value")] for e in message.raw_entities]
+        content = json.dumps([message.original_text, entities], ensure_ascii=False, separators=(",", ":"))
+        return hashlib.sha256(content.encode()).hexdigest()
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
 def member(client, app, message, target, mode):
     media = message.media_info
     if mode == "forward":
@@ -139,7 +154,7 @@ def member(client, app, message, target, mode):
             message.chat.id, message.id, media.media_id, media.file_size, receipt.path
         )
         local = {"path": item["path"], "sha256": receipt.sha256}
-    return dict(
+    request = dict(
         message_id=message.id,
         media_id=media.media_id if media else None,
         size=media.file_size if media else None,
@@ -149,6 +164,9 @@ def member(client, app, message, target, mode):
         entities=entities,
         file=local,
     )
+    if mode == "forward":
+        request["source_digest"] = _source_digest(message)
+    return request
 
 
 class RouteRefused(ValueError):
@@ -192,6 +210,18 @@ class DeliveryScan(Scan):
     def _drop(self, rows: list[Pending]) -> list[Pending]:
         """Keep the whole unresolved album on the list, out of filters, downloads and retries."""
         remaining = super()._drop(rows)
+        # Older scans could spend a count before creating any journal record.
+        # Without a random ID, even one such attempt requires human verification.
+        charged = {row.mid for row in remaining if row.sends}
+        if charged and (missing := charged.difference(self._states(charged))):
+            from tmd_grammers.reconcile import inspect_delivery
+
+            for mid in missing:
+                entry = inspect_delivery(
+                    self.client.journal.db, self.client.me.id, self.source, self.target, mid, **self.route
+                )
+                if not entry or entry["state"] == "untracked":
+                    self._review.add(mid)
         blocked = {self._key(row) for row in remaining if row.mid in self._review}
         return [row for row in remaining if self._key(row) not in blocked]
 
@@ -234,7 +264,19 @@ class DeliveryScan(Scan):
         node.total_forward_task += len(node.pending_retry_ids) - node.failed_forward_task
         node.failed_forward_task = len(node.pending_retry_ids)
 
+    def _hold_changed(self, ids: list[int]) -> bool:
+        """A new refusal cannot resolve a previous send with no receipt."""
+        states = self._states(ids)
+        if any(state in ("unknown", "ready", "rejected") for state in states.values()):
+            self.client.journal.hold_for_review(self.source, self.target, ids, **self.route)
+            states = self._states(ids)
+        held = {mid for mid, state in states.items() if state in ("review", "pending")}
+        self._review.update(held)
+        return bool(held)
+
     async def _refuse(self, row: UserMessage, reason: str, clause: str) -> None:
+        if self._hold_changed([row.id]):
+            raise Unfinished("send_review")
         self.node.stat_forward(ForwardStatus.SkipForward)
 
     async def _start(self, key: Key, rows: list[UserMessage]) -> None:
@@ -249,7 +291,7 @@ class DeliveryScan(Scan):
         try:
             requests = self._requests(rows, mode)
         except Exception as exc:
-            await self._refused(rows, mode, exc)
+            await self._refused(rows, mode, exc, invalid_request=True)
             return
         try:
             result = await self._deliver(rows, requests, mode)
@@ -287,9 +329,14 @@ class DeliveryScan(Scan):
         for mid in ids:
             self.settle(mid, True)
 
-    async def _refused(self, rows: list[UserMessage], mode: str, exc: Exception) -> None:
-        """These messages certainly did not arrive."""
+    async def _refused(
+        self, rows: list[UserMessage], mode: str, exc: Exception, *, invalid_request: bool = False
+    ) -> None:
+        """This attempt was refused. An earlier attempt may still need review."""
         code = user_problem(exc)
+        if invalid_request or code in ("content_protected", "source_changed", "sha256_mismatch"):
+            if self._hold_changed([row.id for row in rows]):
+                code = "send_review"
         if code == "flood_wait":
             await self._cool_down()
         elif (
@@ -418,8 +465,11 @@ class UploadScan(DeliveryScan):
             if found:
                 ready.append(row)
             elif found is None:
-                self.node.stat_forward(ForwardStatus.SkipForward)
-                self.settle(row.id, True)
+                if self._hold_changed([row.id]):
+                    self.settle(row.id, False, "send_review")
+                else:
+                    self.node.stat_forward(ForwardStatus.SkipForward)
+                    self.settle(row.id, True)
             else:
                 failed.setdefault(row.id, "download_failed")
         if failed and not self._last_try(key):

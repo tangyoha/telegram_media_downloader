@@ -69,6 +69,8 @@ def _stopped(db, *, token=None):
             continue
         route, identity = parsed
         if entry := inspect_delivery(db, **route, message=mid):
+            if sends > 0 and entry["state"] == "untracked":
+                entry["review"] = True
             if (task, mid) in links:
                 entry.update(active=True, conflict=True)
             if sends >= MAX_SENDS or entry.get("active") or entry.get("review"):
@@ -103,7 +105,9 @@ def _restore(journal, args):
                 raise UserError("receipt_conflict")
         if args.operation:
             state = first["state"], first["reason"]
-            if state == ("ready", "ready"):
+            # Binding upgrades an old ready operation to review. Inspection
+            # then reports "unknown", but its original reason remains "ready".
+            if first["reason"] == "ready" and first["state"] in ("ready", "unknown"):
                 if (
                     {row["message"] for _, row in selected} != set(members)
                     or len({row["sends"] for _, row in selected}) != 1
@@ -116,7 +120,10 @@ def _restore(journal, args):
                 decide(args.operation, verified_absent=True)
             elif state != ("ready", "manually_verified_absent"):
                 raise UserError("invalid_delivery_state")
-        elif first["state"] != "untracked":
+        elif first["state"] == "untracked":
+            # An operator can verify absence, but there was no original file receipt.
+            journal.retain_untracked(route["source"], route["target"], members, topic=route["topic"])
+        else:
             raise UserError("receipt_conflict")
         changed = db.executemany(
             "UPDATE scan_pending SET sends=0 WHERE task=? AND mid=? AND sends=?",

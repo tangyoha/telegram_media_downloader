@@ -160,7 +160,9 @@ Albums are handled as a group. A known but unreadable member holds the album for
 
 **When sending pauses**　Before each send, the engine records a ticket in its profile. After a restart the app checks these tickets before scanning. Waiting, encoding, uploading the file and cancelling before publication use no attempts. A definite rejection or rate limit leaves previous counts intact. The cooldown still applies. Once the engine marks a publication as starting, a crash can leave the result uncertain even if Telegram never received it.
 
-Each task counts uncertain publications per source message. Only an unchanged single message can retry automatically with its original random ID. Duplicates remain possible. Three uncertain results stop retries, including across tasks that share that delivery. An edited request, partial album, malformed receipt or uncertain legacy history may trigger `send_review` immediately. Other messages continue. A recovered or manually authorized upload keeps the local file even with `after_upload_telegram_delete` enabled.
+Each task counts uncertain publications per source message. Only an unchanged message outside an album can retry automatically with its original random ID. This excludes even a single item sent separately from a mixed album. Duplicates remain possible. Three uncertain results stop retries, including across tasks that share that delivery.
+
+An edited request, partial album, malformed receipt or uncertain legacy history may trigger `send_review` immediately. If a message with an uncertain result becomes protected or no longer matches a filter, it stays on the review list. Forwarded text and links are checked even when edited within the same second. Other messages continue. A recovered or manually authorized upload keeps the local file even with `after_upload_telegram_delete` enabled.
 
 **Review stopped sends**　Stop the app. Back up `sessions/`, the engine profile (normally `~/.telegram_media_downloader/default/`) and the matching key together. Docker users should preserve `/app/sessions`, `/state` and `/keys`. Do not delete ticket files or restore an old database over newer receipts.
 
@@ -173,8 +175,9 @@ python -m module.recover_sends sessions/user-v2.db
 - `active: true` means the engine still has to settle a ticket. Restart normally with the original profile and database. If the ticket remains active, keep the records and investigate before retrying. Offline commands cannot override it.
 - `review: true` can appear even below three attempts. Check the account, source, destination, topic and every member at the destination. Use `bot_id` and `owner_id` to distinguish listeners. Keep the output private.
 - If **all members arrived**, record the actual destination IDs in `members` order with `python -m tmd_grammers.reconcile sessions/user-v2.db --operation OP --confirmed 5008 5009`. Supply one ID for a single message. Existing confirmed IDs must match. Confirmed entries clear on restart. Leave a delivered entry with no operation or state `ready` intact.
-- Only if **no member arrived** and there is no conflicting evidence, use the command below with `task` and `operation` from the same row. It clears the selected task’s count. Check other tasks separately. The next run can retry the original content and selection only. For a legacy `untracked` entry, replace `--operation OP` with `--message 8` for the single verified source ID 8.
-- Leave partial, conflicting, withdrawn or uncertain results intact unless you can confirm the complete delivery. Never edit the database by hand.
+- Only if **no member arrived** and there is no conflicting evidence, use the command below with `task` and `operation` from the same row. It clears the selected task’s count. Check other tasks separately. The next run can retry the original content and selection only.
+- A legacy `untracked` entry can require review after one attempt. It has no operation or saved random ID. Only after verifying that the source message did not arrive, replace `--operation OP` with `--message 8` for source ID 8. The next send uses the current content and a new random ID. The app keeps any uploaded local file.
+- Leave partial, conflicting, withdrawn or uncertain results intact unless you can confirm the complete delivery. The command also refuses to reset a legacy album with reason `ready` if its members have different attempt counts. Never edit the database by hand.
 
 ```console
 python -m module.recover_sends sessions/user-v2.db --task TASK --operation OP --verified-absent

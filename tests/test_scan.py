@@ -16,10 +16,12 @@ from module import bot
 from module.app import TaskNode
 from module.config_yaml import config_yaml
 from module.pipeline import Scan
-from module.progress import MAX_SENDS, Progress, configured_progress
+from module.progress import MAX_SENDS, Pending, Progress, configured_progress
+from module.user_delivery import member
+from module.user_message import UserMessage
 from module.web_listeners import WebListeners
 from module.web_tasks import TaskRegistry
-from tests.scan_world import DST, ROUTES, SRC, Killed, ScanWorld, photo, settings, single
+from tests.scan_world import DST, ROUTES, SRC, Killed, ScanWorld, photo, row, settings, single
 
 
 def on(*names, rows=(), **options):
@@ -384,6 +386,132 @@ class AtomicAttempts(ScanWorld):
             await route.turn()
         self.assertEqual(self.world.sent, [[8]])
         self.assertEqual([r.sends for r in route.node.scan.progress.pending()], [0])
+
+
+class ReviewProtection(ScanWorld):
+    @staticmethod
+    def lose_first(ids):
+        if ids == [8]:
+            raise ConnectionError
+
+    async def lose_and_restart(self, route):
+        self.world.after = self.lose_first
+        await route.turn()
+        self.world.after = lambda ids: None
+        self.assertEqual(self.pending(), [8])
+        await route.restart()
+
+    async def assert_held(self, route):
+        await finish(route, turns=2)
+        self.assertEqual(self.pending(), [8])
+        self.assertEqual(route.node.scan.problem(), "send_review")
+        self.assertEqual(self.client.journal.member_states(SRC, DST, [8]), {8: "review"})
+        self.assertEqual(self._rows("SELECT sends FROM scan_pending"), [1])
+        await route.restart()
+        await route.turn()
+        self.assertEqual(self.world.sent.count([8]), 1)
+        self.assertEqual(self.pending(), [8])
+
+    @on("bot", rows=[single(8, "allow")], download_filter="caption == 'allow'")
+    async def test_edited_message_filtered_after_an_unknown_send_stays_visible(self, route):
+        await self.lose_and_restart(route)
+        self.world.rows = [single(8, "deny", edit_date=1700000000), single(9, "deny"), single(10, "allow")]
+        await self.assert_held(route)
+        self.assertEqual(self.world.sent, [[8], [10]])
+
+    @on("upload", rows=[single(8)])
+    async def test_new_media_exclusion_cannot_clear_an_uncertain_upload(self, route):
+        with patch.object(Scan, "DELAYS", ()):
+            await self.lose_and_restart(route)
+        self.app.media_types = ["video"]
+        self.world.rows = [single(8), single(9), row(10, "video")]
+        await route.turn()
+        self.assertEqual(self.pending(), [8])
+        self.assertEqual(self.world.sent, [[8], [10]])
+        self.assertEqual(self.client.journal.member_states(SRC, DST, [8]), {8: "review"})
+        self.assertEqual(self.app.chat_download_config["source"].node.scan.problem(), "send_review")
+
+    @on("web", rows=[single(8)])
+    async def test_now_protected_after_an_unknown_send_stays_visible_until_explicit_skip(self, route):
+        await self.lose_and_restart(route)
+        self.world.rows = [single(8, protected=True), single(9)]
+        await self.assert_held(route)
+        self.assertEqual(self.world.sent, [[8], [9]])
+        route.options["skip_message_ids"] = [8]
+        await route.turn()
+        self.assertEqual(self.pending(), [])
+        self.assertIsNone(route.node.scan.problem())
+
+    @on("web", rows=[single(8, "first", entities=[])], listener_mode="forward")
+    async def test_edit_discovered_by_the_worker_during_a_retry_is_held(self, route):
+        await self.lose_and_restart(route)
+
+        def changed(ids):
+            raise UserError("source_changed")
+
+        self.world.before = changed
+        await self.assert_held(route)
+
+    @on("web", rows=[photo(8), row(9, "document", group_id="100"), single(10)])
+    async def test_one_member_of_a_mixed_album_never_retries_on_its_own(self, route):
+        await self.lose_and_restart(route)
+        await self.assert_held(route)
+        self.assertEqual(self.world.sent, [[8], [9], [10]])
+
+    @on("web", rows=[single(8, "original", entities=[])], listener_mode="forward")
+    async def test_unchanged_forward_reuses_its_random_id(self, route):
+        await self.lose_and_restart(route)
+        self.assertEqual(self.client.journal.member_states(SRC, DST, [8]), {8: "unknown"})
+        original = self._rows("SELECT random_id FROM members")
+        await route.turn()
+        self.assertEqual(self.world.sent, [[8], [8]])
+        self.assertEqual(self._rows("SELECT random_id FROM members"), original)
+        self.assertEqual(self.pending(), [])
+
+    @on("web", rows=[single(8, "first", entities=[], edit_date=1700000000)], listener_mode="forward")
+    async def test_same_second_forward_edit_after_an_unknown_send_is_held(self, route):
+        await self.lose_and_restart(route)
+        self.world.rows = [single(8, "other", entities=[], edit_date=1700000000)]
+        await self.assert_held(route)
+
+    @on("web", rows=[single(8, "link", entities=[
+        dict(kind="text_link", offset=0, length=4, value="https://a.test")
+    ])], listener_mode="forward")
+    async def test_forward_link_edit_is_held_even_if_display_text_is_the_same(self, route):
+        await self.lose_and_restart(route)
+        self.world.rows = [single(8, "link", entities=[
+            dict(kind="text_link", offset=0, length=4, value="https://b.test")
+        ])]
+        await self.assert_held(route)
+
+    @on("web", rows=[single(8), single(9)])
+    async def test_old_untracked_attempt_is_held_below_the_limit(self, route):
+        progress = route.node.scan.progress
+        progress.add([Pending(8)], following=9)
+        progress.db.execute("UPDATE scan_pending SET sends=1 WHERE mid=8")
+        await route.restart()
+        await finish(route, turns=2)
+        self.assertEqual(self.world.sent, [[9]])
+        self.assertEqual(self.client.journal.member_states(SRC, DST, [8]), {})
+        self.assertEqual(self.pending(), [8])
+        self.assertEqual(route.node.scan.problem(), "send_review")
+
+
+class ForwardSource(unittest.TestCase):
+    def test_digest_matches_the_worker_including_raw_entities_and_utf16_offsets(self):
+        source = single(8, "🧭link", entities=[dict(kind="text_link", offset=2, length=4, value="https://a.test")])
+        details = member(None, None, UserMessage(source), DST, "forward")
+        self.assertEqual((details["text"], details["entities"]), ("", []))
+        self.assertEqual(details["source_digest"], "327316383d8b6b0139962818f90de3f0d038cf2d1e1ddff090c83ab7bea9a398")
+        # Same test vector as the Rust worker.
+        vector = single(8, "图文🚀", entities=[dict(kind="text_link", offset=0, length=2, value="https://example.org/a")])
+        self.assertEqual(
+            member(None, None, UserMessage(vector), DST, "forward")["source_digest"],
+            "48d76f2cacac1e63ae631620705fcdb301708d3ef0c06b1913db0c2ffe779e36",
+        )
+        for missing in ("text", "entities"):
+            incomplete = {k: v for k, v in source.items() if k != missing}
+            self.assertIsNone(member(None, None, UserMessage(incomplete), DST, "forward")["source_digest"])
 
 
 class Interruptions(ScanWorld):

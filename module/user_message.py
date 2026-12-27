@@ -177,6 +177,8 @@ class UserMessage:
             if sender
             else None
         )
+        # Display defaults must not count as evidence of the original content.
+        self.has_source_content = isinstance(row.get("text"), str) and isinstance(row.get("entities"), list)
         self.original_text = row.get("text") or ""
         self.raw_entities = row.get("entities") or []
         rendered = [entity(i) for i in self.raw_entities]
