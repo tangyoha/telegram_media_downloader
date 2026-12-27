@@ -365,6 +365,14 @@ class DeliveryScan(Scan):
             raise ValueError("content_protected")
         return [member(self.client, self.app, row, self.target, mode) for row in rows]
 
+    def _whole_upload(self, rows: list[UserMessage]) -> bool:
+        unit = self._open.get(rows[0].id)
+        if unit is None:
+            return False
+        if not isinstance(unit.key, str):
+            return len(rows) == 1 and rows[0].media_group_id is None
+        return unit.complete_album and unit.ids == {row.id for row in rows}
+
     async def _deliver(self, rows: list[UserMessage], requests: list[dict], mode: str) -> dict:
         client, app, node = self.client, self.app, self.node
         await node.wait_resume()
@@ -388,7 +396,7 @@ class DeliveryScan(Scan):
                 count / max(now - start, 0.1),
             )
 
-        cleanup = mode == "upload" and app.after_upload_telegram_delete is True
+        cleanup = mode == "upload" and app.after_upload_telegram_delete is True and self._whole_upload(rows)
         paths = [r.receipt.path for r in rows] if cleanup else []
         try:
             async with reserve_outputs(app, node, paths):

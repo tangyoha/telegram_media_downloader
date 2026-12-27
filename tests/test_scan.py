@@ -458,6 +458,46 @@ class ReviewProtection(ScanWorld):
         await self.assert_held(route)
         self.assertEqual(self.world.sent, [[8], [9], [10]])
 
+    @on("upload", rows=[photo(8), photo(9), single(10)])
+    async def test_fallback_after_refused_album_keeps_both_files_when_one_send_is_unknown(self, route):
+        def refuse(ids):
+            if ids == [8, 9]:
+                raise UserError("send_rejected")
+
+        self.world.before = refuse
+        self.world.after = self.lose_first
+        self.app.after_upload_telegram_delete = True
+        await route.turn()
+        self.assertEqual(self.world.sent, [[8], [9], [10]])
+        self.assertEqual(self.world.cleanup, [10])
+        self.assertEqual(self.pending(), [8])
+        await route.restart()
+        await route.turn()
+        self.assertEqual(self.world.sent, [[8], [9], [10]])
+        self.assertEqual(self.world.cleanup, [10])
+
+    @on("upload", rows=[photo(8), row(9, "document", group_id="100"), single(10)])
+    async def test_multiple_media_families_retain_the_whole_album(self, route):
+        self.world.after = self.lose_first
+        self.app.after_upload_telegram_delete = True
+        await route.turn()
+        self.assertEqual(self.world.sent, [[8], [9], [10]])
+        self.assertEqual(self.world.cleanup, [10])
+
+    @on("upload", rows=[photo(8), photo(9), single(10)])
+    async def test_complete_one_request_album_still_permits_cleanup(self, route):
+        self.app.after_upload_telegram_delete = True
+        await route.turn()
+        self.assertEqual(self.world.sent, [[8, 9], [10]])
+        self.assertEqual(self.world.cleanup, [8, 9, 10])
+
+    @on("upload", rows=[photo(8), photo(9), photo(10), single(11)], skip_message_ids=[9])
+    async def test_album_with_a_skipped_member_cannot_authorize_cleanup(self, route):
+        self.app.after_upload_telegram_delete = True
+        await route.turn()
+        self.assertEqual(self.world.sent, [[8, 10], [11]])
+        self.assertEqual(self.world.cleanup, [11])
+
     @on("web", rows=[single(8, "original", entities=[])], listener_mode="forward")
     async def test_unchanged_forward_reuses_its_random_id(self, route):
         await self.lose_and_restart(route)
