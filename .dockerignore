@@ -26,6 +26,7 @@
 !module/progress.py
 !module/pyrogram_compat.py
 !module/pyrogram_extension.py
+!module/recover_sends.py
 !module/runtime_check.py
 !module/state_files.py
 !module/task_history.py

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Collection, Iterable, Iterator
+from collections.abc import Callable, Collection, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
@@ -62,6 +62,7 @@ class Progress:
     ) -> None:
         """Continue the task. A start other than the recorded one was changed by the user."""
         self.db, self.task = db, task
+        self._temporary = False
         # A stopped listener may still have a request in flight. It must not write again.
         self.closed = False
         with _transaction(db):
@@ -84,7 +85,9 @@ class Progress:
     @classmethod
     def temporary(cls, start: int, *, imported: Iterable[int] = ()) -> Progress:
         """A manual task ends with the program."""
-        return cls(sqlite3.connect(":memory:", isolation_level=None), "manual", start, imported=imported)
+        progress = cls(sqlite3.connect(":memory:", isolation_level=None), "manual", start, imported=imported)
+        progress._temporary = True
+        return progress
 
     @staticmethod
     def known(db: sqlite3.Connection, *parts: object) -> bool:
@@ -139,18 +142,95 @@ class Progress:
             ((caption, self.task, mid) for mid, caption in captions.items() if caption),
         )
 
-    def count_send(self, ids: Collection[int], change: int) -> None:
-        """Count a send before it is submitted. Take it back if it certainly did not happen."""
-        self._many(
-            "UPDATE scan_pending SET sends=max(0,sends+?) WHERE task=? AND mid=?",
-            ((change, self.task, mid) for mid in ids),
+    @contextmanager
+    def sending(
+        self, db: sqlite3.Connection, ids: Collection[int],
+        states: Callable[[Collection[int]], dict[int, str]],
+    ) -> Iterator[_SendAttempt]:
+        """Bind the journal callbacks to this call, even when a retry reuses an operation ID."""
+        attempt = _SendAttempt(self, db, ids)
+        try:
+            yield attempt
+        finally:
+            attempt.closed = True
+            # Manual progress cannot participate in either journal transaction.
+            if attempt.manual_committed and not self.closed:
+                result = states(ids)
+                lost = {
+                    mid: n for mid, n in attempt.before.items() if result.get(mid) in ("pending", "unknown")
+                }
+                if lost:
+                    with _transaction(self.db):
+                        self.count_send(lost, 1)
+
+    def count_send(self, before: dict[int, int], change: int) -> None:
+        """Update the entire selection or abort the transaction that owns this send."""
+        if self.closed or not self.db.in_transaction:
+            raise sqlite3.IntegrityError("inactive_scan")
+        updated = self.db.executemany(
+            "UPDATE scan_pending SET sends=sends+? WHERE task=? AND mid=? "
+            "AND sends=? AND sends+? BETWEEN 0 AND ? "
+            "AND EXISTS (SELECT 1 FROM scan_progress WHERE task=scan_pending.task)",
+            ((change, self.task, mid, n, change, MAX_SENDS) for mid, n in before.items()),
         )
+        if updated.rowcount != len(before):
+            raise sqlite3.IntegrityError("scan_changed")
 
     def remove(self) -> None:
         """Forget the task, inside the transaction that deletes its rule."""
+        if self.closed:
+            return
         with _transaction(self.db):
             for table in ("scan_pending", "scan_progress"):
                 self.db.execute(f"DELETE FROM {table} WHERE task=?", (self.task,))
+        # ListenerRules closes us after its outer transaction commits.
+        if not self.db.in_transaction:
+            self.closed = True
+
+
+class _SendAttempt:
+    """One selection of pending rows. The SDK owns both short transactions."""
+
+    def __init__(self, progress: Progress, db: sqlite3.Connection, ids: Collection[int]) -> None:
+        if not progress._temporary and db is not progress.db:
+            raise sqlite3.ProgrammingError("wrong_scan_database")
+        self.progress, self.db = progress, db
+        self.reserved = self.closed = self.manual_committed = False
+        marks = ",".join("?" for _ in ids)
+        self.before = dict(progress.db.execute(
+            f"SELECT mid,sends FROM scan_pending WHERE task=? AND mid IN ({marks})",
+            (progress.task, *ids),
+        ))
+        if (
+            progress.closed or not ids or len(self.before) != len(ids)
+            or any(type(n) is not int or not 0 <= n < MAX_SENDS for n in self.before.values())
+        ):
+            raise sqlite3.IntegrityError("scan_changed")
+
+    def _check(self, db: sqlite3.Connection) -> None:
+        if self.closed or db is not self.db or not db.in_transaction:
+            raise sqlite3.ProgrammingError("invalid_scan_transaction")
+
+    def reserve(self, db: sqlite3.Connection) -> Callable[[], None] | None:
+        self._check(db)
+        if self.progress.closed or self.reserved:
+            raise sqlite3.IntegrityError("inactive_scan")
+        if not self.progress._temporary:
+            self.progress.count_send(self.before, 1)
+        self.reserved = True
+        return self._committed if self.progress._temporary else None
+
+    def _committed(self) -> None:
+        self.manual_committed = True
+
+    def refund(self, db: sqlite3.Connection) -> None:
+        self._check(db)
+        if not self.reserved:
+            raise sqlite3.IntegrityError("unreserved_send")
+        self.closed = True
+        # A removed listener may already have been re-created under the same key.
+        if not self.progress.closed and not self.progress._temporary:
+            self.progress.count_send({mid: n + 1 for mid, n in self.before.items()}, -1)
 
 
 def configured_progress(

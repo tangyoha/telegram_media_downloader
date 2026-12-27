@@ -103,6 +103,10 @@ def _sdk():
         raise StartupError(
             f"Install the tmd-grammers {ENGINE_VERSION} platform wheel for rust_ipc"
         ) from None
+    if getattr(UserClient, "atomic_delivery_attempts", False) is not True:
+        raise StartupError(
+            f"Upgrade to the matching tmd-grammers {ENGINE_VERSION} wheel with atomic delivery attempts."
+        )
     return Journal, UserClient, UserError, login
 
 

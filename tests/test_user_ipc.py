@@ -1250,6 +1250,13 @@ class UserTests(IpcFixture):
 
 
 class EntrypointTests(unittest.TestCase):
+    def test_same_version_wheel_without_atomic_delivery_requires_an_upgrade(self):
+        from module.user_client import _sdk
+
+        with patch("tmd_grammers.UserClient", object):
+            with self.assertRaisesRegex(StartupError, "atomic delivery"):
+                _sdk()
+
     def test_failed_startup_cannot_send_or_advance_progress(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)

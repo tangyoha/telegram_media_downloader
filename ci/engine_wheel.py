@@ -15,7 +15,7 @@ from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-ENGINE = "b56500935339f75f344f0a8baf87de8c7560775c"
+ENGINE = "80938aebc40ce17837457358e92a85412c1a03c4"
 GRAMMERS = "52cb7034be37b3f346738eb0bba898f901372ad9"
 MODULES = "5cbb48762d58bd52ef9663de4187ab452f2cc24e"
 ROOT = Path(__file__).resolve().parents[1]

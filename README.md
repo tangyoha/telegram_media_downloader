@@ -158,7 +158,22 @@ Progress and unfinished messages are kept in `sessions/user-v2.db`. Each page of
 
 Albums are handled as a group. A known member that cannot be read holds its album for three attempts. Then the available members are handled, and the missing ones follow separately when they return. A listener leaves an album at the end of a channel for one more round, about a minute. An interrupted album starts over as a whole when forwarding, without members already confirmed as delivered. If the destination refuses a whole group, its messages are sent one by one.
 
-When a send gets no answer, the app repeats it and submits each message at most three times, so an occasional duplicate is possible. If the result is still unknown, the task shows an error and stops sending that message. Check the destination yourself.
+Each task counts unanswered sends per source message. Waiting for a lock, encoding errors and cancellation before dispatch cost no attempts. A definite rate limit, non-send or rejection for this request returns only its own attempt. The cooldown still applies. A crash or broken pipe after the intent commits counts as an uncertain attempt even if Telegram may never have seen it. Retries reuse the original random IDs but duplicates remain possible. After three uncertain attempts the message stops retrying. Confirmed album members are skipped.
+
+**Review stopped sends**　Stop the application, back up `sessions` and run the read-only command below with the matching Python installation. Check the account, source, destination, topic and each member at the destination. Keep the chat IDs in the output private.
+
+```console
+python -m module.recover_sends sessions/user-v2.db
+```
+
+- If all members arrived, record their actual destination IDs in `members` order with `python -m tmd_grammers.reconcile sessions/user-v2.db --operation OP --confirmed 5008 5009`. Supply just one ID for a single message. The task clears them on restart.
+- Only if no member arrived, replace `TASK` and `OP` in the command below with `task` and `operation` from the same row. This restores only the selected task's members at the limit. Retrying waits until restart. Check other tasks separately, including records previously marked `manually_verified_absent`.
+- For an old `untracked` entry without an operation, replace `--operation OP` with `--message 8` for the single verified source ID 8. For `rejected`, fix the cause first. After verifying absence, run `python -m tmd_grammers.reconcile sessions/user-v2.db --operation OP --verified-absent` before restoring the task.
+- Leave partial, conflicting, withdrawn or uncertain results intact. Do not edit the database by hand.
+
+```console
+python -m module.recover_sends sessions/user-v2.db --task TASK --operation OP --verified-absent
+```
 
 To give up messages, add `skip_message_ids: [message_id, message_id]` to the chat entry in `config.yaml`. Every scan, forward and listener that reads this chat skips them, and so do single-link downloads. Their unfinished records are cleared, and other members of the same album are handled as usual. To handle one again, remove it from the list and move the start back before it.
 

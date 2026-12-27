@@ -27,10 +27,6 @@ if TYPE_CHECKING:
     from module.app import Application, ChatDownloadConfig
 
 
-# The engine submitted the request, and Telegram's answer never arrived.
-UNANSWERED = frozenset(("pending", "unknown"))
-
-
 class _Plain(HTMLParser):
     """Existing Bot replacement rules may contain Pyrogram markup."""
 
@@ -325,10 +321,8 @@ class DeliveryScan(Scan):
             async with reserve_outputs(app, node, paths):
                 if self.stopped():
                     raise ValueError("cancelled")
-                # Saved first. An interruption must not hide a possible send.
                 ids = [row.id for row in rows]
-                self.progress.count_send(ids, 1)
-                try:
+                with self.progress.sending(client.journal.db, ids, self._states) as attempt:
                     receipt = await client.engine.deliver(
                         client.journal,
                         self.source,
@@ -340,20 +334,9 @@ class DeliveryScan(Scan):
                         cancelled=self.stopped,
                         cleanup=cleanup,
                         retry=True,
+                        attempt=attempt,
                         **self.route,
                     )
-                except sqlite3.Error:
-                    # The receipt was not saved. The message may have been sent.
-                    raise
-                except BaseException as exc:
-                    # An earlier attempt may be unanswered as well. The error tells about this one.
-                    lost = (
-                        user_problem(exc) == "send_unknown" if isinstance(exc, Exception)
-                        else UNANSWERED.intersection(self._states(ids).values())
-                    )
-                    if not lost:
-                        self.progress.count_send(ids, -1)
-                    raise
             if receipt["retained"]:
                 logger.warning(
                     "Retained {} local files after confirmed delivery",

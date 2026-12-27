@@ -66,7 +66,10 @@ class PagedEngine(Engine):
     def __init__(self, root, **options) -> None:
         super().__init__(root, **options)
         self.identity = {"id": str(OWNER)}
+        self._connection = None
+        self._closed = asyncio.Event()
         self._writes = asyncio.Lock()
+        self._pipe = asyncio.Lock()
         self.album = AsyncMock(side_effect=self.read_album)
         self.messages = AsyncMock(side_effect=self.read_ids)
         self.permissions = AsyncMock(return_value=dict(present=True, post=True))
@@ -110,9 +113,13 @@ class PagedEngine(Engine):
             self.world.after([mid])
         return result
 
-    async def _call(self, request: dict, *, before_write=None, **kwargs) -> dict:
+    async def _call(self, request: dict, *, prepare=None, before_write=None, **kwargs) -> dict | None:
+        async with self._pipe:
+            request = prepare(lambda req: req)
+            if request is None:
+                return None
+            before_write()
         ids = [m["message_id"] for m in request["args"]["members"]]
-        before_write()
         self.world.before(ids)
         self.world.sent.append(ids)
         self.world.targets.add(int(request["args"]["target"]))

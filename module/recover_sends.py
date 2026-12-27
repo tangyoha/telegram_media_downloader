@@ -1,0 +1,124 @@
+"""List stopped sends offline. Restore one task only after checking the destination."""
+
+import argparse
+import hashlib
+import json
+import sqlite3
+from contextlib import closing
+from pathlib import Path
+
+from tmd_grammers import Journal, UserError
+from tmd_grammers.reconcile import inspect_delivery
+
+from module.progress import MAX_SENDS
+
+
+def _route(task):
+    """Only saved senders have a recoverable route. None of them reply to a message."""
+    try:
+        parts = json.loads(task)
+    except (TypeError, ValueError):
+        return None
+    match parts:
+        case [account, "web", owner, source, target] if owner == account:
+            topic = 0
+        case [account, "bot", int(), int(), source, target, topic]:
+            pass
+        case [account, "config", str(), source, target, topic]:
+            pass
+        case _:
+            return None
+    if (
+        any(type(n) is not int for n in (account, source, target, topic))
+        or account <= 0 or not source or not target or topic == 1 or not 0 <= topic < 2**31
+    ):
+        return None
+    return dict(account=account, source=source, target=target, topic=topic or None)
+
+
+def _stopped(db, *, token=None):
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='scan_pending'").fetchone():
+        return
+    for task, mid, sends in db.execute(
+        "SELECT p.task,mid,sends FROM scan_pending p JOIN scan_progress s ON p.task=s.task "
+        "WHERE sends>=? ORDER BY p.task,mid", (MAX_SENDS,)
+    ):
+        digest = hashlib.sha256(task.encode()).hexdigest()
+        if token is not None and token != digest:
+            continue
+        route = _route(task)
+        if route and (entry := inspect_delivery(db, **route, message=mid)):
+            yield task, dict(task=digest, kind=json.loads(task)[1], message=mid, sends=sends, **route, **entry)
+
+
+def _restore(journal, args):
+    db = journal.db
+    with journal.recovery() as decide:
+        selected = [
+            (task, row) for task, row in _stopped(db, token=args.task)
+            if row["operation"] == args.operation and (args.operation or row["message"] == args.message)
+        ]
+        if not selected:
+            raise UserError("no_matching_send")
+        task, first = selected[0]
+        members = first["members"]
+        route = _route(task)
+        for mid in members:
+            row = inspect_delivery(db, **route, message=mid)
+            if (
+                not row or row["conflict"] or row["operation"] != args.operation
+                or not db.execute("SELECT 1 FROM scan_pending WHERE task=? AND mid=?", (task, mid)).fetchone()
+            ):
+                raise UserError("receipt_conflict")
+        if args.operation:
+            state = first["state"], first["reason"]
+            if state == ("ready", "ready"):
+                if {row["message"] for _, row in selected} != set(members):
+                    raise UserError("receipt_conflict")
+                decide(args.operation, verified_absent=True, stalled_ready=True)
+            elif first["state"] in ("unknown", "pending"):
+                decide(args.operation, verified_absent=True)
+            elif state != ("ready", "manually_verified_absent"):
+                raise UserError("invalid_delivery_state")
+        elif first["state"] != "untracked":
+            raise UserError("receipt_conflict")
+        changed = db.executemany(
+            "UPDATE scan_pending SET sends=0 WHERE task=? AND mid=? AND sends=?",
+            ((task, row["message"], row["sends"]) for _, row in selected),
+        ).rowcount
+        if changed != len(selected):
+            raise UserError("scan_changed")
+    return [row["message"] for _, row in selected]
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("database", type=Path)
+    parser.add_argument("--task", help="Task identifier from the read-only listing")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--operation", help="Check all members of this operation")
+    group.add_argument("--message", type=int, help="One stalled source ID without a delivery record")
+    parser.add_argument("--verified-absent", action="store_true", help="No member was delivered")
+    args = parser.parse_args(argv)
+    if not args.database.is_file():
+        parser.error("Use an existing user-v2.db")
+    writing = args.task is not None or args.operation is not None or args.message is not None or args.verified_absent
+    if writing and not (args.task and (args.operation or args.message) and args.verified_absent):
+        parser.error("Pair --task and --operation (or --message) with --verified-absent")
+    try:
+        if writing:
+            with closing(Journal(args.database)) as journal:
+                print(json.dumps(dict(restored=_restore(journal, args))))
+        else:
+            with closing(sqlite3.connect(args.database.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+                db.execute("BEGIN")
+                for _, row in _stopped(db):
+                    print(json.dumps(row))
+    except UserError as exc:
+        parser.error(str(exc))
+    except (OSError, sqlite3.Error) as exc:
+        parser.error(f"Cannot read or restore sends ({type(exc).__name__})")
+
+
+if __name__ == "__main__":
+    main()

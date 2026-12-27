@@ -1,0 +1,215 @@
+"""Exercise the offline command on a real app journal. No worker or account."""
+import io
+import json
+import sqlite3
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from unittest.mock import patch
+
+from tmd_grammers import Journal, UserError
+
+from module.progress import Progress, task_key
+from module.recover_sends import main
+
+
+class RecoverSends(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = Path(directory.name) / "user-v2.db"
+        self.journal = Journal(self.path)
+        self.addCleanup(self.journal.close)
+        self.journal.bind(41)
+        self.db = self.journal.db
+        self.task = task_key(41, "web", 41, -40, -93)
+        self.stalled(self.task, 8, 9)
+
+    def stalled(self, task, *ids):
+        Progress(self.db, task, 8, imported=ids)
+        self.db.execute("UPDATE scan_pending SET sends=3,caption='private' WHERE task=?", (task,))
+
+    def send(self, *ids, receipt=None, **options):
+        body = dict(mode="copy", source="-40", target="-93", topic=None, reply=None,
+                    members=[dict(message_id=i, group_id="7") for i in ids])
+        key, _, _ = self.journal.begin({**body, **options}, retry=True)
+        if receipt != "pending":
+            self.journal.finish(key, receipt)
+        return key
+
+    def command(self, *args, error=None):
+        output, errors = io.StringIO(), io.StringIO()
+        with redirect_stdout(output), redirect_stderr(errors):
+            if error:
+                with self.assertRaises(SystemExit) as failure:
+                    main([str(self.path), *args])
+                self.assertEqual(failure.exception.code, 2)
+                self.assertIn(error, errors.getvalue())
+                self.assertNotIn(str(self.path), errors.getvalue())
+                return []
+            main([str(self.path), *args])
+        self.assertNotIn("private", output.getvalue())
+        return [json.loads(line) for line in output.getvalue().splitlines()]
+
+    def read(self, sql, *values):
+        with sqlite3.connect(self.path) as db:
+            result = db.execute(sql, values).fetchall()
+        db.close()
+        return result
+
+    def counts(self, task=None):
+        return self.read("SELECT mid,sends FROM scan_pending WHERE task=? ORDER BY mid", task or self.task)
+
+    def recover(self, token, key, **kwargs):
+        self.command("--task", token, "--operation", key, "--verified-absent", **kwargs)
+
+    def test_lease_then_atomic_recovery_only_for_the_selected_task(self):
+        key = self.send(8, 9)
+        other = task_key(41, "config", "private", -40, -93, 0)
+        self.stalled(other, 8, 9)
+        listing = self.command()
+        token = next(row["task"] for row in listing if row["kind"] == "web")
+        self.assertEqual(len({row["task"] for row in listing}), 2)
+        original = self.read("SELECT source_id,random_id FROM members")
+        self.recover(token, key, error="journal_in_use")
+        self.db.execute("CREATE TRIGGER fault BEFORE UPDATE OF sends ON scan_pending "
+                        "WHEN NEW.mid=9 BEGIN SELECT RAISE(ABORT,'fault'); END")
+        self.journal.close()
+        self.recover(token, key, error="IntegrityError")
+        self.assertEqual(self.counts(), [(8, 3), (9, 3)])
+        self.assertEqual(self.read("SELECT state FROM deliveries"), [("unknown",)])
+        self.read("DROP TRIGGER fault")
+        self.recover(token, key)
+        self.assertEqual(self.counts(), [(8, 0), (9, 0)])
+        self.assertEqual(self.counts(other), [(8, 3), (9, 3)])
+        self.assertEqual(self.read("SELECT source_id,random_id FROM members"), original)
+        self.assertEqual(self.read("SELECT state,reason FROM deliveries"), [("ready", "manually_verified_absent")])
+        self.recover(token, key, error="no_matching_send")
+
+    def test_orphan_needs_a_specific_message_and_an_explicit_decision(self):
+        token = self.command()[0]["task"]
+        self.journal.close()
+        self.command("--task", token, "--message", "8", error="verified-absent")
+        self.assertEqual(self.counts(), [(8, 3), (9, 3)])
+        self.command("--task", token, "--message", "8", "--verified-absent")
+        self.assertEqual(self.counts(), [(8, 0), (9, 3)])
+        self.assertFalse(self.read("SELECT operation FROM deliveries"))
+
+    def test_old_verified_marker_is_never_a_blanket_reset(self):
+        key = self.send(8)
+        self.journal.reconcile(key, verified_absent=True)
+        self.journal.close()
+        listing = self.command()
+        self.assertEqual(self.counts(), [(8, 3), (9, 3)])
+        self.recover(listing[0]["task"], key)
+        self.assertEqual(self.counts(), [(8, 0), (9, 3)])
+
+    def test_old_flood_wait_can_only_be_rearmed_with_the_exact_task_and_operation(self):
+        key = self.send(8, 9, receipt="pending")
+        self.journal.finish(key, retryable=True)
+        with self.assertRaisesRegex(UserError, "invalid_delivery_state"):
+            self.journal.reconcile(key, verified_absent=True)
+        token = self.command()[0]["task"]
+        self.assertEqual(self.counts(), [(8, 3), (9, 3)])
+        self.journal.close()
+        self.recover(token, key)
+        self.assertEqual(self.counts(), [(8, 0), (9, 0)])
+        self.assertEqual(self.read("SELECT state,reason FROM deliveries"), [("ready", "manually_verified_absent")])
+
+    def test_rejected_legacy_request_needs_the_explicit_sdk_decision_first(self):
+        key = self.send(8, receipt="pending")
+        self.journal.finish(key, rejected=True)
+        token = self.command()[0]["task"]
+        self.journal.close()
+        self.recover(token, key, error="invalid_delivery_state")
+        self.assertEqual(self.counts(), [(8, 3), (9, 3)])
+        journal = Journal(self.path)
+        try:
+            journal.reconcile(key, verified_absent=True)
+        finally:
+            journal.close()
+        self.recover(token, key)
+        self.assertEqual(self.counts(), [(8, 0), (9, 3)])
+
+    def test_does_not_assume_a_ready_album_has_the_same_attempt_history(self):
+        key = self.send(8, 9, receipt="pending")
+        self.journal.finish(key, retryable=True)
+        self.db.execute("UPDATE scan_pending SET sends=2 WHERE mid=9")
+        token = self.command()[0]["task"]
+        self.journal.close()
+        self.recover(token, key, error="receipt_conflict")
+        self.assertEqual(self.counts(), [(8, 3), (9, 2)])
+
+    def test_an_unrelated_reply_cannot_supply_the_operation(self):
+        key = self.send(8, reply=7)
+        self.journal.close()
+        row = self.command()[0]
+        self.assertIsNone(row["operation"])
+        self.recover(row["task"], key, error="no_matching_send")
+        self.assertEqual(self.counts(), [(8, 3), (9, 3)])
+
+    def test_confirmed_receipts_have_priority_over_a_stopped_task(self):
+        key = self.send(8, receipt=[5008])
+        self.journal.close()
+        self.recover(self.command()[0]["task"], key, error="receipt_conflict")
+        self.assertEqual(self.read("SELECT remote_id FROM members"), [(5008,)])
+
+    def test_pending_interrupted_before_restart_can_be_checked_offline(self):
+        key = self.send(8, receipt="pending")
+        self.journal.close()
+        self.recover(self.command()[0]["task"], key)
+        self.assertEqual(self.counts(), [(8, 0), (9, 3)])
+
+    def test_an_operation_cannot_be_claimed_by_another_task_route(self):
+        key = self.send(8, topic=42)
+        bot = task_key(41, "bot", 8, 41, -40, -93, 42)
+        self.stalled(bot, 8)
+        self.stalled(task_key(42, "web", 42, -40, -93), 8)
+        listing = self.command()
+        self.assertEqual({row["account"] for row in listing}, {41})
+        tokens = {row["kind"]: row["task"] for row in listing}
+        self.journal.close()
+        self.recover(tokens["web"], key, error="no_matching_send")
+        self.recover(tokens["bot"], key)
+        self.assertEqual(self.counts(bot), [(8, 0)])
+        self.assertEqual(self.counts(), [(8, 3), (9, 3)])
+
+    def test_withdrawn_member_cannot_be_mistaken_for_an_orphan(self):
+        self.send(8, 9)
+        self.send(8, receipt=[50])
+        self.journal.close()
+        listing = {row["message"]: row for row in self.command()}
+        self.assertEqual(listing[9]["state"], "withdrawn")
+        self.command("--task", listing[9]["task"], "--message", "9", "--verified-absent",
+                     error="receipt_conflict")
+        self.assertEqual(self.counts(), [(8, 3), (9, 3)])
+
+    def test_partial_confirmation_cannot_be_erased(self):
+        key = self.send(8, 9, receipt=[50, None])
+        self.journal.close()
+        token = self.command()[0]["task"]
+        self.recover(token, key, error="receipt_conflict")
+        self.command("--task", token, "--message", "9", "--verified-absent", error="no_matching_send")
+        self.assertEqual(self.counts(), [(8, 3), (9, 3)])
+        self.assertEqual(self.read("SELECT remote_id FROM members ORDER BY position"), [(50,), (None,)])
+
+    def test_malformed_receipt_with_evidence_cannot_be_reset(self):
+        key = self.send(8, 9, receipt=[50])
+        self.journal.close()
+        self.recover(self.command()[0]["task"], key, error="receipt_conflict")
+        self.assertEqual(self.read("SELECT remote_id FROM receipt_evidence"), [(50,)])
+
+    def test_missing_album_member_or_stale_selection_rolls_back(self):
+        key = self.send(8, 9)
+        token = self.command()[0]["task"]
+        self.db.execute("DELETE FROM scan_pending WHERE mid=9")
+        self.journal.close()
+        self.recover(token, key, error="receipt_conflict")
+        self.assertEqual(self.counts(), [(8, 3)])
+        self.assertEqual(self.read("SELECT state FROM deliveries"), [("unknown",)])
+
+    def test_listing_uses_a_read_only_connection(self):
+        self.journal.close()
+        with patch.object(Journal, "__init__", side_effect=AssertionError("opened writable journal")):
+            self.assertEqual(len(self.command()), 2)
