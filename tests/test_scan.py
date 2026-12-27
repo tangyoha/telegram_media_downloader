@@ -442,7 +442,7 @@ class ReviewProtection(ScanWorld):
         self.assertEqual(self.pending(), [])
         self.assertIsNone(route.node.scan.problem())
 
-    @on("web", rows=[single(8, "first", entities=[])], listener_mode="forward")
+    @on("web", rows=[single(8, "first", entities=[], forward_digest="a" * 64)], listener_mode="forward")
     async def test_edit_discovered_by_the_worker_during_a_retry_is_held(self, route):
         await self.lose_and_restart(route)
 
@@ -498,7 +498,14 @@ class ReviewProtection(ScanWorld):
         self.assertEqual(self.world.sent, [[8, 10], [11]])
         self.assertEqual(self.world.cleanup, [11])
 
-    @on("web", rows=[single(8, "original", entities=[])], listener_mode="forward")
+    @on("web", rows=[single(8, "today", entities=[], forward_digest="a" * 64)], listener_mode="forward")
+    async def test_edit_to_a_date_omitted_from_display_cannot_reuse_the_send(self, route):
+        await self.lose_and_restart(route)
+        self.world.rows = [single(8, "today", entities=[], forward_digest="b" * 64)]
+        await self.assert_held(route)
+        self.assertEqual(self.world.sent, [[8]])
+
+    @on("web", rows=[single(8, "original", entities=[], forward_digest="a" * 64)], listener_mode="forward")
     async def test_unchanged_forward_reuses_its_random_id(self, route):
         await self.lose_and_restart(route)
         self.assertEqual(self.client.journal.member_states(SRC, DST, [8]), {8: "unknown"})
@@ -508,18 +515,18 @@ class ReviewProtection(ScanWorld):
         self.assertEqual(self._rows("SELECT random_id FROM members"), original)
         self.assertEqual(self.pending(), [])
 
-    @on("web", rows=[single(8, "first", entities=[], edit_date=1700000000)], listener_mode="forward")
+    @on("web", rows=[single(8, "first", entities=[], edit_date=1700000000, forward_digest="a" * 64)], listener_mode="forward")
     async def test_same_second_forward_edit_after_an_unknown_send_is_held(self, route):
         await self.lose_and_restart(route)
-        self.world.rows = [single(8, "other", entities=[], edit_date=1700000000)]
+        self.world.rows = [single(8, "other", entities=[], edit_date=1700000000, forward_digest="b" * 64)]
         await self.assert_held(route)
 
-    @on("web", rows=[single(8, "link", entities=[
+    @on("web", rows=[single(8, "link", forward_digest="a" * 64, entities=[
         dict(kind="text_link", offset=0, length=4, value="https://a.test")
     ])], listener_mode="forward")
     async def test_forward_link_edit_is_held_even_if_display_text_is_the_same(self, route):
         await self.lose_and_restart(route)
-        self.world.rows = [single(8, "link", entities=[
+        self.world.rows = [single(8, "link", forward_digest="b" * 64, entities=[
             dict(kind="text_link", offset=0, length=4, value="https://b.test")
         ])]
         await self.assert_held(route)
@@ -538,20 +545,16 @@ class ReviewProtection(ScanWorld):
 
 
 class ForwardSource(unittest.TestCase):
-    def test_digest_matches_the_worker_including_raw_entities_and_utf16_offsets(self):
+    def test_worker_proof_covers_entities_missing_from_the_portable_display(self):
+        original = UserMessage(single(8, "today", entities=[], forward_digest="a" * 64))
+        self.assertEqual(member(None, None, original, DST, "forward")["source_digest"], "a" * 64)
+        self.assertEqual(original.raw_entities, [])
+
+    def test_no_proof_is_invented_from_rendered_entities(self):
         source = single(8, "🧭link", entities=[dict(kind="text_link", offset=2, length=4, value="https://a.test")])
         details = member(None, None, UserMessage(source), DST, "forward")
         self.assertEqual((details["text"], details["entities"]), ("", []))
-        self.assertEqual(details["source_digest"], "327316383d8b6b0139962818f90de3f0d038cf2d1e1ddff090c83ab7bea9a398")
-        # Same test vector as the Rust worker.
-        vector = single(8, "图文🚀", entities=[dict(kind="text_link", offset=0, length=2, value="https://example.org/a")])
-        self.assertEqual(
-            member(None, None, UserMessage(vector), DST, "forward")["source_digest"],
-            "48d76f2cacac1e63ae631620705fcdb301708d3ef0c06b1913db0c2ffe779e36",
-        )
-        for missing in ("text", "entities"):
-            incomplete = {k: v for k, v in source.items() if k != missing}
-            self.assertIsNone(member(None, None, UserMessage(incomplete), DST, "forward")["source_digest"])
+        self.assertIsNone(details["source_digest"])
 
 
 class Interruptions(ScanWorld):

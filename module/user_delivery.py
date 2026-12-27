@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
-import json
 import sqlite3
 import time
 from collections.abc import Callable, Collection
@@ -124,19 +122,6 @@ def families(rows: list[UserMessage]) -> list[list[UserMessage]]:
     return [list(batch) for _, batch in groupby(rows, _family)]
 
 
-def _source_digest(message: UserMessage) -> str | None:
-    """Forward sends no rendered text. Prove the original text and entities to the worker."""
-    if not message.has_source_content:
-        return None
-    try:
-        _validate_ranges(message.original_text, message.raw_entities)
-        entities = [[e["kind"], e["offset"], e["length"], e.get("value")] for e in message.raw_entities]
-        content = json.dumps([message.original_text, entities], ensure_ascii=False, separators=(",", ":"))
-        return hashlib.sha256(content.encode()).hexdigest()
-    except (KeyError, TypeError, ValueError):
-        return None
-
-
 def member(client, app, message, target, mode):
     media = message.media_info
     if mode == "forward":
@@ -165,7 +150,7 @@ def member(client, app, message, target, mode):
         file=local,
     )
     if mode == "forward":
-        request["source_digest"] = _source_digest(message)
+        request["source_digest"] = message.forward_digest
     return request
 
 
