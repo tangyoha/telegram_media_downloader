@@ -1,6 +1,6 @@
 """Engine contract checked on startup, recovery and heartbeat without a running SDK."""
 
-ENGINE_VERSION = "0.7.1"
+ENGINE_VERSION = "0.7.2"
 
 
 def matches_engine(status, schedule):
