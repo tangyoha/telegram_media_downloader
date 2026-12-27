@@ -70,6 +70,25 @@ class BotLookupReplyTests(IpcFixture):
         self.assertEqual(self.bot.send_message.await_count, 2)
         self.assertIn("(channel_private)", self.bot.send_message.await_args.args[1])
 
+    async def test_a_failed_edit_does_not_leave_the_lookup_reply(self):
+        for error in (bot.pyrogram.errors.MessageTooLong(), TimeoutError()):
+            self.bot.send_message.reset_mock()
+            self.bot.edit_message_text.reset_mock()
+            self.bot.edit_message_text.side_effect = [error, None]
+            with self.subTest(type(error).__name__):
+                await self.send("/get_info https://t.me/source/8")
+                self.bot.send_message.assert_awaited_once()
+                self.assertEqual(self.bot.edit_message_text.await_count, 2)
+                self.assertIn("Command failed", self.bot.edit_message_text.await_args.args[2])
+                self.assertFalse(self.owner.notes)
+
+    async def test_an_answer_still_arrives_when_edits_keep_failing(self):
+        self.bot.edit_message_text.side_effect = TimeoutError()
+        await self.send("/get_info https://t.me/source/8")
+        self.assertEqual(self.bot.send_message.await_count, 2)
+        self.assertIn("Command failed", self.bot.send_message.await_args.args[1])
+        self.assertFalse(self.owner.notes)
+
     async def test_a_link_without_a_message_does_not_keep_the_lookup_reply(self):
         message = self.command("https://t.me/source")
         await bot.download_from_link(self.bot, message)

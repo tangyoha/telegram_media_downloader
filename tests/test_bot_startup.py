@@ -1,11 +1,14 @@
 """With the Web page enabled, a Bot that cannot connect must not hold anything back."""
 
 import asyncio
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock, Mock, patch
+
+from ruamel.yaml.error import YAMLError
 
 import media_downloader as md
 from module import bot
@@ -102,6 +105,20 @@ class BotStartupTests(unittest.TestCase):
         state = controller.snapshot("me")
         self.assertEqual((state["bot"], state["botError"]), ("failed", "AccessTokenInvalid"))
 
+    def test_only_failures_that_can_pass_are_tried_again(self):
+        errors = bot.pyrogram.errors
+        for exc, later in (
+            # Pyrogram parses the empty reply of a dropped connection.
+            (KeyError(0), True), (TimeoutError(), True), (OSError("proxy"), True),
+            (errors.FloodWait(value=60), True), (errors.InternalServerError(), True),
+            (errors.AccessTokenInvalid(), False), (errors.AuthKeyUnregistered(), False),
+            (ValueError("bot_identity_mismatch"), False), (YAMLError(), False),
+            (sqlite3.OperationalError("locked"), False),
+            (PermissionError(13, "denied", "bot.yaml"), False),
+        ):
+            with self.subTest(type(exc).__name__):
+                self.assertIs(md._bot_may_connect_later(exc), later)
+
     def test_without_the_page_a_bot_that_cannot_start_still_ends_the_program(self):
         ran = []
 
@@ -140,3 +157,15 @@ class BotDisconnectTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(client.disconnect.await_count, expected == "disconnect")
             self.assertEqual(client.session.stop.await_count, expected == "session")
             self.assertEqual(client.storage.close.await_count, expected == "session")
+
+    async def test_a_session_that_fails_again_while_closing_is_released(self):
+        client = NS(
+            is_connected=False,
+            session=NS(stop=AsyncMock(side_effect=bot.pyrogram.errors.Unauthorized())),
+            storage=NS(conn=object(), close=AsyncMock()),
+        )
+        instance = bot.DownloadBot()
+        instance.bot = client
+        with patch.object(bot, "_bot", instance):
+            await bot.stop_download_bot()
+        client.storage.close.assert_awaited_once()

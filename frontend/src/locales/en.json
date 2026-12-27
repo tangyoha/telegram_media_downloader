@@ -224,7 +224,7 @@
   "tasks.dismiss": "Dismiss error",
   "tasks.held": "The download queue is paused. Resume it to start downloading.",
   "bot.connecting": "The Bot has not reached Telegram yet. It keeps trying, and tasks on this page are not affected.",
-  "bot.failed": "The Bot did not start ({reason}). Check the Bot token, then restart the downloader. Tasks on this page are not affected.",
+  "bot.failed": "The Bot did not start ({reason}). Check the Bot token and the log, then restart the downloader. Tasks on this page are not affected.",
   "bot.settings": "Bot settings",
   "tasks.sync": "Syncing tasks…",
   "tasks.noMatches": "No matching tasks",

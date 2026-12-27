@@ -140,7 +140,11 @@ class DownloadBot:
                 self.failed_commands += 1
                 logger.warning("Bot command failed ({})", user_problem(exc))
                 if self.is_running:
-                    await self.answer(client, message, f"Command failed {delivery_feedback(exc)}")
+                    text = f"Command failed {delivery_feedback(exc)}"
+                    try:
+                        await self.answer(client, message, text)
+                    except Exception:
+                        await client.send_message(message.from_user.id, text)
             finally:
                 self.notes.pop((message.from_user.id, message.id), None)
                 self.producers.discard(task)
@@ -157,14 +161,18 @@ class DownloadBot:
     async def answer(self, client, message, text, **options) -> int:
         """Turn the lookup note into the result. Return the ID of the reply."""
         caller = message.from_user.id
-        note = self.notes.pop((caller, message.id), None)
+        request = (caller, message.id)
+        note = self.notes.get(request)
         if note is not None:
+            # After any other error the note is still there for the next answer.
             try:
                 await client.edit_message_text(caller, note, text, **options)
+            except pyrogram.errors.MessageIdInvalid:
+                logger.debug("The operator deleted the Bot reply")
+                note = None
+            del self.notes[request]
+            if note is not None:
                 return note
-            except pyrogram.errors.BadRequest as exc:
-                # The operator may have deleted the note.
-                logger.debug("Bot reply could not be edited ({})", type(exc).__name__)
         reply = await client.send_message(
             caller, text, reply_to_message_id=message.id, **options
         )
@@ -572,10 +580,15 @@ async def _disconnect(client):
     elif client.is_connected:
         await client.disconnect()
     else:
-        if getattr(client, "session", None):
-            await client.session.stop()
-        if getattr(getattr(client, "storage", None), "conn", None):
-            await client.storage.close()
+        try:
+            if getattr(client, "session", None):
+                await client.session.stop()
+        except Exception as exc:
+            # Stopping reports again why the connection had failed.
+            logger.debug("Bot session closed with an error ({})", type(exc).__name__)
+        finally:
+            if getattr(getattr(client, "storage", None), "conn", None):
+                await client.storage.close()
 
 
 async def stop_download_bot():

@@ -224,7 +224,7 @@
   "tasks.dismiss": "收起错误",
   "tasks.held": "下载队列已暂停，恢复队列后才会下载。",
   "bot.connecting": "Bot 还没连上 Telegram，正在继续尝试。网页任务不受影响。",
-  "bot.failed": "Bot 未能启动（{reason}）。请检查 Bot Token，再重启下载器。网页任务不受影响。",
+  "bot.failed": "Bot 未能启动（{reason}）。请检查 Bot Token 和日志，再重启下载器。网页任务不受影响。",
   "bot.settings": "Bot 设置",
   "tasks.sync": "正在同步任务…",
   "tasks.noMatches": "没有符合条件的任务",
