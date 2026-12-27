@@ -37,6 +37,7 @@ export function jobText(t, locale) {
   const sourceLabels = { all: t('source.all'), bot: 'Bot', config: t('source.config'), web: 'Web' };
   const actions = labels('common', ['pause', 'resume', 'retry', 'stop', 'remove']);
   function status(j) {
+    if (j.lookingUp) return t('tasks.lookingUp');
     if (j.state === 'done' && j.pendingRetry > 0) return t('records.pendingRetry', { n: j.pendingRetry });
     return j.state === 'active' ? t('state.' + j.kind) : stateLabels[j.state];
   }

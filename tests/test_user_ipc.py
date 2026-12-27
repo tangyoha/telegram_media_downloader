@@ -619,7 +619,7 @@ class UserTests(IpcFixture):
         await asyncio.gather(*b.producers)
         self.assertEqual(e.cursors, [(SRC, 8, 9, True, 2)])
         await bot.get_info(self.bot, self.command("/get_info https://t.me/source/8"))
-        self.assertIn("sender_id", self.bot.send_message.await_args.args[1])
+        self.assertIn("sender_id", self.bot.edit_message_text.await_args.args[2])
         e.deliver.assert_not_awaited()
 
     async def test_bot_start_checks_cached_bot_identity_and_operator_allowlist(self):
@@ -1137,7 +1137,7 @@ class UserTests(IpcFixture):
                 self.assertTrue(
                     await receive("/get_info https://t.me/source/8", preview=True)
                 )
-                self.assertIn("sender_id", self.bot.send_message.await_args.args[1])
+                self.assertIn("sender_id", self.bot.edit_message_text.await_args.args[2])
                 for url in ("https://t.me/source/8", "t.me/source/8"):
                     self.assertTrue(await receive(url, preview=True))
                     message, node = md.queue.get_nowait()

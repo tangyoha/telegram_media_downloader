@@ -51,6 +51,39 @@ class TaskTests(unittest.IsolatedAsyncioTestCase):
                     dict(id=job.id, version=job.snapshot()["version"], action="remove")
                 )
 
+    async def test_a_task_that_waits_for_telegram_does_not_look_queued(self):
+        asked, release = asyncio.Event(), asyncio.Event()
+        get_chat = self.client.get_chat
+
+        async def slow(peer):
+            asked.set()
+            await release.wait()
+            return await get_chat(peer)
+
+        with patch.object(self.client, "get_chat", slow):
+            jid = (await self.registry.dispatch("create", request(link="https://t.me/minios_news/354")))["id"]
+            job = self.registry.jobs[jid]
+            await asyncio.wait_for(asked.wait(), 2)
+            row = job.snapshot()
+            self.assertEqual((row["state"], row["lookingUp"]), ("waiting", True))
+            self.control(job, "pause")
+            self.assertFalse(job.snapshot()["lookingUp"])
+            self.control(job, "resume")
+            version = job.snapshot()["version"]
+            self.assertTrue(job.snapshot()["lookingUp"])
+            release.set()
+            await job.runner
+        row = job.snapshot()
+        self.assertFalse(row["lookingUp"])
+        # The text alone changed, so a button pressed meanwhile stays valid.
+        if row["state"] == "waiting":
+            self.assertEqual(row["version"], version)
+
+    async def test_a_failed_lookup_is_no_longer_shown_as_running(self):
+        with patch.object(self.client, "get_chat", side_effect=UserError("channel_private")):
+            job = await self.create(request(link="https://t.me/minios_news/354"))
+        self.assertEqual((job.state, job.snapshot()["lookingUp"]), ("failure", False))
+
     def control(self, job, action, revision=None):
         return self.registry.control(
             dict(

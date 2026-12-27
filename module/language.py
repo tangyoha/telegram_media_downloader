@@ -34,6 +34,7 @@ CHAT_NOT_FOUND = (
 CHAT_PRIVATE = "No access to this channel or group."
 TELEGRAM_TIMEOUT = "Telegram timed out. Try again later."
 MESSAGE_NOT_FOUND = "Message not found. Check the link."
+LOOKING_UP = "Looking up the chat…"
 
 translations = {
     DELIVERY_CONFLICT: [
@@ -61,6 +62,7 @@ translations = {
         "Сообщение не найдено. Проверьте ссылку.",
         "Повідомлення не знайдено. Перевірте посилання.",
     ],
+    LOOKING_UP: ["正在查找频道…", "Поиск чата…", "Пошук чату…"],
     "Unfinished messages": ["未完成的消息", "Незавершённые сообщения", "Незавершені повідомлення"],
     "Source topic": ["来源话题", "Тема источника", "Тема джерела"],
     "Check a filter for one command": [

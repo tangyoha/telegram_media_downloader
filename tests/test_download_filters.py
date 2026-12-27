@@ -661,12 +661,21 @@ class WebFilterTests(IpcFixture):
 
     async def test_numeric_search_prefers_updated_titles_and_survives_id_failure(self):
         self.forum()
-        self.engine.forum_topics.side_effect = [
-            dict(topics=[dict(id=7, title="Prior title")], next=None),
-            dict(topics=[dict(id=7, title="Class 7")], next=None),
-            TimeoutError(),
-            dict(topics=[dict(id=8, title="2099")], next=None),
-        ]
+        # The ID and the title are looked up together, so neither comes first.
+        replies = {
+            (7, ""): dict(topics=[dict(id=7, title="Prior title")], next=None),
+            (None, "7"): dict(topics=[dict(id=7, title="Class 7")], next=None),
+            (2099, ""): TimeoutError(),
+            (None, "2099"): dict(topics=[dict(id=8, title="2099")], next=None),
+        }
+
+        async def reply(chat, *, query, ids, **kwargs):
+            answer = replies[ids[0] if ids else None, query]
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        self.engine.forum_topics.side_effect = reply
         page = await self.tasks.dispatch("topics", dict(peer="source", query="7"))
         self.assertEqual(page["topics"], [dict(id=7, name="Class 7")])
         page = await self.tasks.dispatch("topics", dict(peer="source", query="2099"))

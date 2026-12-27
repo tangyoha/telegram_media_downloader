@@ -8,6 +8,7 @@ from collections import OrderedDict
 from itertools import count
 from secrets import randbelow
 from time import monotonic
+from weakref import WeakValueDictionary
 
 from utils.format import validate_title
 
@@ -83,7 +84,8 @@ class ForumTopics:
         self.offsets = count(randbelow(1 << 30) + 1)
         self.folders = OrderedDict()
         self.previews = OrderedDict()
-        self.lock = asyncio.Lock()
+        # One lookup must not hold back another chat or search.
+        self.locks = WeakValueDictionary()
         self.ready = False
 
     def current(self):
@@ -182,17 +184,30 @@ class ForumTopics:
         for key in tuple(self._chain(scope)):
             del self.pages[key]
 
+    async def _fetch(self, chat, query, cursor, topic):
+        fetch = getattr(getattr(self.client, "engine", None), "forum_topics", None)
+        if not fetch:
+            raise NotImplementedError
+        try:
+            return await asyncio.wait_for(
+                fetch(
+                    chat,
+                    query=query,
+                    cursor=cursor,
+                    limit=100,
+                    ids=[topic] if topic else None,
+                ),
+                timeout=10,
+            )
+        except TimeoutError:
+            raise ValueError("timeout") from None
+
     async def page(self, chat, query="", offset=0, *, topic=None):
         """Expose numeric offsets only for cursors returned by this account."""
-        # Bare numbers are also valid titles. Look up the exact ID separately
-        # from Telegram's text search and keep the latter's cursor unchanged.
-        exact = None
-        if not offset and re.fullmatch(r"[0-9]+", query) and 0 < int(query) < 2**31:
-            exact = await self.page(chat, topic=int(query))
-        async with self.lock:
+        scope = (chat, query, topic)
+        async with self.locks.setdefault(scope, asyncio.Lock()):
             if not self.current():
                 raise ValueError("user_session_closed")
-            scope = (chat, query, topic)
             key = (*scope, offset)
             cached = self.pages.get(key)
             if cached and cached[0] > monotonic():
@@ -219,26 +234,26 @@ class ForumTopics:
             rows = []
             next_cursor = None
             limited = False
-            fetch = getattr(getattr(self.client, "engine", None), "forum_topics", None)
+            problem = None
+            lookups = []
+            # Bare numbers are also valid titles. Look up the exact ID separately
+            # from Telegram's text search and keep the latter's cursor unchanged.
+            if not offset and re.fullmatch(r"[0-9]+", query) and 0 < int(query) < 2**31:
+                lookups.append(self.page(chat, topic=int(query)))
+            lookups.append(self._fetch(chat, query, cursor, topic))
+            *exact, result = await asyncio.gather(*lookups, return_exceptions=True)
+            exact = exact[0] if exact else None
+            if isinstance(exact, BaseException):
+                raise exact
             try:
-                if not fetch:
-                    raise NotImplementedError
-                result = await asyncio.wait_for(
-                    fetch(
-                        chat,
-                        query=query,
-                        cursor=cursor,
-                        limit=100,
-                        ids=[topic] if topic else None,
-                    ),
-                    timeout=10,
-                )
+                if isinstance(result, BaseException):
+                    raise result
                 for entry in result["topics"]:
                     tid, title = entry["id"], entry["title"]
                     if type(tid) is int and 0 < tid < 2**31 and isinstance(title, str):
                         rows.append((tid, _title(title) or f"Topic_{tid}"))
                 next_cursor = result.get("next") if not topic else None
-            except Exception:
+            except Exception as exc:
                 if offset:
                     # The picker retries from page zero. Never reuse a failed
                     # cursor or substitute cached names for a continuation.
@@ -246,7 +261,10 @@ class ForumTopics:
                     raise
                 # A forum may still have downloadable messages after a topic
                 # was deleted, or when Telegram denies the list request.
+                from module.user_client import user_problem
+
                 limited = True
+                problem = user_problem(exc)
                 rows = [
                     (tid, name)
                     for (peer, tid), (_, name) in self.names.items()
@@ -258,6 +276,7 @@ class ForumTopics:
                 raise ValueError("user_session_closed")
             if exact:
                 limited |= exact["limited"]
+                problem = problem or exact["problem"]
                 if exact["topics"]:
                     included_id = exact["topics"][0]["id"]
             if included_id:
@@ -276,6 +295,7 @@ class ForumTopics:
                 more=bool(next_cursor),
                 offset=next(self.offsets) if next_cursor else 0,
                 limited=limited,
+                problem=problem,
             )
             self._put(self.pages, key, (expiry, result, next_cursor, included_id), 64)
             return result

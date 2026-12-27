@@ -5,6 +5,7 @@ import logging
 import os
 import shutil
 import signal
+import sqlite3
 import threading
 import stat
 import sys
@@ -18,6 +19,7 @@ from module.pyrogram_compat import pyrogram
 from loguru import logger
 from pyrogram.types import Audio, Document, Photo, Video, VideoNote, Voice
 from rich.logging import RichHandler
+from ruamel.yaml.error import YAMLError
 
 from module.app import Application, ChatDownloadConfig, DownloadStatus, TaskNode
 from module.config_yaml import ConfigError
@@ -61,6 +63,7 @@ app = Application(CONFIG_NAME, DATA_FILE_NAME, APPLICATION_NAME)
 queue: asyncio.Queue = asyncio.Queue(maxsize=100)
 RETRY_TIME_OUT = 3
 BOT_FLOOD_WAITS = (pyrogram.errors.FloodWait, pyrogram.errors.FloodPremiumWait)
+BOT_RETRY_DELAY = 30
 
 logging.getLogger("pyrogram.session.session").addFilter(LogFilter())
 logging.getLogger("pyrogram.client").addFilter(LogFilter())
@@ -748,12 +751,17 @@ async def download_chat_task(
     source=None,
 ):
     """Download all task"""
-    if node.bot:
-        source = await client.get_chat(node.chat_id)
-    else:
-        # Web already checked and pinned the exact source before launching.
-        if source is None:
-            source = await client.configured_chat(node.chat_id, "source")
+    # Web already checked and pinned the exact source before launching.
+    if node.bot or source is None:
+        node.looking_up = True
+        try:
+            source = await (
+                client.get_chat(node.chat_id) if node.bot
+                else client.configured_chat(node.chat_id, "source")
+            )
+        finally:
+            node.looking_up = False
+    if not node.bot:
         if node.source_id is not None and source.id != node.source_id:
             raise ValueError("wrong_peer")
         node.has_protected_content = source.has_protected_content
@@ -866,6 +874,44 @@ async def start_server(client: pyrogram.Client):
     await client.start()
 
 
+def _bot_may_connect_later(exc):
+    """Pyrogram reports a dropped connection in many ways, even as a KeyError."""
+    if isinstance(exc, pyrogram.errors.RPCError):
+        return isinstance(exc, (
+            *BOT_FLOOD_WAITS,
+            pyrogram.errors.InternalServerError, pyrogram.errors.ServiceUnavailable,
+        ))
+    # Settings and local files stay wrong until someone corrects them.
+    return not isinstance(exc, (ValueError, YAMLError, sqlite3.Error)) and not getattr(
+        exc, "filename", None
+    )
+
+
+async def connect_bot(client, controller):
+    """The Web page stays usable while the Bot connects, and says when it cannot."""
+    controller.bot_since = time.monotonic()
+    while app.is_running:
+        try:
+            await start_download_bot(app, client, add_download_task, download_chat_task)
+        except Exception as exc:
+            reason = user_problem(exc)
+            try:
+                await stop_download_bot()
+            except Exception as error:
+                logger.debug("Bot cleanup failed ({})", type(error).__name__)
+            if not _bot_may_connect_later(exc):
+                controller.bot_error = reason
+                logger.error("Bot did not start ({})", reason)
+                return
+            wait = getattr(exc, "value", None)
+            delay = max(BOT_RETRY_DELAY, wait) if isinstance(wait, int) else BOT_RETRY_DELAY
+            logger.warning("Bot is not connected ({}). Next attempt in {} s", reason, delay)
+            await asyncio.sleep(delay)
+        else:
+            controller.bot_since = None
+            return
+
+
 async def _cancel_tasks(tasks):
     for task in tasks:
         task.cancel()
@@ -961,14 +1007,16 @@ def main():
             app.task_registry = TaskRegistry(
                 app, client, add_download_task, download_chat_task
             )
-        if app.bot_token:
+        if web:
+            _run_tracked(app.task_registry.start(), control_tasks)
+            web.controller.ready(app.task_registry)
+            if app.bot_token:
+                control_tasks.append(app.loop.create_task(connect_bot(client, web.controller)))
+        elif app.bot_token:
             _run_tracked(
                 start_download_bot(app, client, add_download_task, download_chat_task),
                 control_tasks,
             )
-        if web:
-            _run_tracked(app.task_registry.start(), control_tasks)
-            web.controller.ready(app.task_registry)
         ready = True
         producer = app.loop.create_task(download_all_chat(client))
         control_tasks.append(producer)

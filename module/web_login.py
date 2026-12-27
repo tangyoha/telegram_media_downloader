@@ -66,6 +66,10 @@ TRANSIENT = {
 }
 
 
+# Connecting usually takes a few seconds. Do not alarm anyone before this.
+BOT_PATIENCE = 10
+
+
 class Controller:
     def __init__(self, app, *, pipe_factory=_pipe):
         self.app = app
@@ -83,6 +87,15 @@ class Controller:
         self.registry = None
         self.watch = None
         self.commit_error = None
+        self.bot_since = None
+        self.bot_error = None
+
+    def bot_status(self):
+        if self.bot_error:
+            return "failed"
+        if self.bot_since is not None and time.monotonic() - self.bot_since > BOT_PATIENCE:
+            return "connecting"
+        return None
 
     async def connect(self, client):
         """Open the bound journal and probe the profile before allowing an attempt."""
@@ -137,6 +150,8 @@ class Controller:
             "error": self.error,
             "account": self.account,
             "restart": self.restart,
+            "bot": self.bot_status(),
+            "botError": self.bot_error,
             "retryAfter": max(0, math.ceil(self.flood_until - now)),
             "phoneAfter": max(0, math.ceil(self.next_phone - now)),
         }

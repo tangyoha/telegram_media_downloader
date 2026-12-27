@@ -329,6 +329,8 @@ class Job:
             version=self.version,
             kind=self.kind,
             state=state,
+            # Shown in place of the waiting text. It is not a state of its own.
+            lookingUp=n.looking_up and state in ("waiting", "active"),
             actions=self.actions(state),
             error=failure or self.notice or ("stats_unavailable" if self.incomplete_stats else None),
             from_=self.source,
@@ -582,6 +584,7 @@ class TaskRegistry:
             await n.wait_resume()
             if stopped():
                 return
+            n.looking_up = True
             if src is None:
                 if job.unstarted_name:
                     src = await self._lookup_name(job, producer=True)
@@ -607,6 +610,7 @@ class TaskRegistry:
                 if job.scope == "channel":
                     rule = ChatDownloadConfig()
                     rule.download_filter = job.expression
+                    n.looking_up = False
                     await self.scan(self.client, rule, n, source=src)
                     return
                 if job.recovered and job.expression:
@@ -633,6 +637,7 @@ class TaskRegistry:
                     await single_caption(self.client, self.app, n, message, job.expression)
                     if stopped():
                         return
+                n.looking_up = False
                 if not single_allowed(self.app, n, message, job.expression):
                     n.is_running = True
                     job.finish_download()
@@ -661,6 +666,7 @@ class TaskRegistry:
                     self.listeners.register(n, cursor)
                     n.is_running = True
                 return
+            n.looking_up = False
             await forward_range(self.client, self.app, n, src, n.listener_mode)
             if n.is_stop_transmission:
                 return
@@ -688,6 +694,8 @@ class TaskRegistry:
                 except WebError as blocked:
                     job.error = blocked.code
             job.finish_download()
+        finally:
+            n.looking_up = False
 
     def _filter(self, value):
         if not isinstance(value, str) or len(value) > 2048 or any(ord(c) < 32 for c in value):
