@@ -160,13 +160,13 @@ Albums are handled as a group. A known member that cannot be read holds its albu
 
 Each task counts unanswered sends per source message. Waiting for a lock, encoding errors and cancellation before dispatch cost no attempts. A definite rate limit, non-send or rejection for this request returns only its own attempt. The cooldown still applies. A crash or broken pipe after the intent commits counts as an uncertain attempt even if Telegram may never have seen it. Retries reuse the original random IDs but duplicates remain possible. After three uncertain attempts the message stops retrying. Confirmed album members are skipped.
 
-**Review stopped sends**　Stop the application, back up `sessions` and run the read-only command below with the matching Python installation. Check the account, source, destination, topic and each member at the destination. Keep the chat IDs in the output private.
+**Review stopped sends**　Stop the application, back up `sessions` and run the read-only command below with the matching Python installation. In standalone builds, replace `python -m module.recover_sends` with `./tdl --recover-sends` and `python -m tmd_grammers.reconcile` with `./tdl --reconcile-delivery`. Use `./tdl.exe` on Windows. Check the account, source, destination, topic and each member at the destination. Use `bot_id` and `owner_id` to distinguish Bot listeners on the same route. Keep the chat IDs in the output private.
 
 ```console
 python -m module.recover_sends sessions/user-v2.db
 ```
 
-- If all members arrived, record their actual destination IDs in `members` order with `python -m tmd_grammers.reconcile sessions/user-v2.db --operation OP --confirmed 5008 5009`. Supply just one ID for a single message. The task clears them on restart.
+- For `pending`, `unknown` or `rejected` operations where all members arrived, record their actual destination IDs in `members` order with `python -m tmd_grammers.reconcile sessions/user-v2.db --operation OP --confirmed 5008 5009`. Supply just one ID for a single message. Confirmed members clear automatically on restart. Leave delivered entries with no operation or with state `ready` stopped. Never mark them absent.
 - Only if no member arrived, replace `TASK` and `OP` in the command below with `task` and `operation` from the same row. This restores only the selected task's members at the limit. Retrying waits until restart. Check other tasks separately, including records previously marked `manually_verified_absent`.
 - For an old `untracked` entry without an operation, replace `--operation OP` with `--message 8` for the single verified source ID 8. For `rejected`, fix the cause first. After verifying absence, run `python -m tmd_grammers.reconcile sessions/user-v2.db --operation OP --verified-absent` before restoring the task.
 - Leave partial, conflicting, withdrawn or uncertain results intact. Do not edit the database by hand.

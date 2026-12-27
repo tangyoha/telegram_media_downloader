@@ -160,13 +160,13 @@ v3.0.3 的引擎会把新的文件校验和归属回执放在下载根目录的 
 
 发送次数按任务、按源消息计算。排队、编码失败和发送前取消不计次。本次请求明确返回限流、未发出或拒绝时，程序退回本次，保留之前结果不明的次数。限流仍要等待冷却。提交发送记录后如果进程退出或管道断开，即使消息可能还没到 Telegram，也会保守计一次。重试沿用原随机号，仍可能重复。连续或累计三次结果不明后，这条消息停止自动发送。相册里已确认的成员不会再发。
 
-**核对停止重试的消息**　先停程序，备份 `sessions`，再用配套的 Python 环境执行下面的只读命令。检查账号、来源、目标、话题和每个成员在目标端的实际结果。不要公开输出里的聊天 ID。
+**核对停止重试的消息**　先停程序，备份 `sessions`，再用配套的 Python 环境执行下面的只读命令。独立版可把 `python -m module.recover_sends` 换成 `./tdl --recover-sends`，把 `python -m tmd_grammers.reconcile` 换成 `./tdl --reconcile-delivery`。Windows 使用 `./tdl.exe`。检查账号、来源、目标、话题和每个成员在目标端的实际结果。同一路由有多个 Bot 监听时，核对 `bot_id` 和 `owner_id`。不要公开输出里的聊天 ID。
 
 ```console
 python -m module.recover_sends sessions/user-v2.db
 ```
 
-- 已全部送达时，用 `python -m tmd_grammers.reconcile sessions/user-v2.db --operation OP --confirmed 5008 5009` 登记真实目标消息 ID。按照 `members` 的顺序逐个填写，单条只填一个。重启后程序自动结清。
+- 若状态为 `pending`、`unknown` 或 `rejected`，并且全部成员已送达，用 `python -m tmd_grammers.reconcile sessions/user-v2.db --operation OP --confirmed 5008 5009` 登记真实目标消息 ID。按照 `members` 的顺序逐个填写，单条只填一个。重启后程序自动结清。`confirmed` 会自动结清。已送达但没有操作号或仍为 `ready` 时，保留停止状态，勿按未送达处理。
 - 确认整组都没送达时，把下面命令中的 `TASK` 和 `OP` 换成同一条记录的 `task` 和 `operation`。这一步只恢复该任务中已达上限的成员，重启后才会重试。同一目标的其他任务需单独核对。旧版已经标为 `manually_verified_absent` 的记录也要选定任务。
 - 老版本若只有次数、没有操作号，且显示 `untracked`，核对后可用 `--message 8` 替换 `--operation OP`，其中 8 是单条源消息 ID。若显示 `rejected`，先排除拒发原因，确认未送达后执行 `python -m tmd_grammers.reconcile sessions/user-v2.db --operation OP --verified-absent`，再恢复任务。
 - 部分送达、回执异常、已拆分待核对的成员或结果不确定时，保留记录，勿强制重试。不要手工修改数据库。

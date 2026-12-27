@@ -1021,13 +1021,24 @@ def main():
 
 
 def cli():
+    if sys.argv[1:2] == ["--recover-sends"]:
+        from module.recover_sends import main as recover
+
+        return recover(sys.argv[2:])
+    if sys.argv[1:2] == ["--reconcile-delivery"]:
+        from tmd_grammers.reconcile import main as reconcile
+
+        return reconcile(sys.argv[2:])
     if sys.argv[1:] in (["--check-runtime"], ["--check-runtime", "--volumes"]):
         from module.runtime_check import check
 
         check(volumes="--volumes" in sys.argv)
         return
     if sys.argv[1:]:
-        raise SystemExit("Usage: media_downloader.py [--check-runtime [--volumes]]")
+        raise SystemExit(
+            "Usage: media_downloader.py [--check-runtime [--volumes] | "
+            "--recover-sends DATABASE ... | --reconcile-delivery DATABASE ...]"
+        )
     try:
         first_run.prepare(
             Path.cwd(), Path(CONFIG_NAME).absolute().parent, os.environ, desktop=_DESKTOP

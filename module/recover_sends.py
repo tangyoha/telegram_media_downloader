@@ -7,23 +7,29 @@ import sqlite3
 from contextlib import closing
 from pathlib import Path
 
-from tmd_grammers import Journal, UserError
-from tmd_grammers.reconcile import inspect_delivery
-
 from module.progress import MAX_SENDS
 
+try:
+    from tmd_grammers import Journal, UserError
+    from tmd_grammers.reconcile import inspect_delivery
+except ImportError:
+    raise SystemExit("Install the matching TMD engine wheel before reviewing sends.") from None
 
-def _route(task):
+
+def _parse_task(task):
     """Only saved senders have a recoverable route. None of them reply to a message."""
     try:
         parts = json.loads(task)
     except (TypeError, ValueError):
         return None
+    identity = {}
     match parts:
         case [account, "web", owner, source, target] if owner == account:
             topic = 0
-        case [account, "bot", int(), int(), source, target, topic]:
-            pass
+        case [account, "bot", bot, owner, source, target, topic]:
+            if type(bot) is not int or type(owner) is not int or bot <= 0 or owner <= 0:
+                return None
+            identity.update(bot_id=bot, owner_id=owner)
         case [account, "config", str(), source, target, topic]:
             pass
         case _:
@@ -33,7 +39,8 @@ def _route(task):
         or account <= 0 or not source or not target or topic == 1 or not 0 <= topic < 2**31
     ):
         return None
-    return dict(account=account, source=source, target=target, topic=topic or None)
+    route = dict(account=account, source=source, target=target, topic=topic or None)
+    return route, dict(kind=parts[1], **identity)
 
 
 def _stopped(db, *, token=None):
@@ -46,23 +53,30 @@ def _stopped(db, *, token=None):
         digest = hashlib.sha256(task.encode()).hexdigest()
         if token is not None and token != digest:
             continue
-        route = _route(task)
-        if route and (entry := inspect_delivery(db, **route, message=mid)):
-            yield task, dict(task=digest, kind=json.loads(task)[1], message=mid, sends=sends, **route, **entry)
+        if not (parsed := _parse_task(task)):
+            continue
+        route, identity = parsed
+        if entry := inspect_delivery(db, **route, message=mid):
+            yield task, dict(task=digest, message=mid, sends=sends, **identity, **route, **entry)
+
+
+def _selection(db, args):
+    selected = [
+        (task, row) for task, row in _stopped(db, token=args.task)
+        if row["operation"] == args.operation and (args.operation is not None or row["message"] == args.message)
+    ]
+    if not selected:
+        raise UserError("no_matching_send")
+    return selected
 
 
 def _restore(journal, args):
     db = journal.db
     with journal.recovery() as decide:
-        selected = [
-            (task, row) for task, row in _stopped(db, token=args.task)
-            if row["operation"] == args.operation and (args.operation or row["message"] == args.message)
-        ]
-        if not selected:
-            raise UserError("no_matching_send")
+        selected = _selection(db, args)
         task, first = selected[0]
         members = first["members"]
-        route = _route(task)
+        route, _ = _parse_task(task)
         for mid in members:
             row = inspect_delivery(db, **route, message=mid)
             if (
@@ -92,7 +106,7 @@ def _restore(journal, args):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("database", type=Path)
     parser.add_argument("--task", help="Task identifier from the read-only listing")
     group = parser.add_mutually_exclusive_group()
@@ -106,14 +120,18 @@ def main(argv=None):
     if writing and not (args.task and (args.operation or args.message) and args.verified_absent):
         parser.error("Pair --task and --operation (or --message) with --verified-absent")
     try:
-        if writing:
-            with closing(Journal(args.database)) as journal:
-                print(json.dumps(dict(restored=_restore(journal, args))))
-        else:
-            with closing(sqlite3.connect(args.database.resolve().as_uri() + "?mode=ro", uri=True)) as db:
-                db.execute("BEGIN")
+        # Journal's constructor initializes its tables. Even an attempted
+        # repair must not turn an unrelated SQLite file into a journal.
+        uri = args.database.resolve().as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True)) as db:
+            db.execute("BEGIN")
+            if not writing:
                 for _, row in _stopped(db):
                     print(json.dumps(row))
+                return
+            _selection(db, args)
+        with closing(Journal(args.database)) as journal:
+            print(json.dumps(dict(restored=_restore(journal, args))))
     except UserError as exc:
         parser.error(str(exc))
     except (OSError, sqlite3.Error) as exc:

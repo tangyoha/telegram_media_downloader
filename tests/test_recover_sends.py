@@ -213,3 +213,60 @@ class RecoverSends(unittest.TestCase):
         self.journal.close()
         with patch.object(Journal, "__init__", side_effect=AssertionError("opened writable journal")):
             self.assertEqual(len(self.command()), 2)
+
+    def test_verified_absent_requires_the_full_option_name(self):
+        token = self.command()[0]["task"]
+        self.journal.close()
+        self.command("--task", token, "--message", "8", "--v", error="--v")
+        self.assertEqual(self.counts(), [(8, 3), (9, 3)])
+
+    def test_bot_operators_sharing_a_destination_can_identify_their_own_task(self):
+        key = self.send(8, topic=42)
+        tasks = [task_key(41, "bot", 10, owner, -40, -93, 42) for owner in (45, 46)]
+        for task in tasks:
+            self.stalled(task, 8)
+        listing = {(row["bot_id"], row["owner_id"]): row for row in self.command() if row["kind"] == "bot"}
+        self.assertEqual(set(listing), {(10, 45), (10, 46)})
+        self.journal.close()
+        self.recover(listing[10, 45]["task"], key)
+        self.assertEqual(self.counts(tasks[0]), [(8, 0)])
+        self.assertEqual(self.counts(tasks[1]), [(8, 3)])
+
+    def test_malformed_evidence_survives_the_full_unknown_budget(self):
+        key = self.send(8, 9, receipt=[50])
+        for _ in range(2):
+            self.assertEqual(self.send(8, 9), key)
+        self.journal.close()
+        listing = self.command()
+        self.assertTrue(all(row["conflict"] for row in listing))
+        self.recover(listing[0]["task"], key, error="receipt_conflict")
+        self.assertEqual(self.counts(), [(8, 3), (9, 3)])
+        self.assertEqual(self.read("SELECT remote_id FROM receipt_evidence"), [(50,)])
+
+    def test_desktop_entrypoints_work_without_starting_the_application(self):
+        import media_downloader as md
+
+        key = self.send(8)
+        self.journal.close()
+        with (
+            patch.object(md.first_run, "prepare", side_effect=AssertionError("tried to launch")),
+            patch.object(md, "main", side_effect=AssertionError("tried to connect")),
+            patch("sys.argv", ["tdl", "--recover-sends", str(self.path)]),
+            redirect_stdout(io.StringIO()) as output,
+        ):
+            md.cli()
+            rows = [json.loads(line) for line in output.getvalue().splitlines()]
+            self.assertEqual([row["message"] for row in rows], [8, 9])
+            self.assertEqual(self.counts(), [(8, 3), (9, 3)])
+            with patch("sys.argv", ["tdl", "--reconcile-delivery", str(self.path),
+                                    "--operation", key, "--confirmed", "5008"]):
+                md.cli()
+        self.assertEqual(self.read("SELECT remote_id FROM members"), [(5008,)])
+
+    def test_an_unrelated_database_is_not_initialized_as_a_journal(self):
+        self.journal.close()
+        self.path = self.path.with_name("other.db")
+        self.read("CREATE TABLE unrelated(value)")
+        before = self.path.read_bytes()
+        self.command("--task", "bad", "--message", "8", "--verified-absent", error="no_matching_send")
+        self.assertEqual(self.path.read_bytes(), before)
