@@ -135,6 +135,11 @@ test('pointer feedback, focus return and reduced motion', async ({ page }) => {
   await expect(page.getByRole('dialog')).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(create).toBeFocused();
+  // Only Tab draws the focus ring. A click followed by Escape must not.
+  await expect(create).toHaveCSS('outline-style', 'none');
+  await page.keyboard.press('Shift+Tab');
+  await page.keyboard.press('Tab');
+  await expect(create).toBeFocused();
   await expect(create).toHaveCSS('outline-style', 'solid');
   await expect(create).toHaveCSS('transition-duration', '0s');
 

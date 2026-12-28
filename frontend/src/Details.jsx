@@ -1,10 +1,12 @@
 import React, { useState, useEffect } from 'react';
-import { X, Trash2, Square, ChevronDown, ArrowDown, Clock3, ChevronRight } from 'lucide-react';
+import { X, Trash2, Square, ChevronDown, ArrowDown, Clock3, ChevronRight, RotateCw } from 'lucide-react';
 import { IconButton, Confirm, ErrorLine } from './Controls';
-import { actionFor, onlySkipped, pendingVerification } from './jobs';
+import { actionFor, idle, isScan, noData, onlySkipped, openTotal, pendingVerification } from './jobs';
 import { useI18n } from './I18n';
 import { FileArt, FileName, Track, Status, actionIcon } from './Parts';
 import { DownloadResults, PendingRetry } from './DownloadHistory';
+import { edges } from './motion';
+import { BusyButton } from './Waiting';
 function Row({ k, children }) {
   return (
     <div>
@@ -22,12 +24,12 @@ export default function Details({
   proxy,
   ready,
   feedback,
-  busy,
   clearError,
   onPrefill,
 }) {
   const {
     t,
+    describe,
     describeJob,
     jobs: {
       actions,
@@ -35,7 +37,7 @@ export default function Details({
       sourceLabels,
       percent,
       pair,
-      speed,
+      pace,
       bytes,
       remaining,
       deliveryLabel,
@@ -45,12 +47,19 @@ export default function Details({
   } = useI18n();
 
   const [confirm, ask] = useState(null);
+  // A failed action explains itself here and offers the same action again.
+  const again = j.issue?.action;
+  const problem = j.issue ? describe(j.issue.error) : feedback;
+  const busy = !!j.waitingFor;
   const file = j.kind === 'download',
     listen = j.kind === 'listen',
     pending = pendingVerification(j),
     note = progressNote(j),
-    active = j.state === 'active';
-  const action = actionFor(j),
+    active = j.state === 'active',
+    scan = isScan(j),
+    open = openTotal(j),
+    still = active && idle(j, held);
+  const action = again === 'pause' || again === 'resume' ? again : actionFor(j),
     Action = actionIcon[action];
   const remove = j.actions.includes('remove');
   const actionLabel = (action) =>
@@ -68,7 +77,7 @@ export default function Details({
     'invalid_proxy',
     'proxy_credentials_required',
   ].includes(j.error);
-  const showProgress = file && j.total > 0 && !onlySkipped(j) && (j.state !== 'waiting' || j.done > 0);
+  const showProgress = file && !open && j.total > 0 && !onlySkipped(j) && (j.state !== 'waiting' || j.done > 0);
   const history = file && j.history && j.results;
   const metadata = (
     <>
@@ -77,7 +86,7 @@ export default function Details({
       {!listen && j.msg > 0 && (
         <Row k={t('details.message')}>
           #{j.msg}
-          {j.end && j.msg !== j.end ? ' – #' + j.end : ''}
+          {j.end && j.msg !== j.end ? ' – #' + j.end : scan && !j.end ? ' – …' : ''}
         </Row>
       )}
       {file ? (
@@ -116,15 +125,15 @@ export default function Details({
         <h2 tabIndex={-1}>{t(history ? 'records.title' : 'details.title')}</h2>
         <IconButton label={t('details.close')} icon={X} onClick={close} />
       </header>
-      <div className="detail-scroll" data-base-ui-swipe-ignore="" tabIndex={0}>
+      <div className="detail-scroll" ref={edges} data-base-ui-swipe-ignore="" tabIndex={0}>
         <div className="detail-id">
           <FileArt job={j} />
           <div>
-            <h3>{file && j.name ? <FileName name={title(j)} /> : title(j)}</h3>
+            <h3>{file && !scan && j.name ? <FileName name={title(j)} /> : title(j)}</h3>
             {history ? (
               <div className="rec-source">
                 <Status job={j} />
-                <span>{j.channel}</span>
+                <span>{scan ? t('tasks.channel') : j.channel}</span>
               </div>
             ) : (
               <Status job={j} />
@@ -132,10 +141,10 @@ export default function Details({
           </div>
         </div>
         {!history && <PendingRetry job={j} />}
-        {(j.error || (feedback && !confirm && !mobile)) && (
+        {(j.error || (problem && !confirm)) && (
           <div className="detail-error">
-            <ErrorLine>{(!confirm && !mobile && feedback) || describeJob(j)}</ErrorLine>
-            {checkProxy && !feedback && (
+            <ErrorLine>{(!confirm && problem) || describeJob(j)}</ErrorLine>
+            {checkProxy && !problem && (
               <button className="link-btn" onClick={proxy}>
                 {t('details.proxy')}
                 <ChevronRight size={15} />
@@ -150,14 +159,19 @@ export default function Details({
               {showProgress && <b>{percent(j)}</b>}
               {!file && j.skipped > 0 && <span>{t('tasks.skipped', { n: j.skipped })}</span>}
             </div>
-            {showProgress && <Track job={j} />}
+            {showProgress && <Track job={still ? { ...j, state: 'paused' } : j} open={noData(j) && !note && !still} />}
+            {file && active && !showProgress && !still && <Track job={j} open />}
+            {open && active && j.name && <p className="scan-file" title={j.name}>{j.name}</p>}
+            {file && !open && j.files > 1 && (
+              <p>{t('tasks.files', { done: j.completed, total: j.files })}</p>
+            )}
             {file && active && !note && (
               <div className="meter-extra">
                 <span>
                   <ArrowDown size={15} />
-                  {speed(j.rate)}
+                  {pace(j, held)}
                 </span>
-                {j.rate > 0 && j.total > j.done && (
+                {!open && j.rate > 0 && j.total > j.done && (
                   <span>
                     <Clock3 size={14} />
                     {t('eta.left', { time: remaining(j) })}
@@ -165,6 +179,7 @@ export default function Details({
                 )}
               </div>
             )}
+            {open && active && <p>{t('details.openTotal')}</p>}
             {file && j.state === 'waiting' && !note && <p>{t('details.wait')}</p>}
             {file && pending && <p>{t('details.verify')}</p>}
             {note && <p>{note}</p>}
@@ -191,7 +206,7 @@ export default function Details({
             {history && metadata}
             {file && (
               <Row k={t('details.files')}>
-                {j.completed} / {j.files}
+                {open ? j.completed : j.completed + ' / ' + j.files}
               </Row>
             )}
             <Row k={t('details.retries')}>{t('details.retryCount', { n: j.tries })}</Row>
@@ -220,10 +235,15 @@ export default function Details({
           <span className="owner-token">{t('details.owner', { source: sourceLabels[j.from] })}</span>
         )}
         {action ? (
-          <button className="btn primary" disabled={!ready} onClick={() => change(j, action)}>
-            <Action size={16} />
-            {actions[action]}
-          </button>
+          <BusyButton
+            className="btn primary"
+            icon={again === action ? RotateCw : Action}
+            busy={j.waitingFor === 'retry'}
+            disabled={!ready}
+            onClick={() => change(j, action)}
+          >
+            {again === action ? t('common.retry') : actions[action]}
+          </BusyButton>
         ) : (
           <button className="btn plain" onClick={close}>
             {t('common.close')}
@@ -241,7 +261,9 @@ export default function Details({
           }
           label={actionLabel(confirm.action)}
           danger
-          disabled={!ready || !valid}
+          icon={confirm.action === 'remove' ? Trash2 : Square}
+          busy={busy}
+          disabled={!busy && (!ready || !valid)}
           close={() => {
             if (!busy) {
               ask(null);
@@ -261,7 +283,7 @@ export default function Details({
               ? t('details.keepSent')
               : t('details.keepDone')}
           <ErrorLine>
-            {!valid ? t('details.changed') : feedback || (!ready && !busy && t('details.sync'))}
+            {busy ? null : !valid ? t('details.changed') : problem || (!ready && t('details.sync'))}
           </ErrorLine>
         </Confirm>
       )}

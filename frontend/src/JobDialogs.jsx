@@ -1,6 +1,6 @@
 import { useI18n, Message } from './I18n';
 import React, { useState, useRef } from 'react';
-import { Download, Forward, Radio, RadioTower, MessageSquareText } from 'lucide-react';
+import { Download, Forward, Radio, RadioTower, MessageSquareText, Plus, ArrowRight } from 'lucide-react';
 import { Combo, Modal, Confirm, TextField, ErrorLine } from './Controls';
 import { requestKey } from './api';
 import { hasTopicRule, isMessageId } from './filterRules';
@@ -8,6 +8,7 @@ import { parseMessageLink, peerOK } from './settingsModel';
 import { FilterField, summary } from './DownloadFilter';
 import { TaskTopics, useTopics } from './TopicPicker';
 import { archiveDefaults } from './ArchiveEditor';
+import { BusyButton } from './Waiting';
 
 const kinds = [
   ['download', 'kind.newDownload', Download],
@@ -27,7 +28,7 @@ export function NewTask({
 }) {
   const { t } = useI18n();
 
-  const [kind, pick] = useState(prefill || initial === 'all' ? 'download' : initial),
+  const [kind, pick] = useState(prefill?.kind || (prefill || initial === 'all' ? 'download' : initial)),
     [full, setFull] = useState(prefill?.range === 'channel'),
     [filter, setFilter] = useState(prefill?.filter || ''),
     [archiveChoice, setArchiveChoice] = useState({ peer: prefill?.peer, value: prefill?.archive }),
@@ -41,6 +42,10 @@ export function NewTask({
     [tried, mark] = useState(false),
     [confirm, ask] = useState(false);
   const last = useRef(null);
+  // The question stays open while its answer is on the way. A failure returns to the form.
+  const asked = useRef(false);
+  if (asked.current && !submitting && confirm && feedback) ask(false);
+  asked.current = submitting;
   const d = kind === 'download',
     whole = d && full,
     live = kind === 'listen';
@@ -96,7 +101,6 @@ export function NewTask({
               : '';
   const send = () => {
     if (busy || issue || (d && stale)) return;
-    ask(false);
     const body = whole
       ? { kind, peer: value, range: 'channel', confirm: true }
       : parsed
@@ -133,9 +137,15 @@ export function NewTask({
           <button className="btn plain" onClick={close} disabled={submitting}>
             {t('common.cancel')}
           </button>
-          <button className="btn primary" disabled={busy} onClick={submit}>
+          <BusyButton
+            className="btn primary"
+            icon={d ? Plus : ArrowRight}
+            busy={submitting}
+            disabled={busy && !submitting}
+            onClick={submit}
+          >
             {d ? t('create.submit') : t('create.review')}
-          </button>
+          </BusyButton>
         </>
       }
     >
@@ -272,9 +282,11 @@ export function NewTask({
         <Confirm
           title={t('filter.checkAll')}
           label={t('filter.start')}
+          icon={Download}
+          busy={submitting}
           close={() => ask(false)}
           confirm={send}
-          disabled={busy}
+          disabled={busy && !submitting}
         >
           <Message id="filter.checkBody" values={{ source: <bdi>{value}</bdi> }} />
           <p className="df-confirm">{summary(filter, t, topics)}</p>
@@ -291,8 +303,10 @@ export function NewTask({
           title={live ? t('create.askListen') : t('create.askForward')}
           close={() => ask(false)}
           label={live ? t('create.listen') : t('create.forward')}
+          icon={live ? Radio : Forward}
+          busy={submitting}
           confirm={send}
-          disabled={busy}
+          disabled={busy && !submitting}
         >
           <Message
             id={

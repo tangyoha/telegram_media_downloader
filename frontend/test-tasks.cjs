@@ -174,16 +174,19 @@ module.exports = async function taskEdges({ page, visible, snap, languages }) {
   assert.deepEqual(writes.pop(), { id: 'live', version: 12, action: 'remove' });
   tasks.paused = true;
   await sync();
+  // Pause and resume answer in the row itself, before the server does.
+  release = hold();
   await btn('暂停 · image.iso').click();
-  const undo = btn('继续刚才暂停的任务');
-  await undo.waitFor();
-  await languages.paused();
+  await btn('继续 · image.iso').waitFor();
+  assert.equal(await ui('.notice.shown').count(), 0, 'the row itself is the answer');
+  release();
+  await synced();
   await ui('.paused-alert')
     .getByText(/下载队列已暂停/)
     .waitFor();
-  await undo.click();
+  await btn('继续 · image.iso').click();
   await synced();
-  await page.getByText('任务已恢复，下载队列仍暂停', { exact: true }).waitFor();
+  await page.getByText('任务已恢复，下载队列仍暂停', { exact: true }).last().waitFor();
   await btn('任务详情 · image.iso').click();
   await ui('.details')
     .getByText(/下载队列已暂停/)
@@ -194,11 +197,12 @@ module.exports = async function taskEdges({ page, visible, snap, languages }) {
     { id: 'file', version: 12, action: 'resume' },
   ]);
   await btn('暂停 · image.iso').click();
-  await undo.waitFor();
+  await btn('继续 · image.iso').waitFor();
   file.version += 4; // Another tab resumed and paused the same row.
-  await undo.waitFor({ state: 'hidden', timeout: 3000 });
+  await sync();
   await btn('继续 · image.iso').click();
   await synced();
+  await btn('暂停 · image.iso').waitFor();
   assert.equal(writes.at(-1).version, 20);
   release = hold();
   await visible(false);
@@ -208,25 +212,36 @@ module.exports = async function taskEdges({ page, visible, snap, languages }) {
   assert.ok(await btn('恢复下载队列').isDisabled());
   release();
   await synced();
+  // A refusal puts the row back, says why beside it and offers to try again.
+  reject = true;
+  await btn('暂停 · image.iso').click();
+  await ui('[data-row-id="file"]').getByText(/任务状态已改变/).waitFor();
+  reject = false;
+  await ui('[data-row-id="file"]').getByRole('button', { name: /^再试一次/ }).click();
+  await btn('继续 · image.iso').waitFor();
+  await sync();
+  assert.equal(file.state, 'paused');
+  await btn('继续 · image.iso').click();
+  await btn('暂停 · image.iso').waitFor();
+  await sync();
   tasks.paused = false;
+  await sync();
+  const before = writes.length;
   let abortOnCommit = true;
   page.on('request', (request) => {
     if (abortOnCommit && request.url().endsWith('/tasks/control')) failRead = true;
   });
   await btn('暂停 · image.iso').click();
-  await ui('.network-notice').waitFor();
-  await page.getByText('操作已确认，等待同步').waitFor();
-  assert.ok(await btn('暂停 · image.iso').isDisabled());
+  await ui('.network-notice').filter({ hasText: '操作已确认，等待同步' }).waitFor();
+  // The server has agreed, so the row keeps the result while the list catches up.
+  await btn('继续 · image.iso').waitFor();
   abortOnCommit = failRead = false;
   await synced();
-  assert.equal(await undo.count(), 0);
-  assert.equal(writes.length, 3);
+  await ui('.network-notice').waitFor({ state: 'detached' });
+  assert.equal(writes.length, before + 1, 'a confirmed action is never repeated');
   await btn('继续 · image.iso').click();
-  await synced();
-  await btn('暂停 · image.iso').click();
-  await undo.waitFor();
+  await btn('暂停 · image.iso').waitFor();
   await sync();
-  assert.equal(await undo.count(), 0);
   Object.assign(file, {
     version: 32,
     state: 'failure',
@@ -264,8 +279,8 @@ module.exports = async function taskEdges({ page, visible, snap, languages }) {
   await sync();
   await btn('检查代理设置').waitFor();
   await btn('重试').click();
-  await page.getByText(/但此任务已不在队列中/).waitFor();
-  assert.equal(await ui('.details').count(), 0);
+  await page.getByText(/但此任务已不在队列中/).last().waitFor();
+  await ui('.details').waitFor({ state: 'detached' });
   Object.assign(file, { name: '', msg: 0, end: 0, actions: [], total: 0, done: 0, rate: 0, from: 'bot' });
   await sync();
   await btn('任务详情 · 频道任务').click();
@@ -321,16 +336,19 @@ module.exports = async function taskEdges({ page, visible, snap, languages }) {
   reject = true;
   await globalPause.click();
   await sheet.getByRole('alert').filter({ hasText: '任务状态已改变' }).waitFor();
-  reject = false;
+  await snap('14a-mobile-refused');
   await btn('关闭概览').click();
   await sheet.waitFor({ state: 'detached' });
-  assert.equal(await ui('.task-error').count(), 0);
+  // Nothing was dealt with yet, so the list takes the message over.
+  await ui('.queue-messages .task-error').waitFor();
   await btn('按状态筛选').click();
-  await globalPause.click();
-  await sheet.getByRole('status').filter({ hasText: '已暂停下载队列' }).waitFor();
+  reject = false;
+  await sheet.locator('.task-error').getByRole('button', { name: '重试' }).click();
+  await sheet.getByRole('button', { name: '恢复下载队列' }).waitFor();
+  await ui('.task-error').waitFor({ state: 'detached' });
   assert.ok(await ui('.notice.shown').isHidden());
   await sheet.getByRole('button', { name: '恢复下载队列' }).click();
-  await sheet.getByRole('status').filter({ hasText: '已恢复下载队列' }).waitFor();
+  await globalPause.waitFor();
   failRead = true;
   await sheet.getByRole('alert').filter({ hasText: '暂时无法连接下载器' }).waitFor();
   assert.ok(await globalPause.isDisabled());
@@ -343,7 +361,7 @@ module.exports = async function taskEdges({ page, visible, snap, languages }) {
   await sync();
   await btn('任务详情 · 频道任务').click();
   await ui('.job-sheet').getByRole('button', { name: '暂停', exact: true }).click();
-  await ui('.job-sheet').getByRole('status').filter({ hasText: '已暂停' }).waitFor();
+  await ui('.job-sheet').getByRole('button', { name: '继续', exact: true }).waitFor();
   await page.keyboard.press('Escape');
   await ui('.job-sheet').waitFor({ state: 'detached' });
   await btn(/任务详情 · News/).click();

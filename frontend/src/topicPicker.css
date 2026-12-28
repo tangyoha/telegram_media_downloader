@@ -280,9 +280,11 @@
   height: 35px;
   flex: none;
 }
-.arc-editor .order-item .icon-btn:last-child:hover:not(:disabled) {
-  color: var(--danger);
-  background: var(--warn-bg);
+@media (hover: hover) {
+  .arc-editor .order-item .icon-btn:last-child:hover:not(:disabled) {
+    color: var(--danger);
+    background: var(--warn-bg);
+  }
 }
 .arc-append {
   display: flex;
@@ -413,7 +415,7 @@
   line-height: 1.4;
 }
 .tp-row input:focus-visible {
-  outline: 2px solid var(--blue);
+  outline: 1.5px solid var(--bright);
   outline-offset: 2px;
 }
 .tp-picker .modal-foot,

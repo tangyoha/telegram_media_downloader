@@ -17,9 +17,11 @@
   color: #405367;
   font-weight: 500;
 }
-.login-head .bare:hover {
-  color: var(--blue);
-  background: var(--wash);
+@media (hover: hover) {
+  .login-head .bare:hover {
+    color: var(--blue);
+    background: var(--wash);
+  }
 }
 .proxy-caption {
   font-size: 0.775rem;
@@ -113,8 +115,10 @@
   margin-top: 31px;
   max-width: 354px;
 }
-.auth-switch:enabled:hover {
-  background: var(--wash);
+@media (hover: hover) {
+  .auth-switch:enabled:hover {
+    background: var(--wash);
+  }
 }
 .auth-switch:disabled {
   color: var(--muted);

@@ -12,6 +12,7 @@ import {
 import { Modal, IconButton } from './Controls';
 import { useI18n } from './I18n';
 import { api } from './api';
+import { edges } from './motion';
 import { peerOK } from './settingsModel';
 import { filterLength, isMessageId, maxFilterLength, topicIds, topicSelection } from './filterRules';
 import { ArchiveEditor, archiveExample } from './ArchiveEditor';
@@ -225,7 +226,7 @@ function TopicDraft({ value, topics, apply, close, canClear = false, valid }) {
           </button>
         )}
       </div>
-      <div className="tp-options" role="group" aria-label={t('picker.topic')} aria-busy={!!loading}>
+      <div className="tp-options" ref={edges} role="group" aria-label={t('picker.topic')} aria-busy={!!loading}>
         {visible.map(({ id, name }) => (
           <label key={id} className="tp-row">
             <input

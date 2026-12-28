@@ -14,6 +14,17 @@ export function onlySkipped(j) {
   );
 }
 
+// Channel and range downloads find their files as they go. The total keeps growing until the task
+// ends, so a share of it, or a time left, would be wrong all the way through.
+export const isScan = (j) =>
+  j.kind === 'download' &&
+  (j.range === 'channel' || j.from === 'config' || (j.from === 'bot' && j.end > 0 && j.end !== j.msg));
+export const openTotal = (j) => isScan(j) && j.state !== 'done';
+// Nothing has arrived yet: say so instead of showing a speed of zero.
+// A paused queue is not waiting for data.
+export const idle = (j, held) => !!held && !(j.rate > 0);
+export const noData = (j) => j.state === 'active' && !j.done && !(j.rate > 0);
+
 // Older saved requests have no progress snapshot.
 export function pendingVerification(j) {
   return (
@@ -51,6 +62,12 @@ export function jobText(t, locale) {
   const progress = new Intl.NumberFormat(locale, { maximumFractionDigits: 1 }).format;
   const rate = (n) => (n > 0 && n < 0.1 ? '<' + one(0.1) : one(n));
   const speed = (n) => rate(n) + ' MiB/s';
+  const pace = (j, held) => (noData(j) && !idle(j, held) ? t('tasks.noData') : speed(j.rate));
+  // Files that were already on disk count towards the bytes, so the size would not match the count.
+  const extra = (j) => {
+    if (j.results ? j.results.existing > 0 : j.skipped > 0) return t('tasks.skipped', { n: j.skipped });
+    return j.done > 0 ? bytes(j.done) : '';
+  };
   const percent = (j) => (j.total > 0 ? progress(pc(j)) + '%' : '—');
   const bytes = (n) => (n >= 1024 ? two(n / 1024) + ' GiB' : rate(n) + ' MiB');
   function duration(seconds) {
@@ -60,7 +77,12 @@ export function jobText(t, locale) {
     if (n >= 60) return t('eta.minutes', { m: Math.floor(n / 60), s: n % 60 });
     return t('eta.seconds', { s: Math.max(1, n) });
   }
-  const remaining = (j) => (j.rate > 0 && j.total > j.done ? duration((j.total - j.done) / j.rate) : '—');
+  // The smoothed rate and coarser steps keep a long estimate from flickering every second.
+  function remaining(j) {
+    if (!(j.rate > 0 && j.total > j.done)) return '—';
+    const left = (j.total - j.done) / (j.steady || j.rate);
+    return duration(left > 90 ? Math.round(left / 5) * 5 : left);
+  }
   function progressNote(j) {
     // Resuming a saved request can precede the first live progress event.
     if (j.restoredProgress !== true || j.kind !== 'download' || !j.total) return null;
@@ -68,9 +90,13 @@ export function jobText(t, locale) {
     if (j.state === 'waiting' || j.state === 'active') return t('tasks.awaitingVerification');
     return null;
   }
-  function pair(j) {
+  function pair(j, brief) {
     if (pendingVerification(j)) return t('tasks.verify');
     if (onlySkipped(j)) return t('tasks.skipped', { n: j.skipped });
+    if (openTotal(j))
+      return j.state === 'waiting' && !j.completed && !j.done
+        ? t('tasks.waitInfo')
+        : [t('tasks.got', { n: j.completed }), !brief && extra(j)].filter(Boolean).join(' · ');
     if (!j.total)
       return j.files ? t('tasks.files', { done: j.completed, total: j.files }) : t('tasks.waitInfo');
     const gib = j.total >= 2048;
@@ -84,6 +110,7 @@ export function jobText(t, locale) {
     return t('time.hours', { n: Math.floor(s / 3600) });
   }
   function title(j) {
+    if (isScan(j)) return j.channel || j.peer || t('tasks.channel');
     if (j.kind === 'download')
       return j.name || (j.msg ? t('tasks.message', { id: j.msg }) : t('tasks.channel'));
     return (j.channel || j.peer) + ' → ' + (j.dest || t('tasks.pending'));
@@ -100,9 +127,12 @@ export function jobText(t, locale) {
     status,
     bytes,
     pair,
+    duration,
     progressNote,
     rate,
     speed,
+    pace,
+    extra,
     percent,
     remaining,
     when,

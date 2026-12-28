@@ -32,6 +32,25 @@ module.exports = ({ page, context, url, read, snap, title, text, field }) => {
     assert.equal(await page.evaluate((key) => localStorage.getItem(key), stored), null);
     assert.deepEqual({ requests, config: read(), url: page.url() }, before);
   }
+  // The settings window covers the language menu. Change the preference from a second tab.
+  async function behind(fn) {
+    const other = await context.newPage();
+    other.setDefaultTimeout(6000);
+    try {
+      await other.goto(url);
+      await other.locator('.language-switch .combo-open').waitFor();
+      const before = { requests, config: read(), url: page.url() };
+      await fn(async (code) => {
+        await select(other, code);
+        await ready(page, code);
+      });
+      await select(other, 'auto');
+      await ready(page, 'zh-CN');
+      assert.deepEqual({ requests, config: read(), url: page.url() }, before);
+    } finally {
+      await other.close();
+    }
+  }
   return {
     select: (code) => select(page, code),
     async defaults() {
@@ -160,11 +179,11 @@ module.exports = ({ page, context, url, read, snap, title, text, field }) => {
       await page.getByRole('button', { name: zh['nav.settings'], exact: true }).click();
       await page.getByRole('button', { name: zh['page.download'], exact: true }).click();
       await title(zh['page.download']);
-      await inspect(async () => {
-        await select(page, 'en');
+      await behind(async (change) => {
+        await change('en');
         await text(en['download.limitFallback']);
       });
-      await page.getByRole('button', { name: zh['nav.toTasks'] }).click();
+      await page.getByRole('button', { name: zh['common.close'], exact: true }).click();
       await title(zh['tasks.title']);
     },
     async proxy() {
@@ -188,14 +207,14 @@ module.exports = ({ page, context, url, read, snap, title, text, field }) => {
       }
     },
     draft: () =>
-      inspect(async () => {
-        await select(page, 'en');
+      behind(async (change) => {
+        await change('en');
         await text(en['account.messageHint']);
-        await text(en['settings.dirty']);
+        await text(en['prefs.changes'].replace('{n}', '2'));
         assert.equal(await field('API ID').inputValue(), '42');
         assert.equal(await field('API Hash').inputValue(), 'a'.repeat(32));
-        await select(page, 'ru');
-        await text(ru['settings.dirty']);
+        await change('ru');
+        await text(ru['prefs.changes'].replace('{n}', '2'));
       }),
     qr: (other) =>
       inspect(async () => {
@@ -270,8 +289,8 @@ module.exports = ({ page, context, url, read, snap, title, text, field }) => {
         await page.setViewportSize({ width: 390, height: 844 });
       }),
     limits: () =>
-      inspect(async () => {
-        await select(page, 'en');
+      behind(async (change) => {
+        await change('en');
         await text(en['download.limits'].replace('{prefetch}', '4').replace('{connections}', '8'));
         await snap('12b-settings-en');
       }),

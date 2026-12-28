@@ -11,7 +11,7 @@ import {
   List,
 } from 'lucide-react';
 import { Combo } from './Controls';
-import { Unavailable } from './HistoryControls';
+import { RefreshFailed, Unavailable } from './HistoryControls';
 import { useI18n } from './I18n';
 import { archived, createTopicColorCache, resultCount, statuses } from './historyData';
 
@@ -106,6 +106,7 @@ export function TopicSummary({ job, topics, open, browse, children }) {
             : t('topicDetails.more', { n: groups.length.toLocaleString(locale) })}
         </button>
       )}
+      {groups.length > 0 && <RefreshFailed error={topics.error} retry={topics.reload} />}
       {!groups.length && (
         <Unavailable
           error={topics.error}

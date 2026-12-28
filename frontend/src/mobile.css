@@ -824,6 +824,7 @@
 @media (min-width: 460px) and (max-width: 670px) and (max-height: 480px) {
   .task-page .mast-inner {
     grid-template-columns: auto minmax(0, 1fr) auto;
+    column-gap: 14px;
   }
   .task-page .mast-inner .brand strong,
   .task-page .language-switch .combo-open span {
@@ -913,5 +914,15 @@
   }
   .tp-compose .tp-item > svg:first-child {
     display: none;
+  }
+}
+/* The longest labels only just fit here, so they close up instead of taking a second row. */
+@media (min-width: 460px) and (max-width: 489px) and (max-height: 480px) {
+  .task-page .mast-inner {
+    column-gap: 4px;
+  }
+  html[lang='uk'] .task-page .task-tabs button {
+    font-size: 11.5px;
+    letter-spacing: -0.02em;
   }
 }

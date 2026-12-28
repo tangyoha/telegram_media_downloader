@@ -96,6 +96,11 @@ async function test() {
     const title = (name) => get('heading', name).first().waitFor();
     const desktop = () => page.setViewportSize({ width: 1400, height: 900 });
     const mobile = () => page.setViewportSize({ width: 390, height: 844 });
+    const prefs = page.locator('dialog.prefs[open]');
+    const closeSettings = async () => {
+      await prefs.locator('.prefs-head').getByRole('button', { name: '关闭', exact: true }).click();
+      await prefs.waitFor({ state: 'detached' });
+    };
     const unlock = async (password = 'local-only-secret') => {
       await field('Web 管理密码').fill(password);
       await btn('解锁');
@@ -199,8 +204,8 @@ async function test() {
     assert.match(read(), /port: 12345/);
     await btn('设置应用凭证');
     await title('账号与通用');
-    await btn('账号菜单');
-    await get('menuitem', '锁定管理页').click();
+    await closeSettings();
+    await btn('锁定管理页');
     await btn('锁定');
     await title('解锁下载器');
     assert.equal(await page.locator('.settings-main,.account-menu').count(), 0);
@@ -218,6 +223,8 @@ async function test() {
     const shown = await page.locator('dialog pre').textContent();
     assert.ok(!shown.includes('local-only-secret') && !shown.includes('a'.repeat(32)));
     await page.keyboard.press('Escape');
+    await page.locator('dialog pre').waitFor({ state: 'detached' });
+    assert.ok(await prefs.isVisible(), 'Escape closes only the YAML window');
     let starts = 0, phones = 0, resends = 0, cancels = 0;
     context.on('request', (request) => {
       if (!request.url().endsWith('/api/login') || request.method() !== 'POST') return;
@@ -235,7 +242,8 @@ async function test() {
       Object.defineProperty(document, 'hidden', { configurable: true, value: !show });
       document.dispatchEvent(new Event('visibilitychange'));
     }, value);
-    await btn('返回登录');
+    await btn('去登录');
+    await prefs.waitFor({ state: 'detached' });
     await title('通过二维码登录 Telegram');
     await qr.waitFor();
     assert.equal(starts, 1);
@@ -273,7 +281,7 @@ async function test() {
     await sibling.close();
     await desktop();
     await btn('设置');
-    await btn('返回登录');
+    await closeSettings();
     await get('button', '重新获取二维码').waitFor();
     await btn(/^代理设置/);
     await page.getByRole('dialog').waitFor();
@@ -423,7 +431,7 @@ async function test() {
     assert.equal(starts, accepted, 'no QR while entering SMS, password or connected');
     assert.deepEqual([phones, resends], [1, 1], 'phone and resend require explicit actions');
     await desktop();
-    await page.locator('.byline').filter({ hasText: /channel_archive.*#30/ }).waitFor();
+    await page.getByRole('button', { name: '任务详情 · channel_archive' }).waitFor();
     const submissions = [];
     await page.route('**/api/tasks', (route) => {
       const req = route.request();
@@ -477,6 +485,8 @@ async function test() {
     await field('目标频道').fill('archive');
     await btn('核对转发');
     await btn('开启监听');
+    // The question stays, with its progress, until the server has answered.
+    await page.locator('dialog.confirm').waitFor({ state: 'detached' });
     await page.getByRole('dialog').waitFor({ state: 'hidden' });
     await text('等待新消息');
     await snap('08-tasks');
@@ -490,9 +500,17 @@ async function test() {
     await snap('10-mobile-tasks');
     await languages.compact();
     await btn('设置');
-    await title('账号与通用');
+    await title('设置');
     await snap('11-mobile-settings');
+    await prefs.getByRole('button', { name: /^账号与通用/ }).click();
+    await title('账号与通用');
+    await snap('11a-mobile-settings-page');
+    await btn('返回');
+    await title('设置');
+    await closeSettings();
     await desktop();
+    await btn('设置');
+    await title('账号与通用');
     for (const name of [
       '账号与通用',
       '网络代理',
@@ -503,7 +521,7 @@ async function test() {
       '网盘上传',
       'Web 管理',
     ]) {
-      await btn(name);
+      await prefs.getByRole('navigation').getByRole('button', { name, exact: true }).click();
       await title(name);
       if (name === '网盘上传') {
         await text('未安装 Aligo。安装 aligo 后重启，或使用 Rclone。');
@@ -528,6 +546,24 @@ async function test() {
     await text('已与 config.yaml 同步');
     assert.match(read(), /# updated/);
     assert.doesNotMatch(read(), /avi/);
+    // Unsaved edits are kept until the user decides.
+    await field('视频格式').fill('mkv');
+    await page.keyboard.press('Escape');
+    await text('保存本次更改？');
+    await btn('继续编辑');
+    assert.equal(await field('视频格式').inputValue(), 'mkv');
+    await page.goBack();
+    await text('保存本次更改？');
+    await btn('放弃并关闭');
+    await prefs.waitFor({ state: 'detached' });
+    assert.doesNotMatch(read(), /mkv/);
+    await btn('设置');
+    await title('下载与筛选');
+    await field('视频格式').fill('mov');
+    await page.keyboard.press('Escape');
+    await btn('保存并关闭');
+    await prefs.waitFor({ state: 'detached' });
+    assert.match(read(), /mov/);
     await btn('账号菜单');
     await get('menuitem', '锁定管理页').click();
     await btn('锁定');
@@ -535,12 +571,13 @@ async function test() {
     await unlock();
     await title('任务队列');
     await btn('设置');
+    await btn('账号与通用');
     await title('账号与通用');
-    await btn('网络代理');
+    await prefs.getByRole('navigation').getByRole('button', { name: '网络代理', exact: true }).click();
     await title('网络代理');
+    // Categories are not separate pages, so one step back returns to the queue.
     await page.goBack();
-    await title('账号与通用');
-    await page.goBack();
+    await prefs.waitFor({ state: 'detached' });
     await title('任务队列');
     await languages.legacyLimits();
     await page.route('**/api/tasks', (route) =>
@@ -550,14 +587,17 @@ async function test() {
     await title('任务队列');
     await page.unroute('**/api/tasks');
     await page.locator('.network-notice').waitFor({ state: 'hidden' });
-    const oldHash = new URL(page.url()).hash;
     await badResponse('settings', { revision: '1', settings: {} });
     const failedRefresh = page.waitForResponse((r) => r.url().endsWith('/api/settings'));
     await page.evaluate(() => {
       location.hash = '#settings/account';
     });
     await failedRefresh;
-    await page.waitForFunction((hash) => location.hash === hash, oldHash);
+    // The window opens from the settings already loaded. An unusable refresh must not replace them.
+    await title('账号与通用');
+    await btn('下载与筛选');
+    assert.match(await field('视频格式').inputValue(), /mov/);
+    await closeSettings();
     await title('任务队列');
     await btn('新建任务');
     await context.clearCookies();
