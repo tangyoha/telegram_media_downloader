@@ -1,13 +1,12 @@
 """Where a task stands: the next message to read, and the messages still unfinished.
 
-A message is listed until it is finished. A ticket links unfinished work to the
-engine's publication record. Only a delivery receipt proves that a send arrived.
+A message is listed from the moment it was read until it is finished. There is no
+other state. Whether a send arrived is answered by the delivery receipts alone.
 """
 
 from __future__ import annotations
 
 import json
-import re
 import sqlite3
 from collections.abc import Collection, Iterable, Iterator
 from contextlib import contextmanager
@@ -22,9 +21,6 @@ if TYPE_CHECKING:
     from module.app import ChatDownloadConfig, TaskNode
     from module.user_client import RustUserClient
 
-# Stop at the first uncertain result. Older tasks can already have larger counts.
-MAX_SENDS = 1
-
 
 @dataclass(frozen=True, slots=True)
 class Pending:
@@ -32,7 +28,6 @@ class Pending:
     # Empty for a single message, and for an imported ID that was never read.
     album: str = ""
     caption: str = ""
-    sends: int = 0
 
 
 @contextmanager
@@ -55,87 +50,14 @@ def task_key(*parts: object) -> str:
     return json.dumps(parts, ensure_ascii=False, separators=(",", ":"))
 
 
-def has_table(db: sqlite3.Connection, name: str) -> bool:
-    """A new or pre-ticket journal can be inspected before the first scan."""
-    return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone() is not None
-
-
-def send_task(task: str) -> tuple[dict, dict] | None:
-    """Only saved senders have a recoverable route. None of them reply to a message."""
-    try:
-        parts = json.loads(task)
-    except (TypeError, ValueError):
-        return None
-    identity = {}
-    match parts:
-        case [account, "web", owner, source, target] if owner == account:
-            topic = 0
-        case [account, "bot", bot, owner, source, target, topic]:
-            if type(bot) is not int or type(owner) is not int or bot <= 0 or owner <= 0:
-                return None
-            identity.update(bot_id=bot, owner_id=owner)
-        case [account, "config", str(), source, target, topic]:
-            pass
-        case _:
-            return None
-    if (
-        any(type(n) is not int for n in (account, source, target, topic))
-        or account <= 0 or not source or not target or topic == 1 or not 0 <= topic < 2**31
-    ):
-        return None
-    route = dict(account=account, source=source, target=target, topic=topic or None)
-    return route, dict(kind=parts[1], **identity)
-
-
-def untracked_sends(db: sqlite3.Connection, route: dict, *, task: str | None = None) -> dict[int, int]:
-    """Find pre-ticket counts with no delivery record on this exact destination route."""
-    if not has_table(db, "scan_pending"):
-        return {}
-    from tmd_grammers.reconcile import inspect_delivery
-
-    held = {}
-    rows = db.execute("SELECT task,mid,sends FROM scan_pending WHERE sends>0")
-    for owner, mid, count in rows:
-        if task is not None and owner != task:
-            continue
-        if not (parsed := send_task(owner)) or parsed[0] != route:
-            continue
-        entry = inspect_delivery(db, **route, message=mid)
-        if entry and entry["state"] == "untracked":
-            held[mid] = count
-    return held
-
-
-def _count_unknown(
-    db: sqlite3.Connection, rows: Iterable[tuple[str, int, int]], unknown_ids: set[int]
-) -> None:
-    db.executemany(
-        "UPDATE scan_pending SET sends=sends+1 WHERE task=? AND mid=? AND sends=? AND sends<?",
-        ((task, mid, before, MAX_SENDS) for task, mid, before in rows if mid in unknown_ids),
-    )
-
-
-def settle_send_ticket(db: sqlite3.Connection, ticket: str, unknown_ids: set[int]) -> None:
-    """Consume a staged selection once, in the journal's receipt transaction, including at startup."""
-    if not db.in_transaction:
-        raise sqlite3.ProgrammingError("invalid_scan_transaction")
-    if not has_table(db, "scan_send_tickets"):
-        return
-    if unknown_ids:
-        rows = db.execute("SELECT task,mid,before FROM scan_send_tickets WHERE ticket=?", (ticket,)).fetchall()
-        _count_unknown(db, rows, unknown_ids)
-    db.execute("DELETE FROM scan_send_tickets WHERE ticket=?", (ticket,))
-
-
 class Progress:
-    """One task's position, pending members and send counts."""
+    """One task's rows. Tasks never read each other's rows."""
 
     def __init__(
         self, db: sqlite3.Connection, task: str, start: int, *, imported: Iterable[int] = ()
     ) -> None:
         """Continue the task. A start other than the recorded one was changed by the user."""
         self.db, self.task = db, task
-        self._temporary = False
         # A stopped listener may still have a request in flight. It must not write again.
         self.closed = False
         with _transaction(db):
@@ -146,14 +68,8 @@ class Progress:
             db.execute(
                 "CREATE TABLE IF NOT EXISTS scan_pending("
                 "task TEXT NOT NULL, mid INTEGER NOT NULL, album TEXT NOT NULL DEFAULT '', "
-                "caption TEXT NOT NULL DEFAULT '', sends INTEGER NOT NULL DEFAULT 0, "
+                "caption TEXT NOT NULL DEFAULT '', "
                 "PRIMARY KEY(task,mid))"
-            )
-            db.execute(
-                "CREATE TABLE IF NOT EXISTS scan_send_tickets("
-                "ticket TEXT NOT NULL, task TEXT NOT NULL, mid INTEGER NOT NULL, before INTEGER NOT NULL, "
-                "PRIMARY KEY(ticket,mid), UNIQUE(task,mid), "
-                "FOREIGN KEY(task,mid) REFERENCES scan_pending(task,mid) ON DELETE CASCADE)"
             )
             row = db.execute("SELECT start,next FROM scan_progress WHERE task=?", (task,)).fetchone()
             self.start, self.next = start, row[1] if row and row[0] == start else start
@@ -164,14 +80,12 @@ class Progress:
     @classmethod
     def temporary(cls, start: int, *, imported: Iterable[int] = ()) -> Progress:
         """A manual task ends with the program."""
-        progress = cls(sqlite3.connect(":memory:", isolation_level=None), "manual", start, imported=imported)
-        progress._temporary = True
-        return progress
+        return cls(sqlite3.connect(":memory:", isolation_level=None), "manual", start, imported=imported)
 
     @staticmethod
     def known(db: sqlite3.Connection, *parts: object) -> bool:
         """Whether any task whose key begins with these parts has ever started."""
-        if not has_table(db, "scan_progress"):
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='scan_progress'").fetchone():
             return False
         prefix = task_key(*parts)[:-1] + ","
         return db.execute(
@@ -205,7 +119,7 @@ class Progress:
         )
         return [
             Pending(*row) for row in self.db.execute(
-                f"SELECT mid,album,caption,sends FROM scan_pending WHERE task=?{where} ORDER BY mid",
+                f"SELECT mid,album,caption FROM scan_pending WHERE task=?{where} ORDER BY mid",
                 (self.task, *value),
             )
         ]
@@ -221,94 +135,11 @@ class Progress:
             ((caption, self.task, mid) for mid, caption in captions.items() if caption),
         )
 
-    @contextmanager
-    def sending(self, db: sqlite3.Connection, ids: Collection[int]) -> Iterator[_SendAttempt]:
-        """Bind the journal callbacks to this call, even when a retry reuses an operation ID."""
-        attempt = _SendAttempt(self, db, ids)
-        try:
-            yield attempt
-        finally:
-            attempt.closed = True
-
-    def _send_counts(self, ids: Collection[int]) -> dict[int, int]:
-        marks = ",".join("?" for _ in ids)
-        return dict(self.db.execute(
-            f"SELECT mid,sends FROM scan_pending WHERE task=? AND mid IN ({marks})", (self.task, *ids)
-        ))
-
-    def _stage_send(self, ticket: str, before: dict[int, int]) -> None:
-        """Attach all members or roll the journal transaction back. No publication yet."""
-        staged = self.db.executemany(
-            "INSERT INTO scan_send_tickets(ticket,task,mid,before) "
-            "SELECT ?,task,mid,sends FROM scan_pending JOIN scan_progress USING(task) "
-            "WHERE task=? AND mid=? AND sends=? AND sends<?",
-            ((ticket, self.task, mid, n, MAX_SENDS) for mid, n in before.items()),
-        )
-        if staged.rowcount != len(before):
-            raise sqlite3.IntegrityError("scan_changed")
-
     def remove(self) -> None:
         """Forget the task, inside the transaction that deletes its rule."""
-        if self.closed:
-            return
         with _transaction(self.db):
-            parsed = send_task(self.task)
-            held = untracked_sends(self.db, parsed[0], task=self.task) if parsed else {}
-            for table in ("scan_send_tickets", "scan_pending", "scan_progress"):
+            for table in ("scan_pending", "scan_progress"):
                 self.db.execute(f"DELETE FROM {table} WHERE task=?", (self.task,))
-            # Without an operation the old count is the only evidence. Keep no
-            # cursor, album or caption, so removing a rule cannot restart it.
-            self.db.executemany(
-                "INSERT INTO scan_pending(task,mid,sends) VALUES(?,?,?)",
-                ((self.task, mid, n) for mid, n in held.items()),
-            )
-        # ListenerRules closes us after its outer transaction commits.
-        if not self.db.in_transaction:
-            self.closed = True
-
-
-class _SendAttempt:
-    """Snapshot one selection before queuing. Only durable tasks survive a restart."""
-
-    def __init__(self, progress: Progress, db: sqlite3.Connection, ids: Collection[int]) -> None:
-        if not progress._temporary and db is not progress.db:
-            raise sqlite3.ProgrammingError("wrong_scan_database")
-        self.progress, self.db = progress, db
-        self.staged = self.closed = False
-        self.before = progress._send_counts(ids)
-        if (
-            progress.closed or not ids or len(self.before) != len(ids)
-            or any(type(n) is not int or not 0 <= n < MAX_SENDS for n in self.before.values())
-        ):
-            raise sqlite3.IntegrityError("scan_changed")
-
-    def stage(self, db: sqlite3.Connection, ticket: str) -> bool:
-        """Return whether the journal must call settle_send_ticket to finish this send."""
-        if self.closed or db is not self.db or not db.in_transaction:
-            raise sqlite3.ProgrammingError("invalid_scan_transaction")
-        if self.progress.closed or self.staged:
-            raise sqlite3.IntegrityError("inactive_scan")
-        if not isinstance(ticket, str) or not re.fullmatch("[a-f0-9]{64}", ticket):
-            raise sqlite3.IntegrityError("invalid_send_ticket")
-        if self.progress._temporary:
-            if self.progress._send_counts(self.before) != self.before:
-                raise sqlite3.IntegrityError("scan_changed")
-        else:
-            self.progress._stage_send(ticket, self.before)
-        self.staged = True
-        return not self.progress._temporary
-
-    def settled(self, unknown_ids: set[int]) -> None:
-        """A manual task has a separate memory database. Update it only after commit."""
-        if self.closed or not self.staged or self.progress.closed or not self.progress._temporary:
-            return
-        if self.db.in_transaction:
-            raise sqlite3.ProgrammingError("invalid_scan_transaction")
-        self.closed = True
-        if unknown_ids:
-            rows = ((self.progress.task, mid, n) for mid, n in self.before.items())
-            with _transaction(self.progress.db):
-                _count_unknown(self.progress.db, rows, unknown_ids)
 
 
 def _continue_renamed(client: RustUserClient, chat: tuple[int, str, str], route: tuple[int, ...]) -> None:

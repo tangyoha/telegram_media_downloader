@@ -15,8 +15,8 @@ from loguru import logger
 
 from module.app import DownloadStatus, ForwardStatus, TaskNode, UploadProgressStat
 from module.forum_topics import prepare_topic
-from module.pipeline import Key, RoundOver, Scan
-from module.progress import MAX_SENDS, Pending, Progress, configured_progress, untracked_sends
+from module.pipeline import REFUSED, Key, RoundOver, Scan
+from module.progress import Pending, Progress, configured_progress
 from module.pyrogram_extension import report_bot_status
 from module.topic_scope import in_source
 from module.user_client import RustUserClient, Unfinished, operator_can_access, user_problem
@@ -179,31 +179,19 @@ class DeliveryScan(Scan):
             raise ValueError("invalid_delivery_peer")
         if node.has_protected_content:
             raise ValueError("content_protected")
-        # Legacy counts can be cleared only by the offline recovery command.
-        route = dict(account=self.client.me.id, source=self.source, target=self.target, topic=self.route["topic"])
-        self._untracked = set() if reply else set(untracked_sends(self.client.journal.db, route))
+        # The engine never repeats a send without a result. The owner has to check these.
         self._review: set[int] = set()
         self._unanswered_round: int | None = None
 
-    def _refresh_delivery(self, ids: Collection[int], *, changed=False) -> dict[int, str]:
-        journal = self.client.journal
-        states = journal.member_states(self.source, self.target, sorted(ids), **self.route)
-        if changed and {"ready", "rejected"}.intersection(states.values()):
-            journal.hold_for_review(self.source, self.target, ids, **self.route)
-            states = journal.member_states(self.source, self.target, sorted(ids), **self.route)
-        self._review.difference_update(ids)
-        self._review.update(self._untracked.intersection(ids))
-        self._review.update(mid for mid, state in states.items() if state in ("review", "pending"))
-        return states
-
     def _delivered(self, ids: Collection[int]) -> set[int]:
-        return {mid for mid, state in self._refresh_delivery(ids).items() if state == "confirmed"}
+        states = self.client.journal.member_states(self.source, self.target, sorted(ids), **self.route)
+        self._review.difference_update(ids)
+        self._review.update(mid for mid, state in states.items() if state in ("review", "pending"))
+        return {mid for mid, state in states.items() if state == "confirmed"}
 
     def _drop(self, rows: list[Pending]) -> list[Pending]:
         """Keep the whole unresolved album on the list, out of filters, downloads and retries."""
-        # Skipping cannot clear the only evidence of a legacy send.
-        held = {self._key(row) for row in rows if row.sends and row.mid in self._untracked}
-        remaining = super()._drop([row for row in rows if self._key(row) not in held])
+        remaining = super()._drop(rows)
         blocked = {self._key(row) for row in remaining if row.mid in self._review}
         return [row for row in remaining if self._key(row) not in blocked]
 
@@ -220,10 +208,7 @@ class DeliveryScan(Scan):
         return listed
 
     def problem(self) -> str | None:
-        if any(
-            self._in_range(row.mid) and (row.mid in self._review or row.sends >= MAX_SENDS)
-            for row in self.progress.pending()
-        ):
+        if any(self._in_range(row.mid) and row.mid in self._review for row in self.progress.pending()):
             return "send_review"
         return super().problem()
 
@@ -242,14 +227,7 @@ class DeliveryScan(Scan):
         node.total_forward_task += len(node.pending_retry_ids) - node.failed_forward_task
         node.failed_forward_task = len(node.pending_retry_ids)
 
-    def _hold_changed(self, ids: list[int]) -> bool:
-        """A new refusal cannot resolve a previous send with no receipt."""
-        self._refresh_delivery(ids, changed=True)
-        return not self._review.isdisjoint(ids)
-
     async def _refuse(self, row: UserMessage, reason: str, clause: str) -> None:
-        if self._hold_changed([row.id]):
-            raise Unfinished("send_review")
         self.node.stat_forward(ForwardStatus.SkipForward)
 
     async def _start(self, key: Key, rows: list[UserMessage]) -> None:
@@ -264,7 +242,7 @@ class DeliveryScan(Scan):
         try:
             requests = self._requests(rows, mode)
         except Exception as exc:
-            await self._refused(rows, mode, exc, invalid_request=True)
+            await self._refused(rows, mode, exc)
             return
         await self.node.wait_resume()
         await self.app.forward_limit_call.wait(self.node)
@@ -272,8 +250,7 @@ class DeliveryScan(Scan):
         if self.stopped():
             raise ValueError("cancelled")
         try:
-            with self.progress.sending(self.client.journal.db, ids) as attempt:
-                result = await self._deliver(rows, requests, mode, attempt)
+            result = await self._deliver(rows, requests, mode)
         except sqlite3.Error:
             raise
         except Exception as exc:
@@ -288,8 +265,8 @@ class DeliveryScan(Scan):
             if code in ("send_review", "send_unknown") or any(row.id in self._review for row in rows):
                 for row in rows:
                     self.settle(row.id, False, "send_review")
-                # A new ticket can lose both the reply and the status lookup. Old holds stage nothing.
-                if rows and attempt.staged:
+                # Two in a row suggest a broken connection. Do not risk a third.
+                if rows:
                     if self._unanswered_round == self.round:
                         raise RoundOver("send_review") from exc
                     self._unanswered_round = self.round
@@ -305,21 +282,15 @@ class DeliveryScan(Scan):
         for mid in ids:
             self.settle(mid, True)
 
-    async def _refused(
-        self, rows: list[UserMessage], mode: str, exc: Exception, *, invalid_request: bool = False
-    ) -> None:
-        """This attempt was refused. An earlier attempt may still need review."""
+    async def _refused(self, rows: list[UserMessage], mode: str, exc: Exception) -> None:
+        """These messages certainly did not arrive."""
         code = user_problem(exc)
-        if invalid_request or code in ("content_protected", "source_changed", "sha256_mismatch"):
-            if self._hold_changed([row.id for row in rows]):
-                code = "send_review"
         if code == "flood_wait":
             await self._cool_down()
         elif len(rows) > 1 and (
-            code in ("caption_too_long", "text_too_long", "invalid_entity")
-            or (invalid_request and code == "content_protected")
+            code in REFUSED or code in ("caption_too_long", "text_too_long", "invalid_entity")
         ):
-            # _delivered or _hold_changed already checked the whole album.
+            # One refused member must not hold back the others.
             for row in rows:
                 await self._send([row], mode)
             return
@@ -341,7 +312,7 @@ class DeliveryScan(Scan):
             raise ValueError("content_protected")
         return [member(self.client, self.app, row, self.target, mode) for row in rows]
 
-    async def _deliver(self, rows: list[UserMessage], requests: list[dict], mode: str, attempt) -> dict:
+    async def _deliver(self, rows: list[UserMessage], requests: list[dict], mode: str) -> dict:
         client, app, node = self.client, self.app, self.node
         start = time.time()
         names = {r.id: Path(r.receipt.path).name for r in rows if r.receipt}
@@ -372,7 +343,6 @@ class DeliveryScan(Scan):
                 progress=progress,
                 cancelled=self.stopped,
                 retry=True,
-                attempt=attempt,
                 **self.route,
             )
         finally:
@@ -427,15 +397,12 @@ class UploadScan(DeliveryScan):
             if found:
                 ready.append(row)
             elif found is None:
-                if self._hold_changed([row.id]):
-                    self.settle(row.id, False, "send_review")
-                else:
-                    self.node.stat_forward(ForwardStatus.SkipForward)
-                    self.settle(row.id, True)
+                self.node.stat_forward(ForwardStatus.SkipForward)
+                self.settle(row.id, True)
             else:
                 failed.setdefault(row.id, "download_failed")
-        if failed:
-            # A failed download never proves that the member disappeared from the source.
+        if failed and ("flood_wait" in failed.values() or not self._last_try(key)):
+            # Keep the album together while another attempt may complete it.
             failed.update((row.id, "download_failed") for row in ready)
             ready = []
         for mid, code in failed.items():

@@ -343,11 +343,8 @@ class IpcFixture(unittest.IsolatedAsyncioTestCase):
 
 class UserTests(IpcFixture):
     async def test_recover_tickets_after_binding_and_before_scans(self):
-        from module.progress import settle_send_ticket
-
         async def recover(journal):
             self.assertEqual(journal.account, OWNER)
-            self.assertIs(journal.ticket_handler, settle_send_ticket)
             self.assertFalse(self.client.is_connected)
             raise sqlite3.OperationalError("recovery failed")
 
@@ -764,10 +761,12 @@ class UserTests(IpcFixture):
         e.download.side_effect = interrupted
         await md.download_all_chat(self.client)
         self.assertTrue(self.app.download_failed)
-        # A failed file download cannot authorize a smaller album on the last try.
+        # Three attempts keep the album together. Then the readable part goes ahead.
         self.assertEqual(self.downloaded(), [8, 9] * 3)
-        e.deliver.assert_not_awaited()
-        self.assertEqual((self.pending(), rule.node.pending_retry_ids), ([8, 9], {8, 9}))
+        self.assertEqual([m["message_id"] for m in e.deliver.await_args.args[3]], [8])
+        # An unfinished album stays whole. The real journal then drops what it confirmed.
+        self.assertEqual((self.pending(), rule.node.pending_retry_ids), ([8, 9], {9}))
+        e.deliver.reset_mock()
         self.app.download_failed = False
         e.download.side_effect = e.save
         await md.download_all_chat(self.client)

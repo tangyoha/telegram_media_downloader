@@ -21,7 +21,7 @@ from loguru import logger
 
 from module.download_results import failed_clause, rejected
 from module.forum_topics import prepare_topic
-from module.progress import MAX_SENDS, Pending, Progress
+from module.progress import Pending, Progress
 from module.pyrogram_extension import set_meta_data
 from module.topic_scope import album_key, eligible, in_source
 from module.user_client import user_problem
@@ -377,7 +377,7 @@ class Scan:
             key = self._key(row)
             failure = self.failures.get(key)
             if (
-                self._in_range(row.mid) and row.sends < MAX_SENDS and key not in self._growing
+                self._in_range(row.mid) and key not in self._growing
                 and (failure is None or (failure.round < self.round and failure.due <= now))
             ):
                 units.setdefault(key, []).append(row.mid)
@@ -425,10 +425,7 @@ class Scan:
     def _todo(self, key: Key, rows: list[Pending]) -> list[Pending]:
         """Those of its listed rows that may still be tried."""
         partial = self._partial.get(key, ())
-        return [
-            row for row in rows
-            if self._in_range(row.mid) and row.sends < MAX_SENDS and row.mid not in partial
-        ]
+        return [row for row in rows if self._in_range(row.mid) and row.mid not in partial]
 
     def _members(self, key: Key) -> list[Pending]:
         """What this attempt has to finish."""

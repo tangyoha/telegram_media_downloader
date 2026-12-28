@@ -44,7 +44,6 @@ class World:
         self.by_id: list[dict] | None = None
         self.sent: list[list[int]] = []
         self.downloads: list[int] = []
-        self.cleanup: list[int] = []
         self.targets: set[int] = set()
         # The worker retains status across a client restart, never the send body.
         self.tickets: dict[str, dict] = {}
@@ -134,9 +133,6 @@ class PagedEngine(Engine):
             if before_write:
                 before_write()
         op, args = request["op"], request["args"]
-        if op == "cleanup":
-            self.world.cleanup.append(args["item"]["message_id"])
-            return False  # These fixtures retain the downloaded files.
         ticket = args["ticket"]
         if op == "send_prepare":
             job = self._jobs[ticket] = args["job"]
@@ -199,9 +195,6 @@ class ScanWorld(IpcFixture):
         sdk.start()
         self.addCleanup(sdk.stop)
         await self.connected()
-
-    def send_counts(self) -> list[int]:
-        return self._rows("SELECT sends FROM scan_pending ORDER BY mid")
 
     async def reopen(self) -> None:
         """Close the client and the database, then start again like a new process."""

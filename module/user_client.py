@@ -14,7 +14,6 @@ from module.mounted_yaml import RecoveryError
 from module.language import DELIVERY_CONFLICT, DELIVERY_REVIEW, _t
 from module.config_yaml import ConfigError, local_proxy, runtime_peer
 from module.engine_contract import ENGINE_VERSION, matches_engine
-from module.progress import settle_send_ticket
 from module.download_stat import (
     DownloadState,
     begin_download,
@@ -164,7 +163,6 @@ class RustUserClient:
             if not matches_engine(status, app.telegram_schedule):
                 raise StartupError("Unexpected Rust download engine. Check the installed wheel.")
             self.journal.bind(me.id, self.engine.binding)
-            self.journal.ticket_handler = settle_send_ticket
             await self.engine.recover_tickets(self.journal)
             self.me, self.app.account_id = me, me.id
             self.is_connected = True
