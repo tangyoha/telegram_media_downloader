@@ -55,7 +55,8 @@ async function open(page, hash, { lang = 'zh', state = 'connected', size } = {})
 async function capture(page, name, ready) {
   await expect(page.locator(ready).first()).toBeVisible();
   await page.mouse.move(1, 1);
-  await expect(page).toHaveScreenshot(name + '.png');
+  // Soft, so one run reports every changed picture and not only the first in each test.
+  await expect.soft(page).toHaveScreenshot(name + '.png');
 }
 
 test('management lock and language menu', async ({ page }) => {
