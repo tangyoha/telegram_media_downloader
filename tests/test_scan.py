@@ -178,6 +178,29 @@ class SharedRules(ScanWorld):
 
 
 class AtomicAttempts(ScanWorld):
+    @on("web", "bot", rows=[single(8), single(9)])
+    async def test_cancelled_listener_can_poll_again_without_restarting(self, route):
+        entered = asyncio.Event()
+        deliver = self.engine.deliver
+
+        async def stop_on_second(*args, **options):
+            if self.world.sent:
+                entered.set()
+                await asyncio.Future()
+            return await deliver(*args, **options)
+
+        with patch.object(self.engine, "deliver", stop_on_second):
+            task = asyncio.create_task(route.turn())
+            try:
+                await asyncio.wait_for(entered.wait(), 5)
+            finally:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+        self.assertEqual(self.world.sent, [[8]])
+        await asyncio.wait_for(route.turn(), 2)
+        self.assertEqual(self.world.sent, [[8], [9]])
+        self.assertEqual(self.pending(), [])
+
     @on(*SAVED, rows=[single(8)])
     async def test_waiting_for_either_write_lock_does_not_spend_an_attempt(self, route):
         for lock, method in (("_writes", "deliver"), ("_pipe", "_call")):

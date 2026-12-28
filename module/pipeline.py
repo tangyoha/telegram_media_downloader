@@ -430,6 +430,12 @@ class Scan:
             await self._process(key, rows, read)
         except Incomplete as exc:
             self._fail(key, "message_unavailable", exc.args[0])
+        except asyncio.CancelledError:
+            # Senders have no background worker left to settle this selection.
+            # Its durable rows remain available to the next poll.
+            if self.forwarding:
+                self._abandon(key)
+            raise
         except (RoundOver, sqlite3.Error):
             self._abandon(key)
             raise
