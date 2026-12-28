@@ -11,7 +11,7 @@ from loguru import logger
 
 from module.app import DownloadStatus
 from module.mounted_yaml import RecoveryError
-from module.language import DELIVERY_CONFLICT, _t
+from module.language import DELIVERY_CONFLICT, DELIVERY_REVIEW, _t
 from module.config_yaml import ConfigError, local_proxy, runtime_peer
 from module.engine_contract import ENGINE_VERSION, matches_engine
 from module.download_stat import (
@@ -60,10 +60,11 @@ def user_problem(exc):
     """Do not format library exceptions that may contain private data."""
     if isinstance(exc, (StartupError, ConfigError, RecoveryError, Unfinished)):
         return str(exc)
-    if (
-        type(exc).__module__.startswith("tmd_grammers.") or isinstance(exc, ValueError)
-    ) and re.fullmatch(r"[a-z][a-z_]{1,55}", str(exc)):
-        return str(exc)
+    sdk_error = type(exc).__module__.startswith("tmd_grammers.")
+    if sdk_error or isinstance(exc, ValueError):
+        code = str(exc)
+        if (sdk_error and code == "sha256_mismatch") or re.fullmatch(r"[a-z][a-z_]{1,55}", code):
+            return code
     return type(exc).__name__
 
 
@@ -72,6 +73,8 @@ def delivery_feedback(exc):
     code = user_problem(exc)
     if code == "operation_payload_mismatch":
         return f"({code}) {_t(DELIVERY_CONFLICT)}"
+    if code == "send_review":
+        return f"({code}) {_t(DELIVERY_REVIEW)}"
     return f"({code})"
 
 
@@ -156,6 +159,7 @@ class RustUserClient:
             if not matches_engine(status, app.telegram_schedule):
                 raise StartupError("Unexpected Rust download engine. Check the installed wheel.")
             self.journal.bind(me.id, self.engine.binding)
+            await self.engine.recover_tickets(self.journal)
             self.me, self.app.account_id = me, me.id
             self.is_connected = True
             count = sum(1 for _ in self.journal.unresolved())
@@ -368,7 +372,7 @@ class RustUserClient:
             raise ValueError("invalid_user_download")
         import asyncio
         from tmd_grammers import DownloadCancelled
-        from module.web_transfers import current_gate, reserve_outputs, wait_for_transfer
+        from module.web_transfers import current_gate, wait_for_transfer
 
         gate = current_gate()
 
@@ -396,17 +400,16 @@ class RustUserClient:
             while True:
                 pausing = False
                 try:
-                    async with reserve_outputs(self.app, node, [path]):
-                        result = await self.engine.download(
-                            message.chat.id,
-                            message.id,
-                            media_id,
-                            size,
-                            path,
-                            progress=progress,
-                            cancelled=cancelled,
-                            paused=paused,
-                        )
+                    result = await self.engine.download(
+                        message.chat.id,
+                        message.id,
+                        media_id,
+                        size,
+                        path,
+                        progress=progress,
+                        cancelled=cancelled,
+                        paused=paused,
+                    )
                     break
                 except DownloadCancelled:
                     if not pausing or node.is_stop_transmission or not self.app.is_running:

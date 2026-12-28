@@ -812,8 +812,8 @@ async def download_all_chat(client: pyrogram.Client):
             count = len(value.node.pending_retry_ids)
             if count:
                 logger.warning(
-                    "{} messages are unfinished and will be tried again on the next run. "
-                    "List them in skip_message_ids to give them up.", count
+                    "{} messages are unfinished. Sends awaiting review stay paused. "
+                    "Use skip_message_ids to skip unwanted messages.", count
                 )
                 job = value.node.web_job
                 if job and job.history:
@@ -1021,13 +1021,19 @@ def main():
 
 
 def cli():
+    if sys.argv[1:2] == ["--reconcile-delivery"]:
+        from tmd_grammers.reconcile import main as reconcile
+
+        return reconcile(sys.argv[2:])
     if sys.argv[1:] in (["--check-runtime"], ["--check-runtime", "--volumes"]):
         from module.runtime_check import check
 
         check(volumes="--volumes" in sys.argv)
         return
     if sys.argv[1:]:
-        raise SystemExit("Usage: media_downloader.py [--check-runtime [--volumes]]")
+        raise SystemExit(
+            "Usage: media_downloader.py [--check-runtime [--volumes] | --reconcile-delivery DATABASE ...]"
+        )
     try:
         first_run.prepare(
             Path.cwd(), Path(CONFIG_NAME).absolute().parent, os.environ, desktop=_DESKTOP

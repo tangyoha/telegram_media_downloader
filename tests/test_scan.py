@@ -2,13 +2,15 @@
 
 import ast
 import asyncio
+import io
+import json
 import shutil
 import sqlite3
 import unittest
-from contextlib import nullcontext
+from contextlib import nullcontext, redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 from tmd_grammers import UserError
 
@@ -17,10 +19,12 @@ from module import bot
 from module.app import TaskNode
 from module.config_yaml import config_yaml
 from module.pipeline import Scan
-from module.progress import MAX_SENDS, Progress, configured_progress
+from module.progress import Progress, configured_progress
+from module.user_delivery import member
+from module.user_message import UserMessage
 from module.web_listeners import WebListeners
 from module.web_tasks import TaskRegistry
-from tests.scan_world import DST, ROUTES, SRC, Killed, ScanWorld, photo, settings, single
+from tests.scan_world import DST, ROUTES, SRC, Killed, ScanWorld, photo, row, settings, single
 
 
 def on(*names, rows=(), **options):
@@ -151,7 +155,7 @@ class SharedRules(ScanWorld):
     async def test_failures_do_not_block_later_messages(self, route):
         def refuse(ids):
             if 9 in ids:
-                raise UserError("send_rejected")
+                raise UserError("caption_too_long")
 
         self.world.before = refuse
         await finish(route, turns=2)
@@ -176,21 +180,228 @@ class SharedRules(ScanWorld):
         self.assertEqual(route.got(), [10])
 
 
+class LostAnswers(ScanWorld):
+    @on("web", "bot", rows=[single(8), single(9)])
+    async def test_cancelled_listener_can_poll_again_without_restarting(self, route):
+        entered = asyncio.Event()
+        deliver = self.engine.deliver
+
+        async def stop_on_second(*args, **options):
+            if self.world.sent:
+                entered.set()
+                await asyncio.Future()
+            return await deliver(*args, **options)
+
+        with patch.object(self.engine, "deliver", stop_on_second):
+            task = asyncio.create_task(route.turn())
+            try:
+                await asyncio.wait_for(entered.wait(), 5)
+            finally:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+        self.assertEqual(self.world.sent, [[8]])
+        await asyncio.wait_for(route.turn(), 2)
+        self.assertEqual(self.world.sent, [[8], [9]])
+        self.assertEqual(self.pending(), [])
+
+    async def test_message_that_another_task_is_sending_is_not_uncertain(self):
+        self.world.rows = [single(8)]
+        routes = [ROUTES[name](self) for name in ("web", "upload")]
+        for route in routes:
+            await route.begin()
+        sending, answer, call = asyncio.Event(), asyncio.Event(), self.engine._call
+
+        async def slow(request, **options):
+            result = await call(request, **options)
+            if request["op"] == "send_prepare" and not sending.is_set():
+                sending.set()
+                await answer.wait()
+            return result
+
+        with patch.object(self.engine, "_call", slow):
+            first = asyncio.create_task(routes[0].turn())
+            await asyncio.wait_for(sending.wait(), 5)
+            self.assertEqual(self.client.journal.member_states(SRC, DST, [8]), {8: "pending"})
+            second = asyncio.create_task(routes[1].turn())
+            await asyncio.sleep(0.05)
+            answer.set()
+            await asyncio.gather(first, second)
+        self.assertEqual((self.world.sent, self.pending()), ([[8]], []))
+        self.assertFalse(self.app.download_failed)
+
+    @on(*SAVED, rows=[single(8)])
+    async def test_temporary_status_failure_recovers_success_after_restart(self, route):
+        with patch.object(self.world, "status_error", UserError("busy")):
+            await route.turn()
+        self.assertEqual(self.world.sent, [[8]])
+        await route.restart()
+        await route.turn()
+        self.assertEqual(self.world.sent, [[8]])
+        self.assertEqual(self.pending(), [])
+
+    @on(*SAVED, "manual", rows=[photo(8), photo(9), single(10)])
+    async def test_partial_confirmation_holds_the_unanswered_member_for_review(self, route):
+        self.world.receipt = lambda ids: [5008, None] if ids == [8, 9] else [5000 + mid for mid in ids]
+        await finish(route)
+        self.assertEqual(self.world.sent, [[8, 9], [10]])
+        scan = route.node.scan if hasattr(route, "node") else self.app.chat_download_config["source"].node.scan
+        self.assertEqual([r.mid for r in scan.progress.pending()], [9])
+        self.assertEqual(scan.problem(), "send_review")
+        self.assertEqual(self.client.journal.member_states(SRC, DST, [8, 9]), {8: "confirmed", 9: "review"})
+        if route.persistent:
+            await route.restart()
+            await finish(route)
+            self.assertEqual(self.world.sent, [[8, 9], [10]])
+            self.assertEqual(self.pending(), [9])
+
+    @on("web", "bot", rows=[single(8), single(9)])
+    async def test_missing_linked_worker_record_holds_only_that_message_even_on_restart(self, route):
+        def interrupted(ids):
+            if ids == [8]:
+                self.world.tickets.clear()
+                raise ConnectionError
+
+        self.world.after = interrupted
+        await finish(route)
+        await route.restart()
+        await finish(route)
+        self.assertEqual(self.world.sent, [[8], [9]])
+        self.assertEqual(self.pending(), [8])
+        self.assertEqual(route.node.scan.problem(), "send_review")
+
+    @on("manual", rows=[single(8)])
+    async def test_another_manual_task_does_not_repeat_a_lost_answer(self, route):
+        self.world.after = Mock(side_effect=ConnectionError)
+        with patch.object(Scan, "DELAYS", ()):
+            await route.turn()
+        with patch.object(self.engine, "deliver", wraps=self.engine.deliver) as send:
+            await route.turn()
+        send.assert_not_called()
+        self.assertEqual(self.world.sent, [[8]])
+
+
+class ReviewProtection(ScanWorld):
+    @staticmethod
+    def lose_first(ids):
+        if ids == [8]:
+            raise ConnectionError
+
+    async def lose_and_restart(self, route):
+        self.world.after = self.lose_first
+        await route.turn()
+        self.world.after = lambda ids: None
+        self.assertEqual(self.pending(), [8])
+        await route.restart()
+
+    async def assert_held(self, route):
+        await finish(route, turns=2)
+        self.assertEqual(self.pending(), [8])
+        self.assertEqual(route.node.scan.problem(), "send_review")
+        self.assertEqual(self.client.journal.member_states(SRC, DST, [8]), {8: "review"})
+        await route.restart()
+        await route.turn()
+        self.assertEqual(self.world.sent.count([8]), 1)
+        self.assertEqual(self.pending(), [8])
+
+    @on("bot", rows=[single(8, "allow")], download_filter="caption == 'allow'")
+    async def test_edited_message_filtered_after_an_unknown_send_stays_visible(self, route):
+        await self.lose_and_restart(route)
+        self.world.rows = [single(8, "deny", edit_date=1700000000), single(9, "deny"), single(10, "allow")]
+        await self.assert_held(route)
+        self.assertEqual(self.world.sent, [[8], [10]])
+
+    @on("web", rows=[single(8)])
+    async def test_now_protected_after_an_unknown_send_stays_visible_until_explicit_skip(self, route):
+        await self.lose_and_restart(route)
+        self.world.rows = [single(8, protected=True), single(9)]
+        await self.assert_held(route)
+        self.assertEqual(self.world.sent, [[8], [9]])
+        route.options["skip_message_ids"] = [8]
+        await route.turn()
+        self.assertEqual(self.pending(), [])
+        self.assertIsNone(route.node.scan.problem())
+
+    @on("web", rows=[photo(8), row(9, "document", group_id="100"), single(10)])
+    async def test_one_member_of_a_mixed_album_never_retries_on_its_own(self, route):
+        await self.lose_and_restart(route)
+        await self.assert_held(route)
+        self.assertEqual(self.world.sent, [[8], [9], [10]])
+
+    @on("web", "upload", rows=[single(8), single(9)])
+    async def test_owner_decides_after_checking_the_target(self, route):
+        def command(*args):
+            with (
+                patch.object(md, "main", side_effect=AssertionError("tried to connect")),
+                patch("sys.argv", ["tdl", "--reconcile-delivery", str(path), *args]),
+                redirect_stdout(io.StringIO()) as output,
+            ):
+                md.cli()
+            return [json.loads(line) for line in output.getvalue().splitlines()]
+
+        path = self.client.journal.path
+        self.world.after = Mock(side_effect=ConnectionError)
+        await finish(route, turns=2)
+        self.assertEqual((self.world.sent, self.pending()), ([[8], [9]], [8, 9]))
+        await self.client.stop()
+        absent, arrived = command()
+        self.assertTrue(absent["review"] and arrived["review"])
+        command("--operation", arrived["operation"], "--confirmed", "5009")
+        command("--operation", absent["operation"], "--verified-absent")
+        self.world.after = lambda ids: None
+        await route.restart()
+        await finish(route, turns=2)
+        self.assertEqual((self.world.sent, self.pending()), ([[8], [9], [8]], []))
+
+    @on("upload", rows=[photo(8), photo(9), single(10)])
+    async def test_lost_answer_after_a_refused_album_holds_only_that_message(self, route):
+        def refuse(ids):
+            if ids == [8, 9]:
+                raise UserError("caption_too_long")
+
+        self.world.before = refuse
+        self.world.after = self.lose_first
+        await route.turn()
+        self.assertEqual(self.world.sent, [[8], [9], [10]])
+        self.assertEqual(self.pending(), [8])
+        await route.restart()
+        await route.turn()
+        self.assertEqual(self.world.sent, [[8], [9], [10]])
+
+    @on("web", rows=[single(8, "link", edit_date=1700000000, forward_digest="a" * 64, entities=[
+        dict(kind="text_link", offset=0, length=4, value="https://a.test")
+    ])], listener_mode="forward")
+    async def test_edited_forward_is_not_sent_again_after_an_unknown_send(self, route):
+        await self.lose_and_restart(route)
+        # Only the worker sees this edit.
+        self.world.rows = [dict(self.world.rows[0], forward_digest="b" * 64)]
+        with patch.object(self.engine, "deliver", wraps=self.engine.deliver) as send:
+            await self.assert_held(route)
+        send.assert_not_called()
+
+
+class ForwardSource(unittest.TestCase):
+    def test_worker_proof_covers_entities_missing_from_the_portable_display(self):
+        original = UserMessage(single(8, "today", entities=[], forward_digest="a" * 64))
+        self.assertEqual(member(None, None, original, DST, "forward")["source_digest"], "a" * 64)
+        self.assertEqual(original.raw_entities, [])
+
+
+
 class Interruptions(ScanWorld):
     @on(*SAVED, "manual", rows=[single(8), single(9)])
-    async def test_lost_answer_is_repeated_but_not_forever(self, route):
+    async def test_first_lost_answer_pauses_only_that_message(self, route):
         def lose(ids):
             if ids == [8]:
                 raise ConnectionError
 
         self.world.after = lose
         await finish(route, turns=8)
-        self.assertEqual(self.world.sent.count([8]), MAX_SENDS)
+        self.assertEqual(self.world.sent.count([8]), 1)
         self.assertEqual(self.world.sent.count([9]), 1)
         if route.persistent:
             await route.restart()
             await finish(route)
-            self.assertEqual(self.world.sent.count([8]), MAX_SENDS)
+            self.assertEqual(self.world.sent.count([8]), 1)
             self.assertEqual(self.pending(), [8])
 
     @on(*FILTERED, rows=[photo(8, "no"), photo(9), single(10, "allow")], download_filter="caption != 'no'")
@@ -204,24 +415,9 @@ class Interruptions(ScanWorld):
         await finish(route)
         self.assertCountEqual(route.got(), [8, 9, 10])
 
-    @on("web", "bot", rows=[photo(8), photo(9), single(10)])
-    async def test_member_that_became_unsendable_does_not_hold_the_others(self, route):
-        """Its earlier send had no answer. The next one already fails before it is submitted."""
-        def lose(ids):
-            raise ConnectionError
-
-        self.world.after = lose
-        await route.turn()
-        self.world.after = lambda ids: None
-        self.world.rows = [photo(8, "x" * 5000), photo(9), single(10)]
-        await route.restart()
-        await finish(route)
-        self.assertIn([9], self.world.sent)
-        self.assertEqual(self.pending(), [8])
-
     @on("web", "bot", rows=[photo(8)])
-    async def test_failure_before_a_send_is_not_a_lost_answer(self, route):
-        """The older receipt of 8 must neither hold the round open nor use up attempts."""
+    async def test_failure_before_a_send_does_not_authorize_a_regrouped_retry(self, route):
+        """A new album member may not change the selection of an unresolved send."""
         def lose(ids):
             raise ConnectionError
 
@@ -233,10 +429,12 @@ class Interruptions(ScanWorld):
         self.world.rows = [photo(8), photo(9), single(10)]
         with patch.object(self.client.engine, "_get", side_effect=UserError("ipc_disconnected")):
             await route.turn()
-        self.assertEqual([(row.mid, row.sends) for row in route.node.scan.progress.pending()], [(8, 1), (9, 0), (10, 0)])
+        self.assertEqual(self.pending(), [8, 9, 10])
         await route.restart()
         await finish(route)
-        self.assertCountEqual(route.got(), [8, 8, 9, 10])
+        self.assertCountEqual(route.got(), [8, 10])
+        self.assertEqual(self.pending(), [8, 9])
+        self.assertEqual(route.node.scan.problem(), "send_review")
 
     @on(*FILTERED[:3], rows=[photo(8, "allow"), photo(9), photo(10, "other")], download_filter="caption == 'allow'")
     async def test_saved_caption_of_an_unreadable_member_still_counts(self, route):
@@ -269,7 +467,7 @@ class Interruptions(ScanWorld):
     async def test_borrowed_caption_outlives_its_deleted_source(self, route):
         def refuse(ids):
             if 9 in ids:
-                raise UserError("send_rejected")
+                raise UserError("caption_too_long")
 
         self.world.before = refuse
         await route.turn()
@@ -282,29 +480,41 @@ class Interruptions(ScanWorld):
         self.assertEqual(self.pending(), [])
 
     @on("web", rows=[single(8)])
-    async def test_unsaved_receipt_still_counts_as_an_attempt(self, route):
-        real = self.client.journal.finish
-
-        def locked(*args, **options):
-            self.client.journal.finish = real
+    async def test_unsaved_local_receipt_is_recovered_before_the_scan_restarts(self, route):
+        def locked(*args):
             raise sqlite3.OperationalError("database is locked")
 
-        self.client.journal.finish = locked
-        with self.assertRaises(sqlite3.OperationalError):
+        with patch.object(self.client.journal, "_record", locked), self.assertRaises(sqlite3.OperationalError):
             await route.turn()
-        self.assertEqual([row.sends for row in route.node.scan.progress.pending()], [1])
+        self.assertEqual(self.pending(), [8])
+        await route.restart()
+        self.assertEqual(self.client.journal.member_states(SRC, DST, [8]), {8: "confirmed"})
+        await finish(route)
+        self.assertEqual(self.world.sent, [[8]])
+        self.assertEqual(self.pending(), [])
 
     @on("bot", rows=[single(8)])
     async def test_bot_shows_why_a_message_is_left(self, route):
-        def lose(ids):
-            raise ConnectionError
-
-        self.world.after = lose
+        self.world.after = Mock(side_effect=ConnectionError)
+        await route.turn()
+        self.assertEqual(route.node.scan_error, "send_review")
         await finish(route)
-        self.assertEqual(route.node.scan_error, "send_unknown")
+        self.assertEqual(route.node.scan_error, "send_review")
 
-    @on("upload", "web", "bot", rows=[single(i) for i in range(8, 12)])
-    async def test_only_two_lost_answers_in_a_row_end_the_round(self, route):
+    @on(*SAVED, rows=[single(i) for i in range(8, 13)])
+    async def test_two_consecutive_lost_receipts_stop_new_sends_until_the_next_poll(self, route):
+        self.world.after = Mock(side_effect=ConnectionError)
+        await route.turn()
+        self.assertEqual(self.world.sent, [[8], [9]])
+        self.world.after = lambda ids: None
+        await route.turn()
+        await route.restart()
+        await route.turn()
+        self.assertEqual(self.world.sent, [[8], [9], [10], [11], [12]])
+        self.assertEqual(self.pending(), [8, 9])
+
+    @on(*SAVED, rows=[single(i) for i in range(8, 12)])
+    async def test_multiple_unanswered_messages_do_not_block_an_unrelated_send(self, route):
         def before(ids):
             if ids == [9]:
                 raise UserError("send_rejected")
@@ -315,11 +525,16 @@ class Interruptions(ScanWorld):
 
         self.world.before, self.world.after = before, after
         await route.turn()
-        self.assertIn([11], self.world.sent[:4])
+        self.assertEqual(self.world.sent, [[8], [10], [11]])
+        self.world.before = self.world.after = lambda ids: None
+        await route.restart()
+        await route.turn()
+        self.assertEqual(self.world.sent, [[8], [10], [11], [9]])
+        self.assertEqual(self.pending(), [8, 10])
 
     async def test_killed_at_every_send(self):
-        """Nothing is lost. Only the interrupted send may appear twice."""
-        for moment in ("before", "after"):
+        """A prepared request can start again. A saved result survives the interruption."""
+        for moment in ("prepared", "before", "recorded"):
             for number in range(1, 4):
                 @on(*SAVED, rows=[single(8), photo(9), photo(10), single(11)])
                 async def check(self, route):
@@ -336,8 +551,7 @@ class Interruptions(ScanWorld):
                     setattr(self.world, moment, lambda ids: None)
                     await route.restart()
                     await finish(route)
-                    self.assertEqual(set(route.got()), {8, 9, 10, 11})
-                    self.assertLessEqual(len(self.world.sent), 4)
+                    self.assertCountEqual(route.got(), [8, 9, 10, 11])
                     self.assertEqual(self.pending(), [])
 
                 with self.subTest(moment=moment, number=number):
@@ -345,7 +559,7 @@ class Interruptions(ScanWorld):
 
     async def test_killed_around_every_save(self):
         """Progress is written in steps. Stopping between any two of them loses nothing."""
-        for method in ("add", "finish", "keep_captions", "count_send"):
+        for method in ("add", "finish", "keep_captions"):
             for early in (True, False):
                 for number in range(1, 5):
                     @on("download", *SAVED, rows=[single(8), photo(9, "text"), photo(10), single(11)])
@@ -399,6 +613,53 @@ class RoundsCutShort(ScanWorld):
 
         self.enterContext(patch.object(TaskNode, "wait_retry", wait))
 
+    @on("upload", rows=[photo(8), photo(9), single(10)])
+    async def test_file_that_cannot_be_downloaded_holds_its_album_for_three_attempts(self, route):
+        attempts = []
+
+        async def interrupted(chat, mid, *args, **kwargs):
+            if mid == 9:
+                attempts.append(list(self.world.sent))
+                raise UserError(code)
+            return await self.engine.save(chat, mid, *args, **kwargs)
+
+        self.engine.download.side_effect = interrupted
+        self.engine.status = AsyncMock(return_value={"cooldown_ms": 65_000})
+        code = "flood_wait"  # This concerns the account, not the file.
+        await route.turn()
+        self.assertIn(65, self.waits)
+        self.assertEqual((self.world.sent, self.pending()), ([[10]], [8, 9]))
+        await route.restart()
+        self.engine.download.side_effect, code = interrupted, "sha256_mismatch"
+        attempts.clear()
+        await route.turn()
+        self.assertEqual(attempts, [[[10]]] * Scan.TRIES)
+        self.assertEqual(self.world.sent, [[10], [8]])
+        await route.restart()
+        await route.turn()
+        self.assertEqual((self.world.sent, self.pending()), ([[10], [8], [9]], []))
+
+    @on(*SAVED, rows=[photo(8), photo(9), single(10)])
+    async def test_preparation_failures_never_split_the_album(self, route):
+        for code in ("busy", "startup_timeout", "unauthorized", "storage_error", "send_rejected"):
+            calls = []
+
+            def fail(ids):
+                if 8 in ids or 9 in ids:
+                    calls.append(ids)
+                    raise UserError(code)
+
+            with self.subTest(code=code), patch.object(Scan, "DELAYS", ()):
+                self.world.prepared = fail
+                await route.turn()
+                self.assertTrue(calls)
+                self.assertEqual(calls, [[8, 9]] * len(calls))
+                self.assertEqual(self.world.sent, [[10]])
+        self.world.prepared = lambda ids: None
+        await route.turn()
+        self.assertEqual(self.world.sent, [[10], [8, 9]])
+        self.assertEqual(self.pending(), [])
+
     @on("upload", "web", "bot", "manual", rows=(photo(8), photo(9), single(10)))
     async def test_rate_limit_is_waited_for(self, route):
         self.client.engine.status = AsyncMock(return_value={"cooldown_ms": 65_000})
@@ -412,7 +673,7 @@ class RoundsCutShort(ScanWorld):
         self.world.before = limited
         await finish(route)
         self.assertEqual(self.waits[0], 65)
-        self.assertCountEqual(route.got(), [8, 9, 10])
+        self.assertCountEqual(self.world.sent, [[8, 9], [10]])
 
     @on("web", "bot", rows=[single(mid) for mid in range(8, 12)])
     async def test_target_that_forbids_writing_ends_the_round(self, route):
@@ -732,10 +993,7 @@ class Configured(ScanWorld):
         route = ROUTES["upload"](self)
         await route.begin()
 
-        def lose(ids):
-            raise ConnectionError
-
-        self.world.after = lose
+        self.world.after = Mock(side_effect=ConnectionError)
         await route.turn()
         self.assertEqual(self.pending(), [8, 9])
         await self.reopen()

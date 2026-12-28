@@ -21,9 +21,6 @@ if TYPE_CHECKING:
     from module.app import ChatDownloadConfig, TaskNode
     from module.user_client import RustUserClient
 
-# A send without a result is repeated until it was submitted this many times.
-MAX_SENDS = 3
-
 
 @dataclass(frozen=True, slots=True)
 class Pending:
@@ -31,7 +28,6 @@ class Pending:
     # Empty for a single message, and for an imported ID that was never read.
     album: str = ""
     caption: str = ""
-    sends: int = 0
 
 
 @contextmanager
@@ -72,7 +68,7 @@ class Progress:
             db.execute(
                 "CREATE TABLE IF NOT EXISTS scan_pending("
                 "task TEXT NOT NULL, mid INTEGER NOT NULL, album TEXT NOT NULL DEFAULT '', "
-                "caption TEXT NOT NULL DEFAULT '', sends INTEGER NOT NULL DEFAULT 0, "
+                "caption TEXT NOT NULL DEFAULT '', "
                 "PRIMARY KEY(task,mid))"
             )
             row = db.execute("SELECT start,next FROM scan_progress WHERE task=?", (task,)).fetchone()
@@ -123,7 +119,7 @@ class Progress:
         )
         return [
             Pending(*row) for row in self.db.execute(
-                f"SELECT mid,album,caption,sends FROM scan_pending WHERE task=?{where} ORDER BY mid",
+                f"SELECT mid,album,caption FROM scan_pending WHERE task=?{where} ORDER BY mid",
                 (self.task, *value),
             )
         ]
@@ -137,13 +133,6 @@ class Progress:
         self._many(
             "UPDATE scan_pending SET caption=? WHERE task=? AND mid=? AND caption=''",
             ((caption, self.task, mid) for mid, caption in captions.items() if caption),
-        )
-
-    def count_send(self, ids: Collection[int], change: int) -> None:
-        """Count a send before it is submitted. Take it back if it certainly did not happen."""
-        self._many(
-            "UPDATE scan_pending SET sends=max(0,sends+?) WHERE task=? AND mid=?",
-            ((change, self.task, mid) for mid in ids),
         )
 
     def remove(self) -> None:

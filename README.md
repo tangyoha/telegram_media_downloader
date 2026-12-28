@@ -150,13 +150,29 @@ Open **Filtered out** in task details to search by reason, filename or message I
 
 With web management enabled, `sessions/user-v2.db` stores download history per account. Results include the message ID, date, topic, filename, relative path, size, outcome and filter conditions. With `hide_file_name` enabled, new entries omit filenames and paths. The UI hides both fields in prior results and disables archive browsing. Original text is fetched from Telegram on demand and may become unavailable. History expires 30 days after the last update. Clearing an inactive task in download history leaves files and progress intact.
 
+With the v3.0.3 engine, keep the hidden `.tdl-meta/` directory at the download root when backing up files. It stores new `.sha256` receipts. Existing `.owner` files are left untouched. Leave older receipts and partial downloads beside the media. Older engines cannot read `.tdl-meta/`. Before downgrading, stop the app and copy each matching receipt back beside its media file under the original name.
+
 Progress and unfinished messages are kept in `sessions/user-v2.db`. Each page of messages is recorded before any work on it, and a message is removed once it is finished. Whatever was interrupted, failed to download or was refused stays there while other messages continue. A failure is tried twice more in the same run and then left for the next one. Listeners keep trying on later polls. Filters are applied when a message is handled, so retries follow the current rule.
 
 `last_read_message_id` is where a task starts, and the app never rewrites it. After you change it, the task reads again from the new position and still handles what was unfinished. Messages after `end_message_id` are not handled, and recorded ones stay until you raise the limit. Manual forwards and whole-channel Web or Bot downloads keep their own progress. They never change the progress of a configured task and do not continue after a restart. A single Web download does continue. Tasks that send to the same destination share delivery receipts, so a confirmed message is not sent again. A whole-channel task ends after its last file.
 
-Albums are handled as a group. A known member that cannot be read holds its album for three attempts. Then the available members are handled, and the missing ones follow separately when they return. A listener leaves an album at the end of a channel for one more round, about a minute. An interrupted album starts over as a whole when forwarding, without members already confirmed as delivered. If the destination refuses a whole group, its messages are sent one by one.
+Albums are handled as a group. A known member that cannot be read, or a file that cannot be downloaded for an upload, holds its album for three attempts. Then the available members are handled, and the missing ones follow separately when they return. A listener leaves an album at the end of a channel for one more round, about a minute. An interrupted album starts over as a whole when forwarding, without members already confirmed as delivered. If the destination does not accept one of the messages or its caption, the messages are sent one by one. A busy engine, a timeout, a rate limit or a refusal without a reason keeps the group together for a later attempt.
 
-When a send gets no answer, the app repeats it and submits each message at most three times, so an occasional duplicate is possible. If the result is still unknown, the task shows an error and stops sending that message. Check the destination yourself.
+**A send without an answer pauses that message for review.** It may have arrived, so the app does not send it again after a restart or from another task with the same account, source, destination and topic. The task shows `send_review`. Once a member of an album is uncertain, the app no longer sends the others that are not confirmed. Other messages continue. After two sends in a row without an answer, the rest wait for the next poll or run.
+
+**Telegram uploads always keep local files.** The old `after_upload_telegram_delete: true` option is ignored with a startup warning. You can remove this option from `config.yaml`. The cloud drive settings are independent.
+
+**Review paused messages**　Stop the app. Back up `sessions/`, the engine profile (normally `~/.telegram_media_downloader/default/`) and the matching key. Docker users should back up `/app/sessions`, `/state` and `/keys`. Then list the sends that need a review. Standalone users replace `python -m tmd_grammers.reconcile` with `./tdl --reconcile-delivery`, or `./tdl.exe` on Windows.
+
+```console
+python -m tmd_grammers.reconcile sessions/user-v2.db
+```
+
+- Only lines with `review: true` need a check. Look for each `source_id` of `messages` in the destination chat, using `source`, `target` and `topic`. The output describes your chats, so keep it private.
+- If **all of them arrived**, add `--operation OP --confirmed 5008 5009` with the destination message IDs in the order of `messages`. `OP` is the `operation` of that line.
+- If **none of them arrived**, add `--operation OP --verified-absent`. The next run sends the original content again. A message that was edited since then stays paused.
+- If only some arrived, or the command answers `receipt_conflict`, keep the record. Use `skip_message_ids` below to give the messages up.
+- A line with `active: true` needs a normal start of the app first, so that the engine can check it.
 
 To give up messages, add `skip_message_ids: [message_id, message_id]` to the chat entry in `config.yaml`. Every scan, forward and listener that reads this chat skips them, and so do single-link downloads. Their unfinished records are cleared, and other members of the same album are handled as usual. To handle one again, remove it from the list and move the start back before it.
 
