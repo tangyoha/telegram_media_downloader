@@ -58,6 +58,8 @@ jobs:
       TARGET: ${{ matrix.target }}
       ARCH: ${{ matrix.docker }}
       ENGINE_SOURCE: ${{ needs.engine.outputs.source }}
+      # Pull requests test every Python version on linux-x64 only. Empty means all versions.
+      ONLY_PYTHON: ${{ github.event_name == 'pull_request' && matrix.target != 'linux-x64' && '3.12' || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -103,13 +105,14 @@ jobs:
           path: frontend/test-results/visual/**/*.png
           if-no-files-found: ignore
           retention-days: 5
-      - name: Verify CPython 3.11 to 3.15 and the matching worker
+      - name: Verify CPython ${{ env.ONLY_PYTHON || '3.11 to 3.15' }} and the matching worker
         run: |
           args=()
           if [[ "$ENGINE_SOURCE" == candidate ]]; then
             python -I ci/engine_wheel.py --check
             args+=(--wheelhouse wheelhouse)
           fi
+          if [[ -n "$ONLY_PYTHON" ]]; then args+=(--versions "$ONLY_PYTHON"); fi
           python ci/verify.py test "${args[@]}"
       - name: Build, extract and smoke-test the native application archive
         run: |
