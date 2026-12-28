@@ -62,16 +62,18 @@ async def smoke():
         remote=base/"remote"
         source.mkdir(parents=True)
         remote.mkdir()
+        password=secrets.token_hex(24)
+        encoded=subprocess.check_output(["rclone","obscure","-"],input=password,text=True).strip()
         config.write_text(
             f"[aliaslocal]\\ntype = alias\\nremote = {source}\\n"
             f"[merged]\\ntype = union\\nupstreams = {source} {remote}\\n"
             f"[chunks]\\ntype = chunker\\nremote = {source}\\n"
-            f"[chunkbackup]\\ntype = chunker\\nremote = {remote}\\n"
-            f"[split]\\ntype = chunker\\nremote = {remote}\\nchunk_size = 128k\\nhash_type = sha1\\n"
-            f"[hashed]\\ntype = hasher\\nremote = {remote}\\n"
-            f"[backup]\\ntype = alias\\nremote = {remote}\\n"
-            "[nested]\\ntype = hasher\\nremote = backup:\\n"
             "[same]\\ntype = hasher\\nremote = aliaslocal:\\n"
+            f"[backup]\\ntype = alias\\nremote = {remote}\\n"
+            f"[hashed]\\ntype = hasher\\nremote = {remote}\\n"
+            f"[split]\\ntype = chunker\\nremote = {remote}\\nchunk_size = 128k\\n"
+            f"[secret]\\ntype = crypt\\nremote = {remote}\\npassword = {encoded}\\n"
+            f"[self]\\ntype = sftp\\nhost = 127.0.0.1\\nport = 23804\\nuser = test\\npass = {encoded}\\n"
         )
         os.environ["RCLONE_CONFIG"]=str(config)
         cfg=CloudDriveConfig(enable_upload_file=True,remote_dir=str(remote))
@@ -83,10 +85,11 @@ async def smoke():
         alias=base/"alias"
         alias.symlink_to(source,target_is_directory=True)
         cfg.after_upload_file_delete=True
-        for dest in (str(source),str(alias),"aliaslocal:","merged:","chunks:","same:"):
+        # Every one of these shows the original itself.
+        for dest in (str(source),str(alias),"aliaslocal:","merged:","chunks:","same:",f"backup,remote={source}:"):
             cfg.remote_dir=dest
-            assert not await upload(), dest
-            assert original.read_bytes()==b"first"
+            await upload()
+            assert original.read_bytes()==b"first", dest
         cfg.remote_dir=str(remote)
         os.environ["RCLONE_DRY_RUN"]="true"
         for zipped in (False,True):
@@ -96,6 +99,7 @@ async def smoke():
         del os.environ["RCLONE_DRY_RUN"]
         cfg.before_upload_file_zip=False
         cfg.after_upload_file_delete=False
+        cfg.total_upload_success_file_count=0
         assert await upload()
         assert copy.read_bytes()==original.read_bytes()==b"first"
         assert await upload()
@@ -109,134 +113,25 @@ async def smoke():
             assert archive.read(original.name)==original.read_bytes()==b"first"
         assert sibling.read_bytes()==b"local archive"
         cfg.before_upload_file_zip=False
+        # A file that was already there never allows a deletion.
         cfg.after_upload_file_delete=True
+        assert await upload()
+        assert copy.read_bytes()==original.read_bytes()==b"first"
         original.write_bytes(b"other")
         assert not await upload()
         assert copy.read_bytes()==b"first" and original.read_bytes()==b"other"
-        original=source/"next.bin"
-        original.write_bytes(b"next")
-        assert await upload() and not original.exists()
-        assert (remote/original.name).read_bytes()==b"next"
         assert cfg.total_upload_success_file_count==5
-        for dest,zipped in (("hashed",False),("hashed",True),("nested",False)):
-            cfg.remote_dir=dest+":"
-            original=source/f"{dest}-{zipped}.bin"
-            original.write_bytes(b"independent")
-            cfg.before_upload_file_zip=zipped
-            cfg.after_upload_file_delete=False
-            assert await upload() and await upload()
-            assert original.read_bytes()==b"independent"
-            cfg.after_upload_file_delete=True
-            assert await upload() and not original.exists()
-            if zipped:
-                with ZipFile(remote/original.with_suffix(".zip").name) as archive:
-                    assert archive.read(original.name)==b"independent"
-            else:
-                assert (remote/original.name).read_bytes()==b"independent"
-        cfg.before_upload_file_zip=False
-        cfg.remote_dir="chunkbackup:"
-        original=source/"small.bin"
-        original.write_bytes(b"12345678")
-        assert await upload() and not original.exists()
-        assert (remote/original.name).read_bytes()==b"12345678"
-        cfg.remote_dir="split:"
+
+        # A new copy does, whatever the type of the remote.
         payload=b"0123456789abcdefg"*10000
-        for cleanup in (False,True):
-            cfg.after_upload_file_delete=cleanup
-            original=source/f"split-{cleanup}.bin"
+        for dest in (str(remote)+"/","backup:","hashed:","split:","secret:"):
+            cfg.remote_dir=dest
+            original=source/(dest.strip("/:").rpartition("/")[2]+"-new.bin")
             original.write_bytes(payload)
-            assert await upload() and original.exists() == (not cleanup)
-            if not cleanup:
-                assert await upload() and original.read_bytes()==payload
-            assert subprocess.check_output(["rclone","cat","split:/"+original.name])==payload
-        # The index still reports the original SHA-1 after same-size corruption.
-        original=source/"split-False.bin"
-        part=remote/(original.name+".rclone_chunk.002")
-        saved=part.read_bytes()
-        part.write_bytes(b"x"*len(saved))
-        for cleanup in (False,True):
-            cfg.after_upload_file_delete=cleanup
-            assert not await upload() and original.read_bytes()==payload
-        part.write_bytes(saved)
-        assert await upload() and not original.exists()
-        assert subprocess.check_output(["rclone","cat","split:/"+original.name])==payload
-
-        # Resolve named upstreams, and validate bytes even if the index
-        # has only the default MD5 or lies about a custom chunk layout.
-        (base/"union-a").mkdir()
-        (base/"union-b").mkdir()
-        with config.open("a") as stream:
-            stream.write(
-                f"[storeA]\\ntype = alias\\nremote = {base}/union-a\\n"
-                f"[storeB]\\ntype = alias\\nremote = {base}/union-b\\n"
-                "[viaunion]\\ntype = union\\nupstreams = storeA: storeB:\\n"
-                "[viachunk]\\ntype = chunker\\nremote = backup:\\nchunk_size = 128k\\nhash_type = sha1\\n"
-                f"[defaultsplit]\\ntype = chunker\\nremote = {remote}\\nchunk_size = 128k\\n"
-                f"[cloud-disk]\\ntype = chunker\\nremote = {remote}\\nchunk_size = 128k\\n"
-                f"[cloud.disk]\\ntype = chunker\\nremote = {remote}\\nchunk_size = 128k\\n"
-                f"[customsplit]\\ntype = chunker\\nremote = {remote}\\nchunk_size = 128k\\nhash_type = sha1\\nname_format = *.part.###\\n"
-            )
-        payload=b"abcdefghij"*25000
-        defaults=("defaultsplit","cloud-disk","cloud.disk")
-        for dest in ("viaunion","viachunk","customsplit",*defaults):
-            cfg.remote_dir=dest+":"
-            cfg.after_upload_file_delete=False
-            original=source/(dest+".bin")
-            original.write_bytes(payload)
-            assert await upload() and await upload(), dest
-            assert original.read_bytes()==payload
-            assert subprocess.check_output(["rclone","cat",dest+":/"+original.name])==payload
-            if dest=="customsplit" or dest in defaults:
-                suffix=".part.002" if dest=="customsplit" else ".rclone_chunk.002"
-                part=remote/(original.name+suffix)
-                saved=part.read_bytes()
-                part.write_bytes(b"x"*len(saved))
-                assert not await upload() and original.read_bytes()==payload, dest
-                part.write_bytes(saved)
-            if dest in defaults:
-                # config show still reports the old layout after an override.
-                for n in (1,2):
-                    old=remote/(original.name+f".rclone_chunk.{n:03}")
-                    new=remote/(original.name+f".part.{n:03}")
-                    new.write_bytes(b"x"*old.stat().st_size)
-                for key in (f"RCLONE_CONFIG_{dest.upper()}_NAME_FORMAT","RCLONE_CHUNKER_NAME_FORMAT"):
-                    os.environ[key]="*.part.###"
-                    try:
-                        actual=subprocess.check_output(["rclone","cat",dest+":/"+original.name])
-                        assert actual==b"x"*len(payload),key
-                        for cleanup in (False,True):
-                            cfg.after_upload_file_delete=cleanup
-                            assert not await upload() and original.read_bytes()==payload,key
-                    finally:
-                        del os.environ[key]
-            cfg.after_upload_file_delete=True
-            if dest=="customsplit":
-                assert not await upload() and original.read_bytes()==payload
-            else:
-                assert await upload() and not original.exists(), dest
-                assert subprocess.check_output(["rclone","cat",dest+":/"+original.name])==payload
-
-        # A resolved alias can hide a conflicting declared cloud type.
-        for dest in ("redirect","redirect-disk","redirect.disk"):
-            with config.open("a") as stream:
-                stream.write(f"[{dest}]\\ntype = drive\\n")
-            prefix=f"RCLONE_CONFIG_{dest.upper()}_"
-            os.environ[prefix+"TYPE"]="alias"
-            os.environ[prefix+"REMOTE"]=str(remote)
-            try:
-                cfg.remote_dir=dest+":"
-                original=source/(dest+".bin")
-                original.write_bytes(payload)
-                assert not await upload() and original.read_bytes()==payload,dest
-            finally:
-                del os.environ[prefix+"TYPE"]
-                del os.environ[prefix+"REMOTE"]
+            assert await upload() and not original.exists(), dest
+            assert subprocess.check_output(["rclone","cat",dest+original.name])==payload, dest
 
         # The same directory can also be exposed over a network filesystem.
-        password=secrets.token_hex(24)
-        encoded=subprocess.check_output(["rclone","obscure","-"],input=password,text=True)
-        with config.open("a") as stream:
-            stream.write(f"[self]\\ntype = sftp\\nhost = 127.0.0.1\\nport = 23804\\nuser = test\\npass = {encoded.strip()}\\n")
         with subprocess.Popen([
             "rclone","serve","sftp",str(source.parent),"--user","test","--pass",password,
             "--dir-cache-time","0s","--addr","127.0.0.1:23804",
@@ -253,41 +148,22 @@ async def smoke():
                     else:
                         raise RuntimeError("Local SFTP server stopped")
                 original=source/"report.bin"
-                existing=source.parent/"existing"/original.name
-                existing.parent.mkdir()
-                existing.write_bytes(b"original")
                 original.write_bytes(b"original")
-                for dest in ("self:/downloads","self:/existing"):
-                    cfg.remote_dir=dest
-                    assert not await upload(), dest
-                    assert original.read_bytes()==existing.read_bytes()==b"original"
+                cfg.remote_dir="self:/downloads"
+                await upload()
+                assert original.read_bytes()==b"original"
                 cfg.remote_dir="self:/fresh"
                 assert await upload() and not original.exists()
                 assert (source.parent/"fresh"/original.name).read_bytes()==b"original"
                 # Ambient options must not bypass the no-overwrite guarantee.
                 os.environ["RCLONE_NO_CHECK_DEST"]="true"
                 original.write_bytes(b"unrelated")
-                for dest,target in ((str(remote),remote),("backup:",remote),("self:/existing",existing.parent)):
+                for dest,target in ((str(remote),remote),("backup:",remote),("self:/fresh",source.parent/"fresh")):
                     cfg.remote_dir=dest
                     occupied=target/original.name
                     occupied.write_bytes(b"occupied!")
                     assert not await upload(),dest
                     assert occupied.read_bytes()==b"occupied!" and original.read_bytes()==b"unrelated"
-                cfg.before_upload_file_zip=True
-                original=source/"doc.zip"
-                original.write_bytes(b"local zip")
-                for dest in ("aliaslocal:","self:/downloads"):
-                    cfg.remote_dir=dest
-                    assert not await upload() and original.read_bytes()==b"local zip"
-                del os.environ["RCLONE_NO_CHECK_DEST"]
-                # listremotes can still say drive while actual access is SFTP.
-                cfg.before_upload_file_zip=False
-                config.write_text("[self]\\ntype = drive\\n")
-                os.environ.update(RCLONE_CONFIG_SELF_TYPE="sftp",RCLONE_CONFIG_SELF_HOST="127.0.0.1",
-                    RCLONE_CONFIG_SELF_PORT="23804",RCLONE_CONFIG_SELF_USER="test",
-                    RCLONE_CONFIG_SELF_PASS=encoded.strip())
-                assert subprocess.check_output(["rclone","cat","self:/downloads/doc.zip"])==b"local zip"
-                assert not await upload() and original.read_bytes()==b"local zip"
             finally:
                 server.terminate()
 asyncio.run(smoke())

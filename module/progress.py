@@ -166,14 +166,7 @@ def configured_progress(
     if not Progress.known(db, *chat):
         if rule.retry_error:
             raise rule.retry_error
-        old = set(rule.old_retries)
-        if old and (
-            rule.retry_account not in (None, client.me.id)
-            or rule.retry_route not in (None, [node.source_id, target or None])
-        ):
-            logger.warning("{} old retries belong to another account or target and are not imported", len(old))
-        else:
-            imported |= old
+        imported.update(rule.old_retries)
     progress = Progress(
         db, task_key(*chat, node.source_id, target, node.topic_id or 0),
         rule.last_read_message_id, imported=imported.difference(skip),

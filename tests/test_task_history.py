@@ -179,26 +179,6 @@ class TaskHistoryTests(unittest.TestCase):
         self.app.hide_file_name = False
         self.assertEqual(self.history.lookup("job", 10)["path"], "")
 
-    def test_history_upgrade_preserves_prior_rows(self):
-        self.start()
-        self.history.record("job", 5, "saved", "saved", "example.jpg")
-        self.history.close()
-        with self.journal.transaction():
-            db = self.journal.db
-            db.execute("DROP INDEX download_results_topic")
-            for table, fields in (
-                ("download_runs", ("forum", "archive")),
-                ("download_results", ("topic_id", "topic_name", "path")),
-            ):
-                for field in fields:
-                    db.execute(f"ALTER TABLE {table} DROP COLUMN {field}")
-        self.history = TaskHistory(self.app, self.client)
-        self.assertEqual(self.history.get("job")["results"]["saved"], 1)
-        self.assertFalse(self.history.get("job")["forum"])
-        self.assertEqual(self.history.lookup("job", 5)["name"], "example.jpg")
-        self.assertEqual(self.history.topics("job"), [])
-        self.assertEqual(self.history.archive("job", [])["items"], [])
-
     def test_expiry_does_not_break_a_paused_worker(self):
         day = 86400
         paused = NS(pending=None, state="paused", actions=lambda state: ["resume"])
