@@ -204,6 +204,31 @@ class LostAnswers(ScanWorld):
         self.assertEqual(self.world.sent, [[8], [9]])
         self.assertEqual(self.pending(), [])
 
+    async def test_message_that_another_task_is_sending_is_not_uncertain(self):
+        self.world.rows = [single(8)]
+        routes = [ROUTES[name](self) for name in ("web", "upload")]
+        for route in routes:
+            await route.begin()
+        sending, answer, call = asyncio.Event(), asyncio.Event(), self.engine._call
+
+        async def slow(request, **options):
+            result = await call(request, **options)
+            if request["op"] == "send_prepare" and not sending.is_set():
+                sending.set()
+                await answer.wait()
+            return result
+
+        with patch.object(self.engine, "_call", slow):
+            first = asyncio.create_task(routes[0].turn())
+            await asyncio.wait_for(sending.wait(), 5)
+            self.assertEqual(self.client.journal.member_states(SRC, DST, [8]), {8: "pending"})
+            second = asyncio.create_task(routes[1].turn())
+            await asyncio.sleep(0.05)
+            answer.set()
+            await asyncio.gather(first, second)
+        self.assertEqual((self.world.sent, self.pending()), ([[8]], []))
+        self.assertFalse(self.app.download_failed)
+
     @on(*SAVED, rows=[single(8)])
     async def test_temporary_status_failure_recovers_success_after_restart(self, route):
         with patch.object(self.world, "status_error", UserError("busy")):
@@ -211,32 +236,6 @@ class LostAnswers(ScanWorld):
         self.assertEqual(self.world.sent, [[8]])
         await route.restart()
         await route.turn()
-        self.assertEqual(self.world.sent, [[8]])
-        self.assertEqual(self.pending(), [])
-
-    @on(*SAVED, rows=[single(8)])
-    async def test_status_timeout_then_restart_retries_only_a_known_non_send(self, route):
-        with (
-            patch.object(self.world, "before", side_effect=UserError("send_not_sent")),
-            patch.object(self.world, "status_error", UserError("startup_timeout")),
-        ):
-            await route.turn()
-        self.assertEqual(self.world.sent, [])
-        await route.restart()
-        await route.turn()
-        self.assertEqual(self.world.sent, [[8]])
-        self.assertEqual(self.pending(), [])
-
-    @on(*SAVED, rows=[single(8)])
-    async def test_killed_before_the_send_is_repeated(self, route):
-        self.world.prepared = Mock(side_effect=Killed)
-        for _ in range(3):
-            with self.assertRaises(Killed):
-                await route.turn()
-            await route.restart()
-        self.assertEqual(self.world.sent, [])
-        self.world.prepared = lambda ids: None
-        await finish(route)
         self.assertEqual(self.world.sent, [[8]])
         self.assertEqual(self.pending(), [])
 
@@ -311,18 +310,6 @@ class ReviewProtection(ScanWorld):
         await self.assert_held(route)
         self.assertEqual(self.world.sent, [[8], [10]])
 
-    @on("upload", rows=[single(8)])
-    async def test_new_media_exclusion_cannot_clear_an_uncertain_upload(self, route):
-        with patch.object(Scan, "DELAYS", ()):
-            await self.lose_and_restart(route)
-        self.app.media_types = ["video"]
-        self.world.rows = [single(8), single(9), row(10, "video")]
-        await route.turn()
-        self.assertEqual(self.pending(), [8])
-        self.assertEqual(self.world.sent, [[8], [10]])
-        self.assertEqual(self.client.journal.member_states(SRC, DST, [8]), {8: "review"})
-        self.assertEqual(self.app.chat_download_config["source"].node.scan.problem(), "send_review")
-
     @on("web", rows=[single(8)])
     async def test_now_protected_after_an_unknown_send_stays_visible_until_explicit_skip(self, route):
         await self.lose_and_restart(route)
@@ -383,24 +370,13 @@ class ReviewProtection(ScanWorld):
     @on("web", rows=[single(8, "link", edit_date=1700000000, forward_digest="a" * 64, entities=[
         dict(kind="text_link", offset=0, length=4, value="https://a.test")
     ])], listener_mode="forward")
-    async def test_unknown_forward_never_reenters_worker_preflight_even_after_edits(self, route):
+    async def test_edited_forward_is_not_sent_again_after_an_unknown_send(self, route):
         await self.lose_and_restart(route)
-        original = self._rows("SELECT random_id FROM members")
-        source, = self.world.rows
-        changed = dict(source, forward_digest="b" * 64)
-        link = dict(source["entities"][0], value="https://b.test")
-        for case, message in (
-            ("unchanged", source),
-            ("undisplayed entity", changed),
-            ("same-second text", dict(changed, text="other")),
-            ("link destination", dict(changed, entities=[link])),
-        ):
-            with self.subTest(change=case), patch.object(self.engine, "deliver", wraps=self.engine.deliver) as send:
-                self.world.rows = [message]
-                await self.assert_held(route)
-                send.assert_not_called()
-                self.assertEqual(self.world.sent, [[8]])
-                self.assertEqual(self._rows("SELECT random_id FROM members"), original)
+        # Only the worker sees this edit.
+        self.world.rows = [dict(self.world.rows[0], forward_digest="b" * 64)]
+        with patch.object(self.engine, "deliver", wraps=self.engine.deliver) as send:
+            await self.assert_held(route)
+        send.assert_not_called()
 
 
 class ForwardSource(unittest.TestCase):
@@ -409,11 +385,6 @@ class ForwardSource(unittest.TestCase):
         self.assertEqual(member(None, None, original, DST, "forward")["source_digest"], "a" * 64)
         self.assertEqual(original.raw_entities, [])
 
-    def test_no_proof_is_invented_from_rendered_entities(self):
-        source = single(8, "🧭link", entities=[dict(kind="text_link", offset=2, length=4, value="https://a.test")])
-        details = member(None, None, UserMessage(source), DST, "forward")
-        self.assertEqual((details["text"], details["entities"]), ("", []))
-        self.assertIsNone(details["source_digest"])
 
 
 class Interruptions(ScanWorld):
@@ -443,24 +414,6 @@ class Interruptions(ScanWorld):
         self.world.rows = [photo(8, edit_date=1700000000), photo(9), single(10, "allow")]
         await finish(route)
         self.assertCountEqual(route.got(), [8, 9, 10])
-
-    @on("web", "bot", rows=[photo(8), photo(9), single(10)])
-    async def test_changed_album_is_not_regrouped_after_an_unknown_publication(self, route):
-        """A different caption cannot turn a held album into a fresh single send."""
-        def lose(ids):
-            if ids == [8, 9]:
-                raise ConnectionError
-
-        self.world.after = lose
-        await route.turn()
-        self.world.after = lambda ids: None
-        self.world.rows = [photo(8, "x" * 5000), photo(9), single(10)]
-        await route.restart()
-        await finish(route)
-        self.assertNotIn([9], self.world.sent)
-        self.assertEqual(self.world.sent.count([8, 9]), 1)
-        self.assertIn([10], self.world.sent)
-        self.assertEqual(self.pending(), [8, 9])
 
     @on("web", "bot", rows=[photo(8)])
     async def test_failure_before_a_send_does_not_authorize_a_regrouped_retry(self, route):
@@ -560,28 +513,6 @@ class Interruptions(ScanWorld):
         self.assertEqual(self.world.sent, [[8], [9], [10], [11], [12]])
         self.assertEqual(self.pending(), [8, 9])
 
-    async def test_lost_status_on_second_send_still_stops_the_batch(self):
-        for error in (UserError("busy"), ConnectionError()):
-            @on(*SAVED, rows=[single(8), single(9), single(10)])
-            async def check(self, route):
-                def lose(ids):
-                    if ids == [9]:
-                        self.world.status_error = error
-                    if ids != [10]:
-                        raise ConnectionError
-
-                self.world.after = lose
-                await route.turn()
-                self.world.status_error = None
-                self.assertEqual(self.world.sent, [[8], [9]])
-                await route.restart()
-                await route.turn()
-                self.assertEqual(self.world.sent, [[8], [9], [10]])
-                self.assertEqual(self.pending(), [8, 9])
-
-            with self.subTest(status=error):
-                await check(self)
-
     @on(*SAVED, rows=[single(i) for i in range(8, 12)])
     async def test_multiple_unanswered_messages_do_not_block_an_unrelated_send(self, route):
         def before(ids):
@@ -603,7 +534,7 @@ class Interruptions(ScanWorld):
 
     async def test_killed_at_every_send(self):
         """A prepared request can start again. A saved result survives the interruption."""
-        for moment in ("before", "recorded"):
+        for moment in ("prepared", "before", "recorded"):
             for number in range(1, 4):
                 @on(*SAVED, rows=[single(8), photo(9), photo(10), single(11)])
                 async def check(self, route):

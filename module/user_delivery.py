@@ -186,7 +186,7 @@ class DeliveryScan(Scan):
     def _delivered(self, ids: Collection[int]) -> set[int]:
         states = self.client.journal.member_states(self.source, self.target, sorted(ids), **self.route)
         self._review.difference_update(ids)
-        self._review.update(mid for mid, state in states.items() if state in ("review", "pending"))
+        self._review.update(mid for mid, state in states.items() if state == "review")
         return {mid for mid, state in states.items() if state == "confirmed"}
 
     def _drop(self, rows: list[Pending]) -> list[Pending]:
@@ -244,11 +244,6 @@ class DeliveryScan(Scan):
         except Exception as exc:
             await self._refused(rows, mode, exc)
             return
-        await self.node.wait_resume()
-        await self.app.forward_limit_call.wait(self.node)
-        await self.node.wait_resume()
-        if self.stopped():
-            raise ValueError("cancelled")
         try:
             result = await self._deliver(rows, requests, mode)
         except sqlite3.Error:
@@ -261,15 +256,13 @@ class DeliveryScan(Scan):
                 self.node.stat_forward(ForwardStatus.SuccessForward)
                 self.settle(mid, True)
             rows = [row for row in rows if row.id not in confirmed]
-            code = user_problem(exc)
-            if code in ("send_review", "send_unknown") or any(row.id in self._review for row in rows):
+            if user_problem(exc) == "send_review":
                 for row in rows:
                     self.settle(row.id, False, "send_review")
                 # Two in a row suggest a broken connection. Do not risk a third.
-                if rows:
-                    if self._unanswered_round == self.round:
-                        raise RoundOver("send_review") from exc
-                    self._unanswered_round = self.round
+                if self._unanswered_round == self.round:
+                    raise RoundOver("send_review") from exc
+                self._unanswered_round = self.round
             else:
                 self._unanswered_round = None
                 await self._refused(rows, mode, exc)
@@ -314,6 +307,11 @@ class DeliveryScan(Scan):
 
     async def _deliver(self, rows: list[UserMessage], requests: list[dict], mode: str) -> dict:
         client, app, node = self.client, self.app, self.node
+        await node.wait_resume()
+        await app.forward_limit_call.wait(node)
+        await node.wait_resume()
+        if self.stopped():
+            raise ValueError("cancelled")
         start = time.time()
         names = {r.id: Path(r.receipt.path).name for r in rows if r.receipt}
 

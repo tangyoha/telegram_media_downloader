@@ -682,12 +682,6 @@ class Application:
         except KeyError:
             pass
 
-        delete = _config.get("after_upload_telegram_delete", False)
-        if type(delete) is not bool:
-            raise ConfigError(
-                "after_upload_telegram_delete must be true or false without quotes"
-            )
-
         self.web_trusted_proxies = _config.get("web_trusted_proxies", [])
         self.web_public_origin = _config.get("web_public_origin", "")
         self.enable_web = _config.get("enable_web", False)
@@ -956,7 +950,7 @@ class Application:
         """Load user config"""
         config, _ = self.store.read(self.config_file)
         self.assign_config(config)
-        if config.get("after_upload_telegram_delete") is True:
+        if config.get("after_upload_telegram_delete"):
             logger.warning(
                 "Ignoring after_upload_telegram_delete. Telegram uploads now always keep local files."
             )

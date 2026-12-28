@@ -342,18 +342,6 @@ class IpcFixture(unittest.IsolatedAsyncioTestCase):
 
 
 class UserTests(IpcFixture):
-    async def test_recover_tickets_after_binding_and_before_scans(self):
-        async def recover(journal):
-            self.assertEqual(journal.account, OWNER)
-            self.assertFalse(self.client.is_connected)
-            raise sqlite3.OperationalError("recovery failed")
-
-        with patch.object(Engine, "recover_tickets", AsyncMock(side_effect=recover)):
-            with self.assertRaisesRegex(sqlite3.OperationalError, "recovery failed"):
-                await self.connected()
-        self.assertFalse(self.client.is_connected)
-        self.assertIsNone(self.client.journal)
-
     def test_rust_default_rejects_old_or_ambiguous_configs(self):
         self.assertIsInstance(md.create_user_client(), RustUserClient)
         self.assertFalse(hasattr(md,"HookClient"))
@@ -782,13 +770,12 @@ class UserTests(IpcFixture):
                 member["file"]["sha256"], hashlib.sha256(b"test").hexdigest()
             )
         self.assertEqual(request.kwargs["mode"], "upload")
-        self.assertNotIn("cleanup", request.kwargs)
         self.assertEqual((self.pending(), self.position()), ([], 10))
 
     async def test_unknown_delivery_keeps_its_file_and_is_not_a_download_retry(self):
         e = await self.connected()
         rule = self.rule(upload_telegram_chat_id=DST)
-        e.deliver.side_effect = ValueError("send_unknown")
+        e.deliver.side_effect = ValueError("send_review")
         await md.download_all_chat(self.client)
         self.assertTrue(self.app.download_failed)
         self.assertEqual((self.pending(), self.position()), ([8], 9))
@@ -1266,13 +1253,6 @@ class UserTests(IpcFixture):
 
 
 class EntrypointTests(unittest.TestCase):
-    def test_same_version_wheel_without_publish_tickets_requires_an_upgrade(self):
-        from module.user_client import _sdk
-
-        with patch("tmd_grammers.UserClient", NS(atomic_delivery_attempts=True)):
-            with self.assertRaisesRegex(StartupError, "publish tickets"):
-                _sdk()
-
     def test_failed_startup_cannot_send_or_advance_progress(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)

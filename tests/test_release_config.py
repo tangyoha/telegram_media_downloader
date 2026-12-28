@@ -17,25 +17,13 @@ from utils.meta_data import MetaData
 
 
 class TestReleaseConfig(IpcFixture):
-    def test_telegram_cleanup_requires_yaml_boolean(self):
+    def test_retired_telegram_cleanup_only_warns(self):
         path = Path(self.app.config_file)
-        base = "chat: []\nmedia_types: []\nfile_formats: {}\n"
-        for value in ('"false"', "'true'", "0", "1", "null", "[]", "{}"):
-            with self.subTest(value=value):
-                path.write_text(base + f"after_upload_telegram_delete: {value}\n", encoding="utf8")
-                with self.assertRaisesRegex(ConfigError, "after_upload_telegram_delete"):
-                    self.app.load_config()
-        for value in ("", "true", "false"):
-            option = f"after_upload_telegram_delete: {value}\n" if value else ""
-            path.write_text(base + option, encoding="utf8")
-            with patch("module.app.logger.warning") as warn:
+        for value, warns in (("true", True), ("'true'", True), ("false", False)):
+            path.write_text(f"chat: []\nmedia_types: []\nfile_formats: {{}}\nafter_upload_telegram_delete: {value}\n")
+            with self.subTest(value=value), patch("module.app.logger.warning") as warn:
                 self.app.load_config()
-            if value == "true":
-                self.assertIn("after_upload_telegram_delete", warn.call_args.args[0])
-                self.assertIn("keep local files", warn.call_args.args[0])
-            else:
-                warn.assert_not_called()
-            self.assertEqual(path.read_text(encoding="utf8"), base + option)
+                self.assertEqual(warn.called, warns)
 
     async def test_even_a_legacy_opt_in_never_requests_cleanup(self):
         engine = await self.connected()

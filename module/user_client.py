@@ -90,10 +90,6 @@ def _sdk():
         raise StartupError(
             f"Install the tmd-grammers {ENGINE_VERSION} platform wheel for rust_ipc"
         ) from None
-    if getattr(UserClient, "durable_publish_tickets", False) is not True:
-        raise StartupError(
-            f"Upgrade to the matching tmd-grammers {ENGINE_VERSION} wheel with durable publish tickets."
-        )
     return Journal, UserClient, UserError, login
 
 
