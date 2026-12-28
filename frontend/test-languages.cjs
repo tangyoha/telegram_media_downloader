@@ -38,7 +38,8 @@ module.exports = ({ page, context, url, read, snap, title, text, field }) => {
     other.setDefaultTimeout(6000);
     try {
       await other.goto(url);
-      await other.locator('.language-switch .combo-open').waitFor();
+      // The unlock page shows first and has a language menu too. Wait for the page that replaces it.
+      await other.getByRole('button', { name: zh['nav.settings'], exact: true }).waitFor();
       const before = { requests, config: read(), url: page.url() };
       await fn(async (code) => {
         await select(other, code);

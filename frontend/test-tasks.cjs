@@ -347,8 +347,12 @@ module.exports = async function taskEdges({ page, visible, snap, languages }) {
   await sheet.getByRole('button', { name: '恢复下载队列' }).waitFor();
   await ui('.task-error').waitFor({ state: 'detached' });
   assert.ok(await ui('.notice.shown').isHidden());
+  // The button answers at once. Cut the connection only after the server has agreed and the list is current.
+  const resumed = page.waitForResponse((r) => r.url().endsWith('/api/tasks/control'));
   await sheet.getByRole('button', { name: '恢复下载队列' }).click();
   await globalPause.waitFor();
+  await resumed;
+  await sync();
   failRead = true;
   await sheet.getByRole('alert').filter({ hasText: '暂时无法连接下载器' }).waitFor();
   assert.ok(await globalPause.isDisabled());
