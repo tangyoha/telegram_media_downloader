@@ -140,8 +140,7 @@ class RecoverSends(RecoveryCLI, unittest.TestCase):
         key = self.send(8, 9)
         self.db.execute("UPDATE scan_pending SET sends=1")
         for table in (
-            "scan_send_tickets", "publish_acks", "publish_attempts", "publish_history",
-            "publish_parked", "publish_retained",
+            "scan_send_tickets", "publish_acks", "publish_attempts", "publish_history", "publish_parked",
         ):
             self.db.execute(f"DROP TABLE IF EXISTS {table}")
         self.journal.close()

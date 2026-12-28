@@ -193,7 +193,7 @@ class DeliveryScan(Scan):
             states = journal.member_states(self.source, self.target, sorted(ids), **self.route)
         self._review.difference_update(ids)
         self._review.update(self._untracked.intersection(ids))
-        self._review.update(mid for mid, state in states.items() if state in ("review", "pending", "unknown"))
+        self._review.update(mid for mid, state in states.items() if state in ("review", "pending"))
         return states
 
     def _delivered(self, ids: Collection[int]) -> set[int]:
@@ -315,14 +315,11 @@ class DeliveryScan(Scan):
                 code = "send_review"
         if code == "flood_wait":
             await self._cool_down()
-        elif (
-            len(rows) > 1
-            and (code in ("caption_too_long", "text_too_long", "invalid_entity")
-                 or (invalid_request and code == "content_protected"))
-            and self._review.isdisjoint(row.id for row in rows)
+        elif len(rows) > 1 and (
+            code in ("caption_too_long", "text_too_long", "invalid_entity")
+            or (invalid_request and code == "content_protected")
         ):
-            # _delivered or _hold_changed just checked the whole selection.
-            # Only a definite content error identifies a bad member.
+            # _delivered or _hold_changed already checked the whole album.
             for row in rows:
                 await self._send([row], mode)
             return
