@@ -153,6 +153,25 @@ class Progress:
                 self.db.execute(f"DELETE FROM {table} WHERE task=?", (self.task,))
 
 
+def _continue_renamed(client: RustUserClient, chat: tuple[int, str, str], route: tuple[int, ...]) -> None:
+    """A rule that only spells its chat differently goes on where the former one stood."""
+    db = client.journal.db
+    if not Progress.known(db, *chat[:2]):
+        return
+    tasks = [json.loads(task) for task, in db.execute("SELECT task FROM scan_progress")]
+    names = {key[2] for key in tasks if (*key[:2], *key[3:]) == (*chat[:2], *route)}
+    if not names or chat[2] in names:
+        return
+    # A rule that still exists keeps its own progress.
+    for name in sorted(names.difference(map(peer_key, client.app.chat_download_config)))[:1]:
+        with _transaction(db):
+            for table in ("scan_progress", "scan_pending"):
+                db.execute(
+                    f"UPDATE {table} SET task=? WHERE task=?",
+                    (task_key(*chat, *route), task_key(*chat[:2], name, *route)),
+                )
+
+
 def configured_progress(
     client: RustUserClient, node: TaskNode, rule: ChatDownloadConfig, *, skip: Collection[int] = ()
 ) -> Progress:
@@ -161,15 +180,15 @@ def configured_progress(
     Its first run ever also adopts the list of an old version.
     """
     db, chat = client.journal.db, (client.me.id, "config", peer_key(node.chat_id))
-    target = node.upload_telegram_chat_id or 0
+    route = (node.source_id, node.upload_telegram_chat_id or 0, node.topic_id or 0)
+    _continue_renamed(client, chat, route)
     imported = set(rule.ids_to_retry)
     if not Progress.known(db, *chat):
         if rule.retry_error:
             raise rule.retry_error
         imported.update(rule.old_retries)
     progress = Progress(
-        db, task_key(*chat, node.source_id, target, node.topic_id or 0),
-        rule.last_read_message_id, imported=imported.difference(skip),
+        db, task_key(*chat, *route), rule.last_read_message_id, imported=imported.difference(skip),
     )
     # They are on the task's list now. Left in the file, a crash would repeat them.
     listed, rule.ids_to_retry, rule.retries_imported = rule.ids_to_retry, [], True

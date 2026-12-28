@@ -174,6 +174,14 @@ class TopicCommands(IpcFixture):
         await bot.download_from_link(self.bot, self.command("https://t.me/source/42/89"))
         self.assertEqual(queue_ids(), [])
 
+    async def test_single_reply_thread_link_of_an_ordinary_group(self):
+        self.e.forums.clear()
+        self.e.content = [row(78)]
+        for link in ("source/78?thread=41", "source/41/78"):
+            with self.subTest(link=link):
+                await bot.download_from_link(self.bot, self.command("https://t.me/" + link))
+                self.assertEqual(queue_ids(), [78])
+
     async def test_single_anchor_keeps_the_precise_message(self):
         await bot.download_from_link(self.bot, self.command("https://t.me/source/41/77"))
         self.assertEqual(queue_ids(), [77])

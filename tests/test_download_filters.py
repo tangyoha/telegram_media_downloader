@@ -1046,6 +1046,8 @@ class WebFilterTests(IpcFixture):
         self.assertEqual(path, "Topic_7/106.txt")
         self.assertEqual((Path(self.app.save_path) / path).read_text("utf8"), "风景")
         self.assertEqual(self.engine.forum_topics.await_count, 1)
+        # A failed lookup must not become the permanent name of the folder.
+        self.assertEqual(cache.folder(SRC, 7, "Books", "both", reserve=True), "Books (7)")
 
     async def test_ordinary_thread_is_not_a_forum_and_bad_layouts_rejected(self):
         self.app.file_path_prefix = ["chat_title", "topic"]

@@ -9,6 +9,7 @@ Only this module reads history and albums for a task. Subclasses do the work.
 from __future__ import annotations
 
 import asyncio
+import math
 import sqlite3
 import time
 from collections import deque
@@ -128,6 +129,10 @@ def single_refusal(
     return refusal(app, node, message, message.download_caption or "", forwarding=False)
 
 
+# The target does not take such a message. A listener asks again after a restart.
+REFUSED = {"content_protected", "media_forbidden", "text_forbidden", "unsupported_media", "unsupported_message"}
+
+
 class Incomplete(Exception):
     """Known members could not be read. Other messages continue."""
 
@@ -179,6 +184,8 @@ class Scan:
         self.skip = frozenset(skip)
         self.live = live
         self.count = self.round = 0
+        # Messages before this one were listed earlier, and may be finished.
+        self._first = progress.next
         self.failures: dict[Key, _Failure] = {}
         self._open: dict[int, _Unit] = {}
         # Finished members of an album that is not finished yet.
@@ -235,12 +242,14 @@ class Scan:
     async def once(self) -> None:
         """New messages first, then whatever an earlier attempt left on the list."""
         self.round += 1
+        self._first = self.progress.next
         self._growing.clear()
         self._broken = False
         try:
             await self._read_history()
             # What is still being downloaded is on the list as well.
             await self._settled()
+            self._first = self.progress.next
             if not self.stopped():
                 await self._read_listed()
         except Exception:
@@ -372,6 +381,10 @@ class Scan:
                 units.setdefault(key, []).append(row.mid)
         # An old failure never delays a message that was not tried yet.
         order = sorted(units, key=lambda key: (key in self.failures, units[key][0]))
+        if self.live:
+            # Those that waited longest come first, so that each one gets its turn.
+            due = {key: failure.due for key, failure in self.failures.items()}
+            order = sorted(order, key=lambda key: due.get(key, 0))[: self.ROUND]
         for index in range(0, len(order), 50):
             batch = order[index : index + 50]
             await self.node.wait_resume()
@@ -469,7 +482,9 @@ class Scan:
             else:
                 found = [row for row in found if album_key(row) == album_key(anchor)]
                 # A member seen here is remembered, even if no later read shows it.
-                self._list([r for r in found if r.id >= self.progress.start and self._in_range(r.id)])
+                # Only receipts tell which earlier ones are finished. Files have none.
+                first = self.progress.start if self.forwarding else self._first
+                self._list([r for r in found if r.id >= first and self._in_range(r.id)])
                 merge_newest(album, found)
                 members = self._members(key)
         absent = [m.mid for m in members if m.mid not in album]
@@ -530,16 +545,18 @@ class Scan:
         if isinstance(unit.key, str):
             self.progress.keep_captions({mid: unit.captions[mid] for mid in (*unit.failed, *unit.absent)})
         if unit.failed:
-            self._fail(unit.key, next(iter(unit.failed.values())))
+            refused = not unit.absent and REFUSED.issuperset(unit.failed.values())
+            self._fail(unit.key, next(iter(unit.failed.values())), refused=refused)
         elif unit.absent:
             self._fail(unit.key, "message_unavailable", unit.absent)
-        if not unit.failed or not self._retryable(unit.key):
+        # Only messages are sent as an album. Every file is finished on its own.
+        if not self.forwarding or not unit.failed or not self._retryable(unit.key):
             self._complete(unit.key)
             if saved:
                 self._save()
 
     def _complete(self, key: Key) -> None:
-        """The album is finished together. An interruption before this repeats it whole."""
+        """A sent album is finished together. An interruption before this repeats it whole."""
         ids = self._partial.pop(key, set())
         self._finished |= ids
         self._ahead |= {mid for mid in ids if mid >= self.progress.next}
@@ -554,9 +571,11 @@ class Scan:
         failure = self.failures.get(key)
         return failure is not None and failure.tries + 1 >= self.TRIES
 
-    def _fail(self, key: Key, code: str, absent: Collection[int] = ()) -> None:
+    def _fail(self, key: Key, code: str, absent: Collection[int] = (), *, refused: bool = False) -> None:
         tries = self.failures[key].tries + 1 if key in self.failures else 1
         wait = min(3600, self.PAUSE * 2 ** min(tries - 1, 6)) if self.live else 0
+        if self.live and refused and tries >= self.TRIES:
+            wait = math.inf
         self.failures[key] = _Failure(tries, self.round, time.monotonic() + wait, code, sorted(absent))
 
 
