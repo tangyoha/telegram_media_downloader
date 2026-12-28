@@ -168,7 +168,7 @@ When upgrading from v3.0.2 or earlier, the first run of each chat imports `ids_t
 
 `caption` filters read the original caption, including URLs and line breaks. File names still replace unsafe path characters. Update any expressions that relied on underscores replacing punctuation.
 
-An rclone dry run does not count as a successful upload. The app skips existing targets even when the environment sets `RCLONE_NO_CHECK_DEST`. Avoid conflicting remote types in the configuration file and environment. With deletion enabled, the app keeps the original and reports an upload failure if the destination points to the source or it cannot verify a separate copy.
+An rclone dry run does not count as a successful upload. The app skips existing targets even when the environment sets `RCLONE_NO_CHECK_DEST`. With deletion enabled, the app deletes the original after it has uploaded a new copy and checked it. If the remote already had the same file, the app keeps the original.
 
 ### Forum topic selection and archiving
 

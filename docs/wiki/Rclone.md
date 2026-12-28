@@ -51,8 +51,7 @@ The release image includes rclone. Follow the Docker guide for the first launch.
   ```
 
 - The default keeps local copies. A remote file with the same name will not be overwritten. If the application cannot confirm a match, it retains the local file. Check both copies before retrying.
-- When rclone skips an existing SFTP, FTP, SMB, WebDAV or S3-compatible destination, a matching hash alone cannot prove the files are independent. If automatic deletion is enabled, the app keeps the source and reports the upload as unsuccessful. Check the destination and keep automatic deletion off for shared storage.
-- Local aliases used by union or chunker must resolve to separate files for automatic cleanup. For the default split layout, the app checks the actual parts against the source with SHA-256, including when the index contains only MD5. With custom chunk names, numbering or environment overrides for a wrapper, verification may read back the entire file. Keep automatic deletion off for these layouts because matching contents alone cannot establish that the copy is independent.
+- With automatic deletion enabled, the app deletes the original only after it has uploaded a new copy and checked it. If the target already had a file with that name, the original stays, because an alias, a union, a mount or a shared folder may be showing the original itself. The upload then counts as complete only if the remote reports a matching SHA-1 or SHA-256 hash. Check the target before you delete such originals yourself.
 - With cloud uploads enabled, individual web downloads do not replay automatically after restart. The separate `after_upload_telegram_delete` setting applies to uploads to Telegram.
 
 ## Native installation
