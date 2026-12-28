@@ -831,6 +831,32 @@ class RoundsCutShort(ScanWorld):
 
         self.enterContext(patch.object(TaskNode, "wait_retry", wait))
 
+    @on("upload", rows=[photo(8), photo(9), single(10)])
+    async def test_download_errors_never_publish_a_partial_album(self, route):
+        for code in ("busy", "startup_timeout", "flood_wait", "sha256_mismatch"):
+            attempts = []
+
+            async def interrupted(chat, mid, *args, **kwargs):
+                if mid == 9:
+                    attempts.append(mid)
+                    raise UserError(code)
+                return await self.engine.save(chat, mid, *args, **kwargs)
+
+            with self.subTest(code=code):
+                self.engine.download.side_effect = interrupted
+                self.engine.status = AsyncMock(return_value={"cooldown_ms": 65_000})
+                await route.turn()
+                self.assertEqual(attempts, [9] * Scan.TRIES)
+                self.assertEqual(self.world.sent, [[10]])
+                self.assertEqual(self.pending(), [8, 9])
+                self.assertEqual(self.client.journal.member_states(SRC, DST, [8, 9]), {})
+                if code == "flood_wait":
+                    self.assertIn(65, self.waits)
+        await route.restart()
+        await route.turn()
+        self.assertEqual(self.world.sent, [[10], [8, 9]])
+        self.assertEqual(self.pending(), [])
+
     @on(*SAVED, rows=[photo(8), photo(9), single(10)])
     async def test_preparation_failures_never_split_the_album(self, route):
         for code in ("busy", "startup_timeout", "unauthorized", "storage_error", "send_rejected"):

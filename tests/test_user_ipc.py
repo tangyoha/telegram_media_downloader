@@ -764,12 +764,10 @@ class UserTests(IpcFixture):
         e.download.side_effect = interrupted
         await md.download_all_chat(self.client)
         self.assertTrue(self.app.download_failed)
-        # Three attempts keep the album together. Then the readable part goes ahead.
+        # A failed file download cannot authorize a smaller album on the last try.
         self.assertEqual(self.downloaded(), [8, 9] * 3)
-        self.assertEqual([m["message_id"] for m in e.deliver.await_args.args[3]], [8])
-        # An unfinished album stays whole. The real journal then drops what it confirmed.
-        self.assertEqual((self.pending(), rule.node.pending_retry_ids), ([8, 9], {9}))
-        e.deliver.reset_mock()
+        e.deliver.assert_not_awaited()
+        self.assertEqual((self.pending(), rule.node.pending_retry_ids), ([8, 9], {8, 9}))
         self.app.download_failed = False
         e.download.side_effect = e.save
         await md.download_all_chat(self.client)

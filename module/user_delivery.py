@@ -413,8 +413,11 @@ class UploadScan(DeliveryScan):
             except Exception as exc:
                 if self.stopped():
                     return
-                logger.warning("Download for upload failed ({})", user_problem(exc))
-                found, failed[row.id] = False, user_problem(exc)
+                code = user_problem(exc)
+                logger.warning("Download for upload failed ({})", code)
+                if code == "flood_wait":
+                    await self._cool_down()
+                found, failed[row.id] = False, code
             if self.stopped():
                 return
             if found:
@@ -427,8 +430,8 @@ class UploadScan(DeliveryScan):
                     self.settle(row.id, True)
             else:
                 failed.setdefault(row.id, "download_failed")
-        if failed and not self._last_try(key):
-            # Keep the album together while another attempt may complete it.
+        if failed:
+            # A failed download never proves that the member disappeared from the source.
             failed.update((row.id, "download_failed") for row in ready)
             ready = []
         for mid, code in failed.items():
