@@ -224,6 +224,8 @@ class Scan:
             except Exception as exc:
                 if self.stopped():
                     return []
+                if isinstance(exc, RoundOver) and user_problem(exc) == "send_review":
+                    break  # A new automatic round would put more messages at risk.
                 if index == len(self.DELAYS):
                     raise
                 logger.warning("Scan interrupted, trying again ({})", user_problem(exc))

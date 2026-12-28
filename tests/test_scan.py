@@ -754,6 +754,22 @@ class Interruptions(ScanWorld):
         await finish(route)
         self.assertEqual(route.node.scan_error, "send_review")
 
+    @on("upload", "web", "bot", rows=[single(i) for i in range(8, 13)])
+    async def test_two_consecutive_lost_receipts_stop_new_sends_until_the_next_poll(self, route):
+        def lose(ids):
+            raise ConnectionError
+
+        self.world.after = lose
+        await route.turn()
+        self.assertEqual(self.world.sent, [[8], [9]])
+        self.assertEqual(self._rows("SELECT sends FROM scan_pending ORDER BY mid"), [1, 1, 0, 0, 0])
+        self.world.after = lambda ids: None
+        await route.turn()
+        await route.restart()
+        await route.turn()
+        self.assertEqual(self.world.sent, [[8], [9], [10], [11], [12]])
+        self.assertEqual(self.pending(), [8, 9])
+
     @on("upload", "web", "bot", rows=[single(i) for i in range(8, 12)])
     async def test_multiple_unanswered_messages_do_not_block_an_unrelated_send(self, route):
         def before(ids):

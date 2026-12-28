@@ -183,6 +183,7 @@ class DeliveryScan(Scan):
         route = dict(account=self.client.me.id, source=self.source, target=self.target, topic=self.route["topic"])
         self._untracked = set() if reply else set(untracked_sends(self.client.journal.db, route))
         self._review: set[int] = set()
+        self._unanswered_round: int | None = None
 
     def _states(self, ids: Collection[int]) -> dict[int, str]:
         return self.client.journal.member_states(self.source, self.target, sorted(ids), **self.route)
@@ -273,6 +274,8 @@ class DeliveryScan(Scan):
         except Exception as exc:
             if self.stopped():
                 raise
+            from tmd_grammers import SendUnknown
+
             confirmed = self._delivered(ids)
             for mid in confirmed:
                 self.node.stat_forward(ForwardStatus.SuccessForward)
@@ -282,9 +285,17 @@ class DeliveryScan(Scan):
             if code in ("send_review", "send_unknown") or any(row.id in self._review for row in rows):
                 for row in rows:
                     self.settle(row.id, False, "send_review")
+                # Only a newly lost receipt counts. An existing hold made no request.
+                if isinstance(exc, SendUnknown):
+                    if self._unanswered_round == self.round:
+                        raise RoundOver("send_review") from exc
+                    self._unanswered_round = self.round
             else:
+                self._unanswered_round = None
                 await self._refused(rows, mode, exc)
             return
+        if not result["duplicate"]:
+            self._unanswered_round = None
         self.node.stat_forward(
             ForwardStatus.SkipForward if result["duplicate"] else ForwardStatus.SuccessForward, len(rows)
         )
