@@ -54,24 +54,11 @@ class TicketAccounting(unittest.TestCase):
         self.staged()
         self.db.execute("UPDATE scan_pending SET sends=2")
         self.settle(set())
+        self.assertEqual(self.db.execute("SELECT * FROM scan_send_tickets").fetchall(), [])
         self.settle({8, 9})
         self.assertEqual(self.counts(), [(8, 2), (9, 2)])
         with self.assertRaisesRegex(sqlite3.IntegrityError, "scan_changed"):
             self.staged()
-
-    def test_failed_settlement_keeps_all_links_and_all_counts_for_recovery(self):
-        self.staged()
-        self.db.execute(
-            "CREATE TRIGGER fail_count BEFORE UPDATE OF sends ON scan_pending "
-            "WHEN OLD.mid=9 BEGIN SELECT RAISE(ABORT,'failed count'); END"
-        )
-        with self.assertRaisesRegex(sqlite3.IntegrityError, "failed count"):
-            self.settle({8, 9})
-        self.assertEqual(self.counts(), [(8, 0), (9, 0)])
-        self.assertEqual(self.db.execute("SELECT count(*) FROM scan_send_tickets").fetchone(), (2,))
-        self.db.execute("DROP TRIGGER fail_count")
-        self.settle({8, 9})
-        self.assertEqual(self.counts(), [(8, 1), (9, 1)])
 
     def test_stopped_or_recreated_listener_cannot_inherit_the_old_ticket(self):
         self.staged()

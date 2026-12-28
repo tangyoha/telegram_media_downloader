@@ -185,15 +185,19 @@ class DeliveryScan(Scan):
         self._review: set[int] = set()
         self._unanswered_round: int | None = None
 
-    def _states(self, ids: Collection[int]) -> dict[int, str]:
-        return self.client.journal.member_states(self.source, self.target, sorted(ids), **self.route)
-
-    def _delivered(self, ids: Collection[int]) -> set[int]:
-        states = self._states(ids)
+    def _refresh_delivery(self, ids: Collection[int], *, changed=False) -> dict[int, str]:
+        journal = self.client.journal
+        states = journal.member_states(self.source, self.target, sorted(ids), **self.route)
+        if changed and {"ready", "rejected"}.intersection(states.values()):
+            journal.hold_for_review(self.source, self.target, ids, **self.route)
+            states = journal.member_states(self.source, self.target, sorted(ids), **self.route)
         self._review.difference_update(ids)
         self._review.update(self._untracked.intersection(ids))
         self._review.update(mid for mid, state in states.items() if state in ("review", "pending", "unknown"))
-        return {mid for mid, state in states.items() if state == "confirmed"}
+        return states
+
+    def _delivered(self, ids: Collection[int]) -> set[int]:
+        return {mid for mid, state in self._refresh_delivery(ids).items() if state == "confirmed"}
 
     def _drop(self, rows: list[Pending]) -> list[Pending]:
         """Keep the whole unresolved album on the list, out of filters, downloads and retries."""
@@ -240,13 +244,8 @@ class DeliveryScan(Scan):
 
     def _hold_changed(self, ids: list[int]) -> bool:
         """A new refusal cannot resolve a previous send with no receipt."""
-        states = self._states(ids)
-        if any(state in ("unknown", "ready", "rejected") for state in states.values()):
-            self.client.journal.hold_for_review(self.source, self.target, ids, **self.route)
-            states = self._states(ids)
-        held = {mid for mid, state in states.items() if state in ("review", "pending")}
-        self._review.update(held)
-        return bool(held)
+        self._refresh_delivery(ids, changed=True)
+        return not self._review.isdisjoint(ids)
 
     async def _refuse(self, row: UserMessage, reason: str, clause: str) -> None:
         if self._hold_changed([row.id]):
@@ -320,10 +319,10 @@ class DeliveryScan(Scan):
             len(rows) > 1
             and (code in ("caption_too_long", "text_too_long", "invalid_entity")
                  or (invalid_request and code == "content_protected"))
-            and not {"unknown", "pending", "review"}.intersection(self._states([r.id for r in rows]).values())
+            and self._review.isdisjoint(row.id for row in rows)
         ):
-            # Only a definite content error identifies a bad member. Busy,
-            # transport failures and generic rejections apply to the whole job.
+            # _delivered or _hold_changed just checked the whole selection.
+            # Only a definite content error identifies a bad member.
             for row in rows:
                 await self._send([row], mode)
             return

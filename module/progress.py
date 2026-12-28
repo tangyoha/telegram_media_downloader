@@ -55,6 +55,11 @@ def task_key(*parts: object) -> str:
     return json.dumps(parts, ensure_ascii=False, separators=(",", ":"))
 
 
+def has_table(db: sqlite3.Connection, name: str) -> bool:
+    """A new or pre-ticket journal can be inspected before the first scan."""
+    return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone() is not None
+
+
 def send_task(task: str) -> tuple[dict, dict] | None:
     """Only saved senders have a recoverable route. None of them reply to a message."""
     try:
@@ -84,7 +89,7 @@ def send_task(task: str) -> tuple[dict, dict] | None:
 
 def untracked_sends(db: sqlite3.Connection, route: dict, *, task: str | None = None) -> dict[int, int]:
     """Find pre-ticket counts with no delivery record on this exact destination route."""
-    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='scan_pending'").fetchone():
+    if not has_table(db, "scan_pending"):
         return {}
     from tmd_grammers.reconcile import inspect_delivery
 
@@ -114,12 +119,12 @@ def settle_send_ticket(db: sqlite3.Connection, ticket: str, unknown_ids: set[int
     """Consume a staged selection once, in the journal's receipt transaction, including at startup."""
     if not db.in_transaction:
         raise sqlite3.ProgrammingError("invalid_scan_transaction")
-    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='scan_send_tickets'").fetchone():
+    if not has_table(db, "scan_send_tickets"):
         return
-    rows = db.execute("SELECT task,mid,before FROM scan_send_tickets WHERE ticket=?", (ticket,)).fetchall()
-    if rows:
+    if unknown_ids:
+        rows = db.execute("SELECT task,mid,before FROM scan_send_tickets WHERE ticket=?", (ticket,)).fetchall()
         _count_unknown(db, rows, unknown_ids)
-        db.execute("DELETE FROM scan_send_tickets WHERE ticket=?", (ticket,))
+    db.execute("DELETE FROM scan_send_tickets WHERE ticket=?", (ticket,))
 
 
 class Progress:
@@ -166,7 +171,7 @@ class Progress:
     @staticmethod
     def known(db: sqlite3.Connection, *parts: object) -> bool:
         """Whether any task whose key begins with these parts has ever started."""
-        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='scan_progress'").fetchone():
+        if not has_table(db, "scan_progress"):
             return False
         prefix = task_key(*parts)[:-1] + ","
         return db.execute(
@@ -225,6 +230,12 @@ class Progress:
         finally:
             attempt.closed = True
 
+    def _send_counts(self, ids: Collection[int]) -> dict[int, int]:
+        marks = ",".join("?" for _ in ids)
+        return dict(self.db.execute(
+            f"SELECT mid,sends FROM scan_pending WHERE task=? AND mid IN ({marks})", (self.task, *ids)
+        ))
+
     def _stage_send(self, ticket: str, before: dict[int, int]) -> None:
         """Attach all members or roll the journal transaction back. No publication yet."""
         staged = self.db.executemany(
@@ -264,11 +275,7 @@ class _SendAttempt:
             raise sqlite3.ProgrammingError("wrong_scan_database")
         self.progress, self.db = progress, db
         self.staged = self.closed = False
-        marks = ",".join("?" for _ in ids)
-        self.before = dict(progress.db.execute(
-            f"SELECT mid,sends FROM scan_pending WHERE task=? AND mid IN ({marks})",
-            (progress.task, *ids),
-        ))
+        self.before = progress._send_counts(ids)
         if (
             progress.closed or not ids or len(self.before) != len(ids)
             or any(type(n) is not int or not 0 <= n < MAX_SENDS for n in self.before.values())
@@ -284,8 +291,7 @@ class _SendAttempt:
         if not isinstance(ticket, str) or not re.fullmatch("[a-f0-9]{64}", ticket):
             raise sqlite3.IntegrityError("invalid_send_ticket")
         if self.progress._temporary:
-            current = {r.mid: r.sends for mid in self.before for r in self.progress.pending(mid=mid)}
-            if current != self.before:
+            if self.progress._send_counts(self.before) != self.before:
                 raise sqlite3.IntegrityError("scan_changed")
         else:
             self.progress._stage_send(ticket, self.before)

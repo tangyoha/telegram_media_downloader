@@ -48,6 +48,7 @@ class World:
         self.targets: set[int] = set()
         # The worker retains status across a client restart, never the send body.
         self.tickets: dict[str, dict] = {}
+        self.status_error: Exception | None = None
         self.prepared: Callable[[list[int]], None] = lambda ids: None
         self.receipt: Callable[[list[int]], list[int | None]] = lambda ids: [5000 + mid for mid in ids]
         self.recorded: Callable[[list[int]], None] = lambda ids: None
@@ -70,6 +71,7 @@ class World:
 class PagedEngine(Engine):
     world: World
     history = UserClient.history
+    real_deliver = UserClient.deliver
     recover_tickets = UserClient.recover_tickets
 
     def __init__(self, root, **options) -> None:
@@ -146,6 +148,8 @@ class PagedEngine(Engine):
         status = self.world.tickets.get(ticket, dict(**args, state="absent", started=False))
         assert status["operation_id"] == args["operation_id"]
         if op == "send_status":
+            if self.world.status_error:
+                raise self.world.status_error
             return dict(status)
         if op == "send_ack":
             self.world.tickets.pop(ticket, None)
@@ -172,9 +176,6 @@ class PagedEngine(Engine):
         self.world.recorded(ids)
         return {"ids": result}
 
-    async def real_deliver(self, *args, **kwargs) -> dict:
-        return await UserClient.deliver(self, *args, **kwargs)
-
 
 class ScanWorld(IpcFixture):
     """Runs one kind of task. A subclass chooses which."""
@@ -198,6 +199,9 @@ class ScanWorld(IpcFixture):
         sdk.start()
         self.addCleanup(sdk.stop)
         await self.connected()
+
+    def send_counts(self) -> list[int]:
+        return self._rows("SELECT sends FROM scan_pending ORDER BY mid")
 
     async def reopen(self) -> None:
         """Close the client and the database, then start again like a new process."""

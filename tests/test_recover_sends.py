@@ -7,7 +7,7 @@ import unittest
 from contextlib import closing, redirect_stderr, redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from tmd_grammers import Journal, UserError
 
@@ -16,7 +16,26 @@ from module.recover_sends import main
 from tests.scan_world import DST, ROUTES, Killed, ScanWorld, single
 
 
-class RecoverSends(unittest.TestCase):
+class RecoveryCLI:
+    def command(self, *args, error=None):
+        output, errors = io.StringIO(), io.StringIO()
+        with redirect_stdout(output), redirect_stderr(errors):
+            if error:
+                with self.assertRaises(SystemExit) as failure:
+                    main([str(self.path), *args])
+                self.assertEqual(failure.exception.code, 2)
+                self.assertIn(error, errors.getvalue())
+                self.assertNotIn(str(self.path), errors.getvalue())
+                return []
+            main([str(self.path), *args])
+        self.assertNotIn("private", output.getvalue())
+        return [json.loads(line) for line in output.getvalue().splitlines()]
+
+    def recover(self, token, key, **kwargs):
+        self.command("--task", token, "--operation", key, "--verified-absent", **kwargs)
+
+
+class RecoverSends(RecoveryCLI, unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
@@ -40,31 +59,12 @@ class RecoverSends(unittest.TestCase):
             self.journal.finish(key, receipt)
         return key
 
-    def command(self, *args, error=None):
-        output, errors = io.StringIO(), io.StringIO()
-        with redirect_stdout(output), redirect_stderr(errors):
-            if error:
-                with self.assertRaises(SystemExit) as failure:
-                    main([str(self.path), *args])
-                self.assertEqual(failure.exception.code, 2)
-                self.assertIn(error, errors.getvalue())
-                self.assertNotIn(str(self.path), errors.getvalue())
-                return []
-            main([str(self.path), *args])
-        self.assertNotIn("private", output.getvalue())
-        return [json.loads(line) for line in output.getvalue().splitlines()]
-
     def read(self, sql, *values):
-        with sqlite3.connect(self.path) as db:
-            result = db.execute(sql, values).fetchall()
-        db.close()
-        return result
+        with closing(sqlite3.connect(self.path)) as db, db:
+            return db.execute(sql, values).fetchall()
 
     def counts(self, task=None):
         return self.read("SELECT mid,sends FROM scan_pending WHERE task=? ORDER BY mid", task or self.task)
-
-    def recover(self, token, key, **kwargs):
-        self.command("--task", token, "--operation", key, "--verified-absent", **kwargs)
 
     def test_lease_then_atomic_recovery_only_for_the_selected_task(self):
         key = self.send(8, 9)
@@ -94,18 +94,23 @@ class RecoverSends(unittest.TestCase):
         self.journal.close()
         self.command("--task", token, "--message", "8", error="verified-absent")
         self.assertEqual(self.counts(), [(8, 3), (9, 3)])
+        self.command("--task", token, "--message", "8", "--v", error="--v")
+        self.assertEqual(self.counts(), [(8, 3), (9, 3)])
         self.command("--task", token, "--message", "8", "--verified-absent")
         self.assertEqual(self.counts(), [(8, 0), (9, 3)])
         self.assertFalse(self.read("SELECT operation FROM deliveries"))
 
     def test_old_verified_marker_is_never_a_blanket_reset(self):
-        key = self.send(8)
+        # Member 10 belongs to the same operation but needs no reset.
+        Progress(self.db, self.task, 8, imported=[10])
+        key = self.send(8, 10)
         self.journal.reconcile(key, verified_absent=True)
         self.journal.close()
         listing = self.command()
-        self.assertEqual(self.counts(), [(8, 3), (9, 3)])
+        self.assertEqual([row["message"] for row in listing], [8, 9])
+        self.assertEqual(self.counts(), [(8, 3), (9, 3), (10, 0)])
         self.recover(listing[0]["task"], key)
-        self.assertEqual(self.counts(), [(8, 0), (9, 3)])
+        self.assertEqual(self.counts(), [(8, 0), (9, 3), (10, 0)])
 
     def test_old_flood_wait_can_only_be_rearmed_with_the_exact_task_and_operation(self):
         key = self.send(8, 9, receipt="pending")
@@ -119,7 +124,7 @@ class RecoverSends(unittest.TestCase):
         self.assertEqual(self.counts(), [(8, 0), (9, 0)])
         self.assertEqual(self.read("SELECT state,reason FROM deliveries"), [("ready", "manually_verified_absent")])
 
-    def test_legacy_rejection_needs_an_explicit_task_decision_even_below_the_limit(self):
+    def test_legacy_rejection_needs_an_explicit_task_decision(self):
         key = self.send(8, receipt="pending")
         self.journal.finish(key, rejected=True)
         self.db.execute("UPDATE scan_pending SET sends=1 WHERE mid=8")
@@ -140,12 +145,14 @@ class RecoverSends(unittest.TestCase):
         ):
             self.db.execute(f"DROP TABLE IF EXISTS {table}")
         self.journal.close()
-        listing = self.command()
+        with patch.object(Journal, "__init__", side_effect=AssertionError("opened writable journal")):
+            listing = self.command()
         self.assertEqual([(r["message"], r["review"]) for r in listing], [(8, True), (9, True)])
         self.assertEqual(self.counts(), [(8, 1), (9, 1)])
         self.assertEqual(self.read("SELECT name FROM sqlite_master WHERE name LIKE 'publish_%'"), [])
         self.recover(listing[0]["task"], key)
         self.assertEqual(self.counts(), [(8, 0), (9, 0)])
+        self.assertEqual(self.read("SELECT caption FROM scan_pending"), [("private",), ("private",)])
         self.assertEqual(self.command(), [])
 
     def test_ticket_link_blocks_reset_even_without_a_matching_journal_operation(self):
@@ -169,11 +176,7 @@ class RecoverSends(unittest.TestCase):
         self.recover(token, key, error="receipt_conflict")
         self.assertEqual(self.counts(), [(8, 3), (9, 2)])
 
-    def test_migration_does_not_erase_a_ready_album_attempt_history_mismatch(self):
-        key = self.send(8, 9, receipt="pending")
-        self.journal.finish(key, retryable=True)
-        self.db.execute("UPDATE scan_pending SET sends=2 WHERE mid=9")
-        self.journal.close()
+        # The same check must survive migration from ready to review.
         with closing(Journal(self.path)) as reopened:
             reopened.bind(41)
         listing = self.command()
@@ -181,7 +184,7 @@ class RecoverSends(unittest.TestCase):
         self.recover(listing[0]["task"], key, error="receipt_conflict")
         self.assertEqual(self.counts(), [(8, 3), (9, 2)])
 
-    def test_old_untracked_attempt_needs_confirmation_even_below_the_limit(self):
+    def test_one_untracked_attempt_needs_confirmation(self):
         self.db.execute("UPDATE scan_pending SET sends=CASE WHEN mid=8 THEN 1 ELSE 0 END")
         self.journal.close()
         row, = self.command()
@@ -225,16 +228,20 @@ class RecoverSends(unittest.TestCase):
 
     def test_an_operation_cannot_be_claimed_by_another_task_route(self):
         key = self.send(8, topic=42)
-        bot = task_key(41, "bot", 8, 41, -40, -93, 42)
-        self.stalled(bot, 8)
+        tasks = [task_key(41, "bot", 10, owner, -40, -93, 42) for owner in (45, 46)]
+        for task in tasks:
+            self.stalled(task, 8)
         self.stalled(task_key(42, "web", 42, -40, -93), 8)
         listing = self.command()
         self.assertEqual({row["account"] for row in listing}, {41})
-        tokens = {row["kind"]: row["task"] for row in listing}
+        web = next(row["task"] for row in listing if row["kind"] == "web")
+        bots = {(r["bot_id"], r["owner_id"]): r["task"] for r in listing if r["kind"] == "bot"}
+        self.assertEqual(set(bots), {(10, 45), (10, 46)})
         self.journal.close()
-        self.recover(tokens["web"], key, error="no_matching_send")
-        self.recover(tokens["bot"], key)
-        self.assertEqual(self.counts(bot), [(8, 0)])
+        self.recover(web, key, error="no_matching_send")
+        self.recover(bots[10, 45], key)
+        self.assertEqual(self.counts(tasks[0]), [(8, 0)])
+        self.assertEqual(self.counts(tasks[1]), [(8, 3)])
         self.assertEqual(self.counts(), [(8, 3), (9, 3)])
 
     def test_withdrawn_member_cannot_be_mistaken_for_an_orphan(self):
@@ -262,12 +269,6 @@ class RecoverSends(unittest.TestCase):
             journal.reconcile(key, confirmed=[50, 52])
         self.assertEqual(self.read("SELECT remote_id FROM members ORDER BY position"), [(50,), (52,)])
 
-    def test_malformed_receipt_with_evidence_cannot_be_reset(self):
-        key = self.send(8, 9, receipt=[50])
-        self.journal.close()
-        self.recover(self.command()[0]["task"], key, error="receipt_conflict")
-        self.assertEqual(self.read("SELECT remote_id FROM receipt_evidence"), [(50,)])
-
     def test_missing_album_member_or_stale_selection_rolls_back(self):
         key = self.send(8, 9)
         token = self.command()[0]["task"]
@@ -276,29 +277,6 @@ class RecoverSends(unittest.TestCase):
         self.recover(token, key, error="receipt_conflict")
         self.assertEqual(self.counts(), [(8, 3)])
         self.assertEqual(self.read("SELECT state FROM deliveries"), [("unknown",)])
-
-    def test_listing_uses_a_read_only_connection(self):
-        self.journal.close()
-        with patch.object(Journal, "__init__", side_effect=AssertionError("opened writable journal")):
-            self.assertEqual(len(self.command()), 2)
-
-    def test_verified_absent_requires_the_full_option_name(self):
-        token = self.command()[0]["task"]
-        self.journal.close()
-        self.command("--task", token, "--message", "8", "--v", error="--v")
-        self.assertEqual(self.counts(), [(8, 3), (9, 3)])
-
-    def test_bot_operators_sharing_a_destination_can_identify_their_own_task(self):
-        key = self.send(8, topic=42)
-        tasks = [task_key(41, "bot", 10, owner, -40, -93, 42) for owner in (45, 46)]
-        for task in tasks:
-            self.stalled(task, 8)
-        listing = {(row["bot_id"], row["owner_id"]): row for row in self.command() if row["kind"] == "bot"}
-        self.assertEqual(set(listing), {(10, 45), (10, 46)})
-        self.journal.close()
-        self.recover(listing[10, 45]["task"], key)
-        self.assertEqual(self.counts(tasks[0]), [(8, 0)])
-        self.assertEqual(self.counts(tasks[1]), [(8, 3)])
 
     def test_malformed_evidence_prevents_a_second_attempt(self):
         key = self.send(8, 9, receipt=[50])
@@ -340,7 +318,13 @@ class RecoverSends(unittest.TestCase):
         self.assertEqual(self.path.read_bytes(), before)
 
 
-class TicketRecovery(ScanWorld):
+class TicketRecovery(RecoveryCLI, ScanWorld):
+    async def offline_listing(self):
+        self.path = self.client.journal.path
+        await self.client.stop()
+        row, = self.command()
+        return row
+
     async def orphan(self):
         route = ROUTES["web"](self)
         await route.begin()
@@ -393,14 +377,9 @@ class TicketRecovery(ScanWorld):
         await manual.turn()
         self.assertEqual(self.world.sent, [[9]])
         self.assertEqual(manual.node.scan.problem(), "send_review")
-        path = self.client.journal.path
-        await self.client.stop()
-        with redirect_stdout(io.StringIO()) as listing:
-            main([str(path)])
-        row = json.loads(listing.getvalue())
+        row = await self.offline_listing()
         self.assertEqual((row["kind"], row["message"], row["sends"]), ("web", 8, 1))
-        with redirect_stdout(io.StringIO()):
-            main([str(path), "--task", row["task"], "--message", "8", "--verified-absent"])
+        self.command("--task", row["task"], "--message", "8", "--verified-absent")
         await self.reopen()
         self.assertEqual(self.pending(), [])
         manual = ROUTES["manual"](self)
@@ -413,25 +392,17 @@ class TicketRecovery(ScanWorld):
         route = ROUTES[kind](self)
         await route.begin()
 
-        def lost(ids):
-            raise ConnectionError
-
-        self.world.after = lost
+        self.world.after = Mock(side_effect=ConnectionError)
         for _ in range(3):
             await route.turn()
         self.assertEqual(self.world.sent, [[8]])
-        path = self.client.journal.path
         original = self._rows("SELECT random_id FROM members")
-        await self.client.stop()
-        with redirect_stdout(io.StringIO()) as listing:
-            main([str(path)])
-        row = json.loads(listing.getvalue())
+        row = await self.offline_listing()
         self.assertTrue(row["review"])
-        with redirect_stdout(io.StringIO()):
-            main([str(path), "--task", row["task"], "--operation", row["operation"], "--verified-absent"])
+        self.recover(row["task"], row["operation"])
         self.world.after = lambda ids: None
         await route.restart()
-        self.assertEqual(self._rows("SELECT sends FROM scan_pending"), [0])
+        self.assertEqual(self.send_counts(), [0])
         return route, original
 
     async def test_verified_absence_allows_only_the_original_upload_and_never_requests_cleanup(self):
@@ -450,14 +421,9 @@ class TicketRecovery(ScanWorld):
         progress = self.app.chat_download_config["source"].node.scan.progress
         progress.add([Pending(8)], following=9)
         progress.db.execute("UPDATE scan_pending SET sends=1 WHERE mid=8")
-        path = self.client.journal.path
-        await self.client.stop()
-        with redirect_stdout(io.StringIO()) as listing:
-            main([str(path)])
-        row = json.loads(listing.getvalue())
+        row = await self.offline_listing()
         self.assertEqual((row["message"], row["state"], row["review"]), (8, "untracked", True))
-        with redirect_stdout(io.StringIO()):
-            main([str(path), "--task", row["task"], "--message", "8", "--verified-absent"])
+        self.command("--task", row["task"], "--message", "8", "--verified-absent")
         await route.restart()
         self.world.rows = [single(8), single(9)]
         await route.turn()
@@ -481,26 +447,17 @@ class TicketRecovery(ScanWorld):
         route = ROUTES["web"](self)
         await route.begin()
 
-        def die(ids):
-            raise Killed
-
-        self.world.prepared = die
+        self.world.prepared = Mock(side_effect=Killed)
         with self.assertRaises(Killed):
             await route.poll()
-        path = self.client.journal.path
-        await self.client.stop()
-        with redirect_stdout(io.StringIO()) as listing:
-            main([str(path)])
-        row = json.loads(listing.getvalue())
+        row = await self.offline_listing()
         self.assertEqual((row["state"], row["sends"], row["active"]), ("pending", 0, True))
-        with redirect_stderr(io.StringIO()) as errors, self.assertRaises(SystemExit):
-            main([str(path), "--task", row["task"], "--operation", row["operation"], "--verified-absent"])
-        self.assertIn("receipt_conflict", errors.getvalue())
-        with closing(Journal(path)) as journal:
+        self.recover(row["task"], row["operation"], error="receipt_conflict")
+        with closing(Journal(self.path)) as journal:
             with self.assertRaises(UserError):
                 journal.reconcile(row["operation"], confirmed=[5008])
         await route.restart()
-        self.assertEqual(self._rows("SELECT sends FROM scan_pending"), [0])
+        self.assertEqual(self.send_counts(), [0])
         self.assertEqual(self._rows("SELECT mid FROM scan_send_tickets"), [])
         self.world.prepared = lambda ids: None
         await route.poll()

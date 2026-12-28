@@ -7,7 +7,7 @@ import sqlite3
 from contextlib import closing
 from pathlib import Path
 
-from module.progress import MAX_SENDS, send_task
+from module.progress import MAX_SENDS, has_table, send_task
 from module.user_client import StartupError, _sdk
 
 try:
@@ -26,10 +26,10 @@ def require_recovery_sdk() -> None:
 
 
 def _stopped(db, *, token=None):
-    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='scan_pending'").fetchone():
+    if not has_table(db, "scan_pending"):
         return
     links = set()
-    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='scan_send_tickets'").fetchone():
+    if has_table(db, "scan_send_tickets"):
         links = set(db.execute("SELECT task,mid FROM scan_send_tickets"))
     for task, mid, sends in db.execute(
         "SELECT task,mid,sends FROM scan_pending ORDER BY task,mid"
@@ -62,41 +62,35 @@ def _selection(db, args):
 def _restore(journal, args):
     db = journal.db
     with journal.recovery() as decide:
-        selected = _selection(db, args)
-        if any(row.get("active") for _, row in selected):
-            raise UserError("receipt_conflict")
-        task, first = selected[0]
+        matches = _selection(db, args)
+        task, first = matches[0]
+        selected = {row["message"]: row for _, row in matches}
         members = first["members"]
-        route, _ = send_task(task)
         for mid in members:
-            row = inspect_delivery(db, **route, message=mid)
-            if (
-                not row or row.get("active") or row["conflict"] or row["operation"] != args.operation
-                or not db.execute("SELECT 1 FROM scan_pending WHERE task=? AND mid=?", (task, mid)).fetchone()
-            ):
+            # Only siblings omitted from the stopped list still need inspection.
+            row = selected.get(mid)
+            if row is None and db.execute("SELECT 1 FROM scan_pending WHERE task=? AND mid=?", (task, mid)).fetchone():
+                route, _ = send_task(task)
+                row = inspect_delivery(db, **route, message=mid)
+            if not row or row.get("active") or row["conflict"] or row["operation"] != args.operation:
                 raise UserError("receipt_conflict")
         if args.operation:
-            state = first["state"], first["reason"]
+            state, reason = first["state"], first["reason"]
             # Binding upgrades an old ready operation to review. Inspection
             # then reports "unknown", but its original reason remains "ready".
-            if first["reason"] == "ready" and first["state"] in ("ready", "unknown"):
-                if (
-                    {row["message"] for _, row in selected} != set(members)
-                    or len({row["sends"] for _, row in selected}) != 1
-                ):
+            if reason == "ready" and state in ("ready", "unknown"):
+                if selected.keys() != set(members) or len({r["sends"] for r in selected.values()}) != 1:
                     raise UserError("receipt_conflict")
                 decide(args.operation, verified_absent=True, stalled_ready=True)
-            elif first["state"] in ("unknown", "pending") or (
-                first["state"] == "rejected" and first.get("review")
-            ):
+            elif state in ("unknown", "pending") or (state == "rejected" and first.get("review")):
                 decide(args.operation, verified_absent=True)
-            elif state != ("ready", "manually_verified_absent"):
+            elif (state, reason) != ("ready", "manually_verified_absent"):
                 raise UserError("invalid_delivery_state")
         elif first["state"] != "untracked":
             raise UserError("receipt_conflict")
         changed = db.executemany(
             "UPDATE scan_pending SET sends=0 WHERE task=? AND mid=? AND sends=?",
-            ((task, row["message"], row["sends"]) for _, row in selected),
+            ((task, mid, row["sends"]) for mid, row in selected.items()),
         ).rowcount
         if changed != len(selected):
             raise UserError("scan_changed")
@@ -107,7 +101,7 @@ def _restore(journal, args):
                 "(SELECT 1 FROM scan_progress WHERE task=? AND start<=?)",
                 (task, first["message"], task, first["message"]),
             )
-    return [row["message"] for _, row in selected]
+    return list(selected)
 
 
 def main(argv=None):
