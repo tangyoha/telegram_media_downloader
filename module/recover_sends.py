@@ -7,7 +7,7 @@ import sqlite3
 from contextlib import closing
 from pathlib import Path
 
-from module.progress import MAX_SENDS
+from module.progress import MAX_SENDS, send_task
 from module.user_client import StartupError, _sdk
 
 try:
@@ -25,33 +25,6 @@ def require_recovery_sdk() -> None:
         raise SystemExit(str(exc)) from None
 
 
-def _parse_task(task):
-    """Only saved senders have a recoverable route. None of them reply to a message."""
-    try:
-        parts = json.loads(task)
-    except (TypeError, ValueError):
-        return None
-    identity = {}
-    match parts:
-        case [account, "web", owner, source, target] if owner == account:
-            topic = 0
-        case [account, "bot", bot, owner, source, target, topic]:
-            if type(bot) is not int or type(owner) is not int or bot <= 0 or owner <= 0:
-                return None
-            identity.update(bot_id=bot, owner_id=owner)
-        case [account, "config", str(), source, target, topic]:
-            pass
-        case _:
-            return None
-    if (
-        any(type(n) is not int for n in (account, source, target, topic))
-        or account <= 0 or not source or not target or topic == 1 or not 0 <= topic < 2**31
-    ):
-        return None
-    route = dict(account=account, source=source, target=target, topic=topic or None)
-    return route, dict(kind=parts[1], **identity)
-
-
 def _stopped(db, *, token=None):
     if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='scan_pending'").fetchone():
         return
@@ -59,13 +32,12 @@ def _stopped(db, *, token=None):
     if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='scan_send_tickets'").fetchone():
         links = set(db.execute("SELECT task,mid FROM scan_send_tickets"))
     for task, mid, sends in db.execute(
-        "SELECT p.task,mid,sends FROM scan_pending p JOIN scan_progress s ON p.task=s.task "
-        "ORDER BY p.task,mid"
+        "SELECT task,mid,sends FROM scan_pending ORDER BY task,mid"
     ):
         digest = hashlib.sha256(task.encode()).hexdigest()
         if token is not None and token != digest:
             continue
-        if not (parsed := _parse_task(task)):
+        if not (parsed := send_task(task)):
             continue
         route, identity = parsed
         if entry := inspect_delivery(db, **route, message=mid):
@@ -95,7 +67,7 @@ def _restore(journal, args):
             raise UserError("receipt_conflict")
         task, first = selected[0]
         members = first["members"]
-        route, _ = _parse_task(task)
+        route, _ = send_task(task)
         for mid in members:
             row = inspect_delivery(db, **route, message=mid)
             if (
@@ -120,10 +92,7 @@ def _restore(journal, args):
                 decide(args.operation, verified_absent=True)
             elif state != ("ready", "manually_verified_absent"):
                 raise UserError("invalid_delivery_state")
-        elif first["state"] == "untracked":
-            # An operator can verify absence, but there was no original file receipt.
-            journal.retain_untracked(route["source"], route["target"], members, topic=route["topic"])
-        else:
+        elif first["state"] != "untracked":
             raise UserError("receipt_conflict")
         changed = db.executemany(
             "UPDATE scan_pending SET sends=0 WHERE task=? AND mid=? AND sends=?",
@@ -131,6 +100,13 @@ def _restore(journal, args):
         ).rowcount
         if changed != len(selected):
             raise UserError("scan_changed")
+        if not args.operation and first["kind"] in ("web", "bot"):
+            # A stopped listener left only evidence. Never queue it for a newer listener.
+            db.execute(
+                "DELETE FROM scan_pending WHERE task=? AND mid=? AND NOT EXISTS "
+                "(SELECT 1 FROM scan_progress WHERE task=? AND start<=?)",
+                (task, first["message"], task, first["message"]),
+            )
     return [row["message"] for _, row in selected]
 
 

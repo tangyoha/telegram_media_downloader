@@ -6,13 +6,14 @@ import tempfile
 import unittest
 from contextlib import closing, redirect_stderr, redirect_stdout
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from tmd_grammers import Journal, UserError
 
 from module.progress import Pending, Progress, task_key
 from module.recover_sends import main
-from tests.scan_world import ROUTES, Killed, ScanWorld, single
+from tests.scan_world import DST, ROUTES, Killed, ScanWorld, single
 
 
 class RecoverSends(unittest.TestCase):
@@ -137,7 +138,7 @@ class RecoverSends(unittest.TestCase):
             "scan_send_tickets", "publish_acks", "publish_attempts", "publish_history",
             "publish_parked", "publish_retained",
         ):
-            self.db.execute(f"DROP TABLE {table}")
+            self.db.execute(f"DROP TABLE IF EXISTS {table}")
         self.journal.close()
         listing = self.command()
         self.assertEqual([(r["message"], r["review"]) for r in listing], [(8, True), (9, True)])
@@ -190,12 +191,17 @@ class RecoverSends(unittest.TestCase):
                   "BEGIN SELECT RAISE(ABORT,'reject reset'); END")
         self.command(*args, error="IntegrityError")
         self.assertEqual(self.counts(), [(8, 1), (9, 0)])
-        self.assertEqual(self.read("SELECT count(*) FROM publish_retained"), [(0,)])
         self.read("DROP TRIGGER reject_reset")
         self.command(*args)
-        self.assertEqual(self.read("SELECT count(*) FROM publish_retained"), [(1,)])
         self.assertEqual(self.counts(), [(8, 0), (9, 0)])
         self.assertEqual(self.command(), [])
+
+    def test_clearing_a_legacy_count_before_a_new_listeners_start_does_not_queue_it(self):
+        self.db.execute("UPDATE scan_progress SET start=9 WHERE task=?", (self.task,))
+        self.journal.close()
+        token = self.command()[0]["task"]
+        self.command("--task", token, "--message", "8", "--verified-absent")
+        self.assertEqual(self.counts(), [(9, 3)])
 
     def test_an_unrelated_reply_cannot_supply_the_operation(self):
         key = self.send(8, reply=7)
@@ -335,6 +341,73 @@ class RecoverSends(unittest.TestCase):
 
 
 class TicketRecovery(ScanWorld):
+    async def orphan(self):
+        route = ROUTES["web"](self)
+        await route.begin()
+        progress = route.node.scan.progress
+        progress.add([Pending(8), Pending(11)], following=12)
+        progress.db.execute("UPDATE scan_pending SET sends=1 WHERE mid=8")
+        self.world.rows = [single(8), single(9)]
+        return route
+
+    async def test_count_without_an_operation_holds_same_route_across_tasks(self):
+        await self.orphan()
+        other = ROUTES["upload"](self)
+        await other.begin()
+        await other.turn()
+        self.assertEqual(self.world.sent, [[9]])
+        self.assertEqual(self.app.chat_download_config["source"].node.scan.problem(), "send_review")
+        self.assertEqual(self._rows("SELECT sends FROM scan_pending WHERE mid=8 ORDER BY sends"), [0, 1])
+
+    async def test_untracked_count_does_not_block_other_destinations_topics_or_replies(self):
+        await self.orphan()
+        self.world.rows = [single(8)]
+        for mode in ("other", "topic", "reply", "same"):
+            manual = ROUTES["manual"](self)
+            await manual.begin()
+            if mode == "other":
+                manual.node.upload_telegram_chat_id = DST - 1
+            elif mode == "topic":
+                manual.node.topic_id = 41
+            elif mode == "reply":
+                manual.node.reply_to_message = SimpleNamespace(id=41, chat=SimpleNamespace(id=DST))
+            await manual.turn()
+            self.assertEqual(manual.node.scan.problem(), "send_review" if mode == "same" else None)
+        self.assertEqual(self.world.sent, [[8]] * 3)
+
+    async def test_skip_cannot_erase_a_lone_legacy_count(self):
+        old = await self.orphan()
+        old.options["skip_message_ids"] = [8]
+        await old.restart()
+        await old.turn()
+        self.assertEqual(self._rows("SELECT sends FROM scan_pending WHERE mid=8"), [1])
+        self.assertEqual(old.node.scan.problem(), "send_review")
+
+    async def test_removing_listener_keeps_only_untracked_risk_until_verified(self):
+        old = await self.orphan()
+        old.stores.remove(old.node)
+        self.assertEqual(self.pending(), [8])
+        await self.reopen()
+        manual = ROUTES["manual"](self)
+        await manual.begin()
+        await manual.turn()
+        self.assertEqual(self.world.sent, [[9]])
+        self.assertEqual(manual.node.scan.problem(), "send_review")
+        path = self.client.journal.path
+        await self.client.stop()
+        with redirect_stdout(io.StringIO()) as listing:
+            main([str(path)])
+        row = json.loads(listing.getvalue())
+        self.assertEqual((row["kind"], row["message"], row["sends"]), ("web", 8, 1))
+        with redirect_stdout(io.StringIO()):
+            main([str(path), "--task", row["task"], "--message", "8", "--verified-absent"])
+        await self.reopen()
+        self.assertEqual(self.pending(), [])
+        manual = ROUTES["manual"](self)
+        await manual.begin()
+        await manual.turn()
+        self.assertEqual(self.world.sent, [[9], [8]])
+
     async def authorize_retry(self, kind):
         self.world.rows = [single(8)]
         route = ROUTES[kind](self)
@@ -346,7 +419,7 @@ class TicketRecovery(ScanWorld):
         self.world.after = lost
         for _ in range(3):
             await route.turn()
-        self.assertEqual(self.world.sent, [[8]] * 3)
+        self.assertEqual(self.world.sent, [[8]])
         path = self.client.journal.path
         original = self._rows("SELECT random_id FROM members")
         await self.client.stop()
@@ -363,15 +436,14 @@ class TicketRecovery(ScanWorld):
 
     async def test_verified_absence_allows_only_the_original_upload_and_never_requests_cleanup(self):
         route, original = await self.authorize_retry("upload")
-        self.app.after_upload_telegram_delete = True
         with patch.object(self.engine, "_call", wraps=self.engine._call) as call:
             await route.turn()
         self.assertNotIn("cleanup", [args.args[0]["op"] for args in call.await_args_list])
-        self.assertEqual(self.world.sent, [[8]] * 4)
+        self.assertEqual(self.world.sent, [[8], [8]])
         self.assertEqual(self._rows("SELECT random_id FROM members"), original)
         self.assertEqual(self.pending(), [])
 
-    async def test_verified_untracked_upload_keeps_its_file_but_other_uploads_can_clean_up(self):
+    async def test_verified_untracked_upload_and_other_uploads_keep_their_files(self):
         route = ROUTES["upload"](self)
         await route.begin()
         await route.turn()
@@ -387,12 +459,11 @@ class TicketRecovery(ScanWorld):
         with redirect_stdout(io.StringIO()):
             main([str(path), "--task", row["task"], "--message", "8", "--verified-absent"])
         await route.restart()
-        self.app.after_upload_telegram_delete = True
         self.world.rows = [single(8), single(9)]
         await route.turn()
         self.assertCountEqual(self.world.sent, [[8], [9]])
         self.assertEqual(self.pending(), [])
-        self.assertEqual(self.world.cleanup, [9])
+        self.assertEqual(self.world.cleanup, [])
 
     async def test_edited_content_stays_held_after_an_explicit_absence_decision(self):
         route, original = await self.authorize_retry("web")
@@ -400,7 +471,7 @@ class TicketRecovery(ScanWorld):
         await route.turn()
         await route.restart()
         await route.turn()
-        self.assertEqual(self.world.sent, [[8]] * 3 + [[9]])
+        self.assertEqual(self.world.sent, [[8], [9]])
         self.assertEqual(self._rows("SELECT random_id FROM members WHERE source_id=8"), original)
         self.assertEqual(self.pending(), [8])
         self.assertEqual(route.node.scan.problem(), "send_review")

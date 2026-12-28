@@ -785,7 +785,7 @@ class UserTests(IpcFixture):
                 member["file"]["sha256"], hashlib.sha256(b"test").hexdigest()
             )
         self.assertEqual(request.kwargs["mode"], "upload")
-        self.assertIs(request.kwargs["cleanup"], False)
+        self.assertNotIn("cleanup", request.kwargs)
         self.assertEqual((self.pending(), self.position()), ([], 10))
 
     async def test_unknown_delivery_keeps_its_file_and_is_not_a_download_retry(self):
@@ -795,7 +795,8 @@ class UserTests(IpcFixture):
         await md.download_all_chat(self.client)
         self.assertTrue(self.app.download_failed)
         self.assertEqual((self.pending(), self.position()), ([8], 9))
-        self.assertEqual(rule.node.scan_error, "send_unknown")
+        self.assertEqual(rule.node.scan_error, "send_review")
+        e.deliver.assert_awaited_once()
         self.assertTrue(Path(e.download.await_args.args[4]).exists())
 
     async def test_listener_persists_only_confirmed_progress_and_stops_explicitly(self):

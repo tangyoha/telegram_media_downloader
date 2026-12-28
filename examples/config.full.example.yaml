@@ -56,8 +56,7 @@ file_name_prefix: [message_id, file_name]
 file_name_prefix_split: " - "
 date_format: "%Y_%m"
 enable_download_txt: false
-# Keep local files by default. Set true to delete after a confirmed Telegram upload.
-after_upload_telegram_delete: false
+# Telegram uploads always keep local files. These settings apply to cloud storage only.
 upload_drive:
   enable_upload_file: false
   upload_adapter: rclone

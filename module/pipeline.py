@@ -145,7 +145,6 @@ class _Unit:
     ids: frozenset[int]
     absent: list[int]
     captions: dict[int, str]
-    complete_album: bool = False
     failed: dict[int, str] = field(default_factory=dict)
 
 
@@ -458,7 +457,6 @@ class Scan:
             self._complete(key)
             return
         album, complete = dict(rows), True
-        observed = set()
         anchor = album[min(album)] if isinstance(key, str) and album else None
         # An album of another topic is refused below without looking it up.
         if anchor and in_source(self.node, anchor):
@@ -470,7 +468,6 @@ class Scan:
                 complete = False
             else:
                 found = [row for row in found if album_key(row) == album_key(anchor)]
-                observed = {r.id for r in found}
                 # A member seen here is remembered, even if no later read shows it.
                 self._list([r for r in found if r.id >= self.progress.start and self._in_range(r.id)])
                 merge_newest(album, found)
@@ -494,10 +491,7 @@ class Scan:
             self.progress.keep_captions(captions if isinstance(key, str) else {})
             raise Incomplete(absent)
         ids = frozenset(row.id for row in ready)
-        # Only an independent album lookup covering every known member can
-        # authorize cleanup. A page, filtered subset or late retry cannot.
-        complete_album = len(ids) > 1 and not absent and ids == observed == album.keys()
-        unit = _Unit(key, set(ids), ids, absent, captions, complete_album)
+        unit = _Unit(key, set(ids), ids, absent, captions)
         self._open.update(dict.fromkeys(ids, unit))
         await self._judge(key, ready, captions)
 

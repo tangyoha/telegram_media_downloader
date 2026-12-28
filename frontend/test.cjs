@@ -509,7 +509,16 @@ async function test() {
         await text('未安装 Aligo。安装 aligo 后重启，或使用 Rclone。');
         await snap('11b-cloud');
       }
-      if (name === 'Bot 与转发') await text('同一条消息发往同一目标时，改用另一种方式可能触发防重复投递保护。请先核对目标中的消息。');
+      if (name === 'Bot 与转发') {
+        await text('同一条消息发往同一目标时，改用另一种方式可能触发防重复投递保护。请先核对目标中的消息。');
+        for (const locale of ['en', 'ru', 'uk', 'auto']) {
+          await languages.select(locale);
+          const messages = require('./src/locales/' + (locale === 'auto' ? 'zh' : locale) + '.json');
+          await text(messages['bot.kept']);
+          const forwarding = page.locator('.settings-section').filter({ hasText: messages['bot.kept'] });
+          assert.equal(await forwarding.getByRole('switch').count(), 0);
+        }
+      }
       assert.ok(await page.locator('.settings-main').isVisible());
     }
     await btn('下载与筛选');

@@ -25,29 +25,28 @@ class TestReleaseConfig(IpcFixture):
                 path.write_text(base + f"after_upload_telegram_delete: {value}\n", encoding="utf8")
                 with self.assertRaisesRegex(ConfigError, "after_upload_telegram_delete"):
                     self.app.load_config()
-        for value, expected in [("", False), ("true", True), ("", False), ("false", False)]:
+        for value in ("", "true", "false"):
             option = f"after_upload_telegram_delete: {value}\n" if value else ""
             path.write_text(base + option, encoding="utf8")
-            self.app.load_config()
-            self.assertIs(self.app.after_upload_telegram_delete, expected)
+            with patch("module.app.logger.warning") as warn:
+                self.app.load_config()
+            if value == "true":
+                self.assertIn("after_upload_telegram_delete", warn.call_args.args[0])
+                self.assertIn("keep local files", warn.call_args.args[0])
+            else:
+                warn.assert_not_called()
+            self.assertEqual(path.read_text(encoding="utf8"), base + option)
 
-    async def test_confirmed_upload_requests_cleanup_only_when_enabled(self):
+    async def test_even_a_legacy_opt_in_never_requests_cleanup(self):
         engine = await self.connected()
         self.rule(upload_telegram_chat_id=DST)
+        self.app.config["after_upload_telegram_delete"] = True
+        self.app.assign_config(self.app.config)
         engine.content = [row()]
-        self.app.after_upload_telegram_delete = True
         await md.download_all_chat(self.client)
         engine.deliver.assert_awaited_once()
-        self.assertIs(engine.deliver.await_args.kwargs["cleanup"], True)
-
-    async def test_runtime_non_boolean_never_requests_cleanup(self):
-        engine = await self.connected()
-        self.rule(upload_telegram_chat_id=DST)
-        engine.content = [row()]
-        self.app.after_upload_telegram_delete = "false"
-        await md.download_all_chat(self.client)
-        engine.deliver.assert_awaited_once()
-        self.assertIs(engine.deliver.await_args.kwargs["cleanup"], False)
+        self.assertNotIn("cleanup", engine.deliver.await_args.kwargs)
+        self.assertTrue(Path(engine.download.await_args.args[4]).is_file())
 
     async def test_disk_full_never_publishes_partial_text_or_blocks_retry(self):
         msg = SimpleNamespace(id=7, chat=None, date=datetime(2024, 2, 29), text="文" * 4096)

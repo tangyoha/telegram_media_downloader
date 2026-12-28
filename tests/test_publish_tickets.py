@@ -40,22 +40,24 @@ class TicketAccounting(unittest.TestCase):
 
     def test_recovery_charges_only_the_unknown_member_once_and_only_on_its_task(self):
         Progress(self.db, "other", 8, imported=[8, 9])
-        self.db.execute("UPDATE scan_pending SET sends=1")
+        self.db.execute("UPDATE scan_pending SET sends=1 WHERE task='other'")
         self.staged()
-        self.assertEqual(self.counts(), [(8, 1), (9, 1)] * 2)
+        self.assertEqual(self.counts(), [(8, 0), (9, 0), (8, 1), (9, 1)])
         self.journal.close()
         self.open_journal()
         self.settle({9})
         self.settle({8, 9})
-        self.assertEqual(self.counts(), [(8, 1), (9, 2), (8, 1), (9, 1)])
+        self.assertEqual(self.counts(), [(8, 0), (9, 1), (8, 1), (9, 1)])
         self.assertEqual(self.db.execute("SELECT * FROM scan_send_tickets").fetchall(), [])
 
     def test_no_unknown_members_consume_the_ticket_without_changing_previous_counts(self):
-        self.db.execute("UPDATE scan_pending SET sends=2")
         self.staged()
+        self.db.execute("UPDATE scan_pending SET sends=2")
         self.settle(set())
         self.settle({8, 9})
         self.assertEqual(self.counts(), [(8, 2), (9, 2)])
+        with self.assertRaisesRegex(sqlite3.IntegrityError, "scan_changed"):
+            self.staged()
 
     def test_failed_settlement_keeps_all_links_and_all_counts_for_recovery(self):
         self.staged()

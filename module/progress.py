@@ -22,8 +22,8 @@ if TYPE_CHECKING:
     from module.app import ChatDownloadConfig, TaskNode
     from module.user_client import RustUserClient
 
-# Only a publication without a usable receipt consumes this budget.
-MAX_SENDS = 3
+# Stop at the first uncertain result. Older tasks can already have larger counts.
+MAX_SENDS = 1
 
 
 @dataclass(frozen=True, slots=True)
@@ -55,6 +55,52 @@ def task_key(*parts: object) -> str:
     return json.dumps(parts, ensure_ascii=False, separators=(",", ":"))
 
 
+def send_task(task: str) -> tuple[dict, dict] | None:
+    """Only saved senders have a recoverable route. None of them reply to a message."""
+    try:
+        parts = json.loads(task)
+    except (TypeError, ValueError):
+        return None
+    identity = {}
+    match parts:
+        case [account, "web", owner, source, target] if owner == account:
+            topic = 0
+        case [account, "bot", bot, owner, source, target, topic]:
+            if type(bot) is not int or type(owner) is not int or bot <= 0 or owner <= 0:
+                return None
+            identity.update(bot_id=bot, owner_id=owner)
+        case [account, "config", str(), source, target, topic]:
+            pass
+        case _:
+            return None
+    if (
+        any(type(n) is not int for n in (account, source, target, topic))
+        or account <= 0 or not source or not target or topic == 1 or not 0 <= topic < 2**31
+    ):
+        return None
+    route = dict(account=account, source=source, target=target, topic=topic or None)
+    return route, dict(kind=parts[1], **identity)
+
+
+def untracked_sends(db: sqlite3.Connection, route: dict, *, task: str | None = None) -> dict[int, int]:
+    """Find pre-ticket counts with no delivery record on this exact destination route."""
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='scan_pending'").fetchone():
+        return {}
+    from tmd_grammers.reconcile import inspect_delivery
+
+    held = {}
+    rows = db.execute("SELECT task,mid,sends FROM scan_pending WHERE sends>0")
+    for owner, mid, count in rows:
+        if task is not None and owner != task:
+            continue
+        if not (parsed := send_task(owner)) or parsed[0] != route:
+            continue
+        entry = inspect_delivery(db, **route, message=mid)
+        if entry and entry["state"] == "untracked":
+            held[mid] = count
+    return held
+
+
 def _count_unknown(
     db: sqlite3.Connection, rows: Iterable[tuple[str, int, int]], unknown_ids: set[int]
 ) -> None:
@@ -77,7 +123,7 @@ def settle_send_ticket(db: sqlite3.Connection, ticket: str, unknown_ids: set[int
 
 
 class Progress:
-    """One task's rows. Tasks never read each other's rows."""
+    """One task's position, pending members and send counts."""
 
     def __init__(
         self, db: sqlite3.Connection, task: str, start: int, *, imported: Iterable[int] = ()
@@ -195,8 +241,16 @@ class Progress:
         if self.closed:
             return
         with _transaction(self.db):
+            parsed = send_task(self.task)
+            held = untracked_sends(self.db, parsed[0], task=self.task) if parsed else {}
             for table in ("scan_send_tickets", "scan_pending", "scan_progress"):
                 self.db.execute(f"DELETE FROM {table} WHERE task=?", (self.task,))
+            # Without an operation the old count is the only evidence. Keep no
+            # cursor, album or caption, so removing a rule cannot restart it.
+            self.db.executemany(
+                "INSERT INTO scan_pending(task,mid,sends) VALUES(?,?,?)",
+                ((self.task, mid, n) for mid, n in held.items()),
+            )
         # ListenerRules closes us after its outer transaction commits.
         if not self.db.in_transaction:
             self.closed = True

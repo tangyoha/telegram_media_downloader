@@ -16,12 +16,11 @@ from loguru import logger
 from module.app import DownloadStatus, ForwardStatus, TaskNode, UploadProgressStat
 from module.forum_topics import prepare_topic
 from module.pipeline import Key, RoundOver, Scan
-from module.progress import MAX_SENDS, Pending, Progress, configured_progress
+from module.progress import MAX_SENDS, Pending, Progress, configured_progress, untracked_sends
 from module.pyrogram_extension import report_bot_status
 from module.topic_scope import in_source
 from module.user_client import RustUserClient, Unfinished, operator_can_access, user_problem
 from module.user_message import Chat, UserMessage
-from module.web_transfers import reserve_outputs
 
 if TYPE_CHECKING:
     from module.app import Application, ChatDownloadConfig
@@ -180,7 +179,9 @@ class DeliveryScan(Scan):
             raise ValueError("invalid_delivery_peer")
         if node.has_protected_content:
             raise ValueError("content_protected")
-        self._unanswered = 0
+        # Legacy counts can be cleared only by the offline recovery command.
+        route = dict(account=self.client.me.id, source=self.source, target=self.target, topic=self.route["topic"])
+        self._untracked = set() if reply else set(untracked_sends(self.client.journal.db, route))
         self._review: set[int] = set()
 
     def _states(self, ids: Collection[int]) -> dict[int, str]:
@@ -189,24 +190,15 @@ class DeliveryScan(Scan):
     def _delivered(self, ids: Collection[int]) -> set[int]:
         states = self._states(ids)
         self._review.difference_update(ids)
-        self._review.update(mid for mid, state in states.items() if state in ("review", "pending"))
+        self._review.update(self._untracked.intersection(ids))
+        self._review.update(mid for mid, state in states.items() if state in ("review", "pending", "unknown"))
         return {mid for mid, state in states.items() if state == "confirmed"}
 
     def _drop(self, rows: list[Pending]) -> list[Pending]:
         """Keep the whole unresolved album on the list, out of filters, downloads and retries."""
-        remaining = super()._drop(rows)
-        # Older scans could spend a count before creating any journal record.
-        # Without a random ID, even one such attempt requires human verification.
-        charged = {row.mid for row in remaining if row.sends}
-        if charged and (missing := charged.difference(self._states(charged))):
-            from tmd_grammers.reconcile import inspect_delivery
-
-            for mid in missing:
-                entry = inspect_delivery(
-                    self.client.journal.db, self.client.me.id, self.source, self.target, mid, **self.route
-                )
-                if not entry or entry["state"] == "untracked":
-                    self._review.add(mid)
+        # Skipping cannot clear the only evidence of a legacy send.
+        held = {self._key(row) for row in rows if row.sends and row.mid in self._untracked}
+        remaining = super()._drop([row for row in rows if self._key(row) not in held])
         blocked = {self._key(row) for row in remaining if row.mid in self._review}
         return [row for row in remaining if self._key(row) not in blocked]
 
@@ -221,10 +213,6 @@ class DeliveryScan(Scan):
         if following is not None and (skipped := len(new - listed)):
             self.node.stat_forward(ForwardStatus.SkipForward, skipped)
         return listed
-
-    async def once(self) -> None:
-        self._unanswered = 0
-        await super().once()
 
     def problem(self) -> str | None:
         if any(
@@ -291,23 +279,12 @@ class DeliveryScan(Scan):
                 self.settle(mid, True)
             rows = [row for row in rows if row.id not in confirmed]
             code = user_problem(exc)
-            if code == "send_review" or any(row.id in self._review for row in rows):
-                self._unanswered = 0
+            if code in ("send_review", "send_unknown") or any(row.id in self._review for row in rows):
                 for row in rows:
                     self.settle(row.id, False, "send_review")
-                return
-            if code != "send_unknown":
-                self._unanswered = 0
+            else:
                 await self._refused(rows, mode, exc)
-                return
-            for row in rows:
-                self.settle(row.id, False, "send_unknown")
-            # Two in a row suggest a broken connection. Do not risk a third.
-            self._unanswered += 1
-            if self._unanswered > 1:
-                raise RoundOver("send_unknown") from exc
             return
-        self._unanswered = 0
         self.node.stat_forward(
             ForwardStatus.SkipForward if result["duplicate"] else ForwardStatus.SuccessForward, len(rows)
         )
@@ -325,10 +302,13 @@ class DeliveryScan(Scan):
         if code == "flood_wait":
             await self._cool_down()
         elif (
-            code not in ("write_forbidden", "send_not_sent", "send_review") and len(rows) > 1
+            len(rows) > 1
+            and (code in ("caption_too_long", "text_too_long", "invalid_entity")
+                 or (invalid_request and code == "content_protected"))
             and not {"unknown", "pending", "review"}.intersection(self._states([r.id for r in rows]).values())
         ):
-            # One refused member must not hold back the others.
+            # Only a definite content error identifies a bad member. Busy,
+            # transport failures and generic rejections apply to the whole job.
             for row in rows:
                 await self._send([row], mode)
             return
@@ -349,14 +329,6 @@ class DeliveryScan(Scan):
         ):
             raise ValueError("content_protected")
         return [member(self.client, self.app, row, self.target, mode) for row in rows]
-
-    def _whole_upload(self, rows: list[UserMessage]) -> bool:
-        unit = self._open.get(rows[0].id)
-        if unit is None:
-            return False
-        if not isinstance(unit.key, str):
-            return len(rows) == 1 and rows[0].media_group_id is None
-        return unit.complete_album and unit.ids == {row.id for row in rows}
 
     async def _deliver(self, rows: list[UserMessage], requests: list[dict], mode: str) -> dict:
         client, app, node = self.client, self.app, self.node
@@ -381,34 +353,24 @@ class DeliveryScan(Scan):
                 count / max(now - start, 0.1),
             )
 
-        cleanup = mode == "upload" and app.after_upload_telegram_delete is True and self._whole_upload(rows)
-        paths = [r.receipt.path for r in rows] if cleanup else []
         try:
-            async with reserve_outputs(app, node, paths):
-                if self.stopped():
-                    raise ValueError("cancelled")
-                ids = [row.id for row in rows]
-                with self.progress.sending(client.journal.db, ids) as attempt:
-                    receipt = await client.engine.deliver(
-                        client.journal,
-                        self.source,
-                        self.target,
-                        requests,
-                        mode=mode,
-                        source_topic=node.source_topic_id,
-                        progress=progress,
-                        cancelled=self.stopped,
-                        cleanup=cleanup,
-                        retry=True,
-                        attempt=attempt,
-                        **self.route,
-                    )
-            if receipt["retained"]:
-                logger.warning(
-                    "Retained {} local files after confirmed delivery",
-                    len(receipt["retained"]),
+            if self.stopped():
+                raise ValueError("cancelled")
+            ids = [row.id for row in rows]
+            with self.progress.sending(client.journal.db, ids) as attempt:
+                return await client.engine.deliver(
+                    client.journal,
+                    self.source,
+                    self.target,
+                    requests,
+                    mode=mode,
+                    source_topic=node.source_topic_id,
+                    progress=progress,
+                    cancelled=self.stopped,
+                    retry=True,
+                    attempt=attempt,
+                    **self.route,
                 )
-            return receipt
         finally:
             for row in rows:
                 node.upload_stat_dict.pop(row.id, None)

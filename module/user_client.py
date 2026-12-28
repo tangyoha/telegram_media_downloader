@@ -381,7 +381,7 @@ class RustUserClient:
             raise ValueError("invalid_user_download")
         import asyncio
         from tmd_grammers import DownloadCancelled
-        from module.web_transfers import current_gate, reserve_outputs, wait_for_transfer
+        from module.web_transfers import current_gate, wait_for_transfer
 
         gate = current_gate()
 
@@ -409,17 +409,16 @@ class RustUserClient:
             while True:
                 pausing = False
                 try:
-                    async with reserve_outputs(self.app, node, [path]):
-                        result = await self.engine.download(
-                            message.chat.id,
-                            message.id,
-                            media_id,
-                            size,
-                            path,
-                            progress=progress,
-                            cancelled=cancelled,
-                            paused=paused,
-                        )
+                    result = await self.engine.download(
+                        message.chat.id,
+                        message.id,
+                        media_id,
+                        size,
+                        path,
+                        progress=progress,
+                        cancelled=cancelled,
+                        paused=paused,
+                    )
                     break
                 except DownloadCancelled:
                     if not pausing or node.is_stop_transmission or not self.app.is_running:

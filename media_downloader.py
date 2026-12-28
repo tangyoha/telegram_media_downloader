@@ -812,8 +812,8 @@ async def download_all_chat(client: pyrogram.Client):
             count = len(value.node.pending_retry_ids)
             if count:
                 logger.warning(
-                    "{} messages are unfinished and will be tried again on the next run. "
-                    "List them in skip_message_ids to give them up.", count
+                    "{} messages are unfinished. Sends awaiting review stay paused. "
+                    "Use skip_message_ids to skip unwanted messages.", count
                 )
                 job = value.node.web_job
                 if job and job.history:
