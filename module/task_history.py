@@ -70,6 +70,8 @@ class TaskHistory:
                 scope TEXT NOT NULL, created INTEGER NOT NULL, touched INTEGER NOT NULL,
                 saved INTEGER NOT NULL DEFAULT 0, filtered INTEGER NOT NULL DEFAULT 0,
                 existing INTEGER NOT NULL DEFAULT 0, failed INTEGER NOT NULL DEFAULT 0,
+                forum INTEGER NOT NULL DEFAULT 0, archive TEXT NOT NULL DEFAULT '',
+                pending_retry INTEGER NOT NULL DEFAULT 0,
                 UNIQUE(owner, history))""")
             db.execute("""CREATE INDEX IF NOT EXISTS download_runs_age
                           ON download_runs(owner,touched)""")
@@ -77,32 +79,8 @@ class TaskHistory:
                 run INTEGER NOT NULL REFERENCES download_runs(id) ON DELETE CASCADE,
                 mid INTEGER NOT NULL, status TEXT NOT NULL, reason TEXT NOT NULL,
                 name TEXT NOT NULL, size INTEGER NOT NULL, posted INTEGER NOT NULL,
-                detail TEXT NOT NULL, PRIMARY KEY(run,mid)) WITHOUT ROWID""")
-            # Extend existing v3.0.3 journals without rebuilding the ledger.
-            for table, columns in (
-                (
-                    "download_runs",
-                    {
-                        "forum": "INTEGER NOT NULL DEFAULT 0",
-                        "archive": "TEXT NOT NULL DEFAULT ''",
-                        "pending_retry": "INTEGER NOT NULL DEFAULT 0",
-                    },
-                ),
-                (
-                    "download_results",
-                    {
-                        "topic_id": "INTEGER",
-                        "topic_name": "TEXT NOT NULL DEFAULT ''",
-                        "path": "TEXT NOT NULL DEFAULT ''",
-                    },
-                ),
-            ):
-                existing = {row[1] for row in db.execute(f"PRAGMA table_info({table})")}
-                for name, declaration in columns.items():
-                    if name not in existing:
-                        db.execute(
-                            f"ALTER TABLE {table} ADD COLUMN {name} {declaration}"
-                        )
+                detail TEXT NOT NULL, topic_id INTEGER, topic_name TEXT NOT NULL DEFAULT '',
+                path TEXT NOT NULL DEFAULT '', PRIMARY KEY(run,mid)) WITHOUT ROWID""")
             db.execute("""CREATE INDEX IF NOT EXISTS download_results_topic
                           ON download_results(run,topic_id,status,mid) WHERE topic_id IS NOT NULL""")
             db.execute("""CREATE INDEX IF NOT EXISTS download_results_status

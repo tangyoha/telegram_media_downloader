@@ -1,8 +1,6 @@
 """provide upload cloud drive"""
 
 import asyncio
-import configparser
-from contextlib import asynccontextmanager
 from enum import Enum, auto
 import hashlib
 import importlib
@@ -11,8 +9,6 @@ import inspect
 import json
 import os
 from pathlib import Path
-import re
-import shlex
 import tempfile
 from typing import Callable
 from zipfile import ZipFile
@@ -25,24 +21,11 @@ from utils.format import format_byte
 
 class _UploadResult(Enum):
     FAILED = auto()
+    # The target already had this file. It might be the original itself, seen
+    # through an alias, a mount or a share, so this never allows a deletion.
     VERIFIED = auto()
+    # A separate copy now exists.
     INDEPENDENT = auto()
-
-
-# With --ignore-existing a file service (SFTP, SMB, WebDAV, etc.) can present
-# the download directory itself. Only trust skipped files on known cloud
-# providers or when we can check a distinct physical file below.
-_CLOUD_PROVIDERS = {
-    "b2",
-    "box",
-    "drive",
-    "dropbox",
-    "google cloud storage",
-    "mega",
-    "onedrive",
-    "pcloud",
-    "yandex",
-}
 
 
 def aligo_available():
@@ -116,16 +99,23 @@ def _matches(source: Path, metadata: dict, *, allow_size_only: bool = False) -> 
     return allow_size_only
 
 
-@asynccontextmanager
-async def _query(config: CloudDriveConfig, *args: str):
+async def _stat(config: CloudDriveConfig, target: str) -> dict:
     query = await asyncio.create_subprocess_exec(
         config.rclone_path,
-        *args,
+        "lsjson",
+        "--stat",
+        "--hash",
+        "--hash-type",
+        "sha256",
+        "--hash-type",
+        "sha1",
+        "--",
+        target,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.DEVNULL,
     )
     try:
-        yield query
+        result, _ = await query.communicate()
     finally:
         if query.returncode is None:
             try:
@@ -133,245 +123,7 @@ async def _query(config: CloudDriveConfig, *args: str):
             except ProcessLookupError:
                 pass
             await query.communicate()
-
-
-async def _rclone_output(config: CloudDriveConfig, *args: str) -> bytes:
-    async with _query(config, *args) as query:
-        result, _ = await query.communicate()
-        return result if query.returncode == 0 else b""
-
-
-async def _readback(config: CloudDriveConfig, folder: str, path: Path) -> _UploadResult:
-    """Read custom chunk layouts through rclone. This cannot prove independence."""
-    target = folder.rstrip("/") + "/" + path.name
-    digest = hashlib.sha256()
-    remaining = path.stat().st_size
-    async with _query(config, "cat", "--", target) as query:
-        while block := await query.stdout.read(256 * 1024):
-            remaining -= len(block)
-            if remaining < 0:
-                return _UploadResult.FAILED
-            digest.update(block)
-        if await query.wait() or remaining:
-            return _UploadResult.FAILED
-    if digest.hexdigest() == await asyncio.to_thread(_digest, path):
-        return _UploadResult.VERIFIED
-    return _UploadResult.FAILED
-
-
-async def _rclone_json(config: CloudDriveConfig, *args: str) -> dict:
-    return json.loads(await _rclone_output(config, *args) or b"{}")
-
-
-def _remote_env(name: str) -> tuple[str, ...]:
-    # Some rclone versions retain punctuation in remote names. Never let
-    # a normalized key mask an override using the literal name (or vice versa).
-    raw = f"RCLONE_CONFIG_{name.upper()}_"
-    normalized = re.sub("[^A-Z0-9_]", "_", raw)
-    return (raw,) if raw == normalized else (raw, normalized)
-
-
-async def _backend_type(config: CloudDriveConfig, name: str) -> str:
-    """Use resolved remote names, including aliases, without dumping credentials."""
-    if name.startswith(":"):
-        return name[1:]
-    if not name:
-        return ""
-    remotes = await _rclone_output(config, "listremotes", "--long")
-    kinds = [
-        kind.strip()
-        for remote, _, kind in (
-            line.partition(":") for line in remotes.decode().splitlines()
-        )
-        if remote == name
-    ]
-    # An environment override may make listremotes report the file's type
-    # twice even when the live backend is a shared filesystem.
-    if len(kinds) != 1 or any(
-        os.environ.get(prefix + "TYPE", kinds[0]).strip() != kinds[0]
-        for prefix in _remote_env(name)
-    ):
-        return ""
-    return kinds[0]
-
-
-def _separate_file(candidate: Path, source: Path, path: Path) -> bool:
-    return (
-        candidate.is_file()
-        and not candidate.samefile(source)
-        and not candidate.samefile(path)
-    )
-
-
-def _chunker_result(
-    index: Path,
-    source: Path,
-    path: Path,
-    metadata: dict,
-    options: configparser.SectionProxy,
-) -> _UploadResult | None:
-    """Verify the default chunker v1 layout without trusting a cached index hash."""
-    if index.is_symlink() or index.stat().st_size > 4096:
-        return _UploadResult.FAILED
-    try:
-        info = json.loads(index.read_bytes())
-    except ValueError:
-        return _UploadResult.FAILED
-    count = info.get("nchunks") if isinstance(info, dict) else None
-    size = metadata["Size"]
-    if type(count) is not int or not 2 <= count <= size:
-        return _UploadResult.FAILED
-    if (
-        options.get("name_format", "*.rclone_chunk.###") != "*.rclone_chunk.###"
-        or options.get("start_from", "1") != "1"
-        or options.get("meta_format", "simplejson") != "simplejson"
-        or options.get("transactions", "rename") != "rename"
-    ):
-        return None  # Only rclone knows how to reassemble this layout.
-    # The default index often contains only MD5. Verify the real parts
-    # against the payload with SHA-256 instead of trusting the index digest.
-    key = "sha1" if "sha1" in info else "md5"
-    pattern = r"[0-9a-f]{40}" if key == "sha1" else r"[0-9a-f]{32}"
-    if not re.fullmatch(pattern, info.pop(key, "")):
-        return _UploadResult.FAILED
-    if info != {"ver": 1, "size": size, "nchunks": count}:
-        return _UploadResult.FAILED
-    digest = hashlib.sha256()
-    total = 0
-    for number in range(1, count + 1):
-        part = index.with_name(f"{index.name}.rclone_chunk.{number:03d}")
-        if part.is_symlink() or not _separate_file(part, source, path):
-            return _UploadResult.FAILED
-        length = part.stat().st_size
-        if not 0 < length <= size - total:
-            return _UploadResult.FAILED
-        total += length
-        with part.open("rb") as stream:
-            hashlib.file_digest(stream, lambda: digest)
-    if total == size and digest.hexdigest() == _digest(path):
-        return _UploadResult.INDEPENDENT
-    return _UploadResult.FAILED
-
-
-def _physical_copy(
-    roots: list[str],
-    relative: str,
-    source: Path,
-    path: Path,
-    metadata: dict,
-    *,
-    chunker: configparser.SectionProxy | None,
-) -> _UploadResult | None:
-    """A wrapper root is virtual. Check actual files, including their contents."""
-    for root in roots:
-        base = Path(root)
-        if not base.is_absolute():
-            continue
-        candidate = base / relative / path.name
-        if not _separate_file(candidate, source, path):
-            continue
-        if _matches(candidate, metadata):
-            return _UploadResult.INDEPENDENT
-        if chunker is not None:
-            return _chunker_result(candidate, source, path, metadata, chunker)
-    return _UploadResult.FAILED
-
-
-async def _remote_result(
-    config: CloudDriveConfig,
-    folder: str,
-    source: Path,
-    path: Path,
-    metadata: dict,
-    *,
-    transferred: bool,
-    exact: bool,
-) -> _UploadResult:
-    """Classify a verified destination without relying on IsLocal alone."""
-    backend = await _rclone_json(config, "backend", "features", "--", folder)
-    features = backend.get("Features", {})
-    local = features.get("IsLocal")
-    root = backend.get("Root")
-    name = backend.get("Name", "")
-    # The resolved name may be "local" even if the declared remote is a
-    # different backend. Check the user's remote before trusting that alias.
-    requested = folder.partition(":")[0]
-    if (
-        requested
-        and any(prefix + "TYPE" in os.environ for prefix in _remote_env(requested))
-        and not await _backend_type(config, requested)
-    ):
-        return _UploadResult.FAILED
-    # Plain filesystem targets (including resolved aliases) use the intrinsic
-    # local name. Other names can be wrappers regardless of advertised flags.
-    kind = (
-        "local"
-        if local is True and name in ("", "local", ":local")
-        else await _backend_type(config, name)
-    )
-    hashes = metadata.get("Hashes") or {}
-    if not exact and not (hashes.get("sha256") or hashes.get("sha1")) and kind != "chunker":
-        return _UploadResult.FAILED
-    if local is True and kind == "local" and not features.get("UnWrap"):
-        if not root or not Path(root).is_absolute():
-            return _UploadResult.FAILED
-        target = Path(root) / path.name
-        if target.samefile(source) or target.samefile(path):
-            return _UploadResult.FAILED
-        return _UploadResult.INDEPENDENT
-
-    # Union reports IsLocal=false even when every upstream is a local folder.
-    # Hasher can report IsLocal=true with a virtual Root of "/".
-    if kind in ("hasher", "chunker", "union") and not name.startswith(":"):
-        # config show omits live environment options. Old parts on disk
-        # cannot prove what the current wrapper reads or where it reads it.
-        prefixes = (*_remote_env(name), f"RCLONE_{kind.upper()}_")
-        if any(key.startswith(prefixes) for key in os.environ):
-            return await _readback(config, folder, path)
-        # Query this wrapper alone. Never print its options or read an entire
-        # configuration. A stale mapping cannot authorize deletion on its own.
-        raw = await _rclone_output(config, "config", "show", "--", name)
-        options = configparser.ConfigParser(interpolation=None)
-        options.read_string(raw.decode())
-        if options.get(name, "type", fallback="") != kind or root is None:
-            return _UploadResult.FAILED
-        if kind == "union":
-            bases = shlex.split(options[name]["upstreams"], posix=os.name != "nt")
-        else:
-            bases = [options[name]["remote"]]
-        roots = []
-        for base in bases:
-            base = base.strip('"') if os.name == "nt" else base
-            if not Path(base).is_absolute():
-                # A union need not advertise IsLocal even for local aliases.
-                inner = await _rclone_json(config, "backend", "features", "--", base)
-                flags = inner.get("Features", {})
-                if flags.get("IsLocal") is not True or flags.get("UnWrap"):
-                    continue
-                base = inner.get("Root") or ""
-            roots.append(base)
-        result = await asyncio.to_thread(
-            _physical_copy,
-            roots,
-            root.lstrip("/"),
-            source,
-            path,
-            metadata,
-            chunker=options[name] if kind == "chunker" else None,
-        )
-        if result is None:
-            return await _readback(config, folder, path)
-        return result
-    if (
-        local is not False
-        or not kind
-        or kind in ("alias", "local", "combine", "union", "chunker", "hasher", "memory")
-        or features.get("UnWrap")
-    ):
-        return _UploadResult.FAILED
-    if transferred or kind in _CLOUD_PROVIDERS:
-        return _UploadResult.INDEPENDENT
-    return _UploadResult.VERIFIED
+    return json.loads(result) or {} if query.returncode == 0 else {}
 
 
 async def _copyto(
@@ -455,39 +207,20 @@ async def _rclone(
     count, done = stats.get("transfers"), stats.get("bytes")
     if type(count) is not int or count not in (0, 1):
         return _UploadResult.FAILED
-    transferred = count == 1
-    size = path.stat().st_size
-    if transferred and (type(done) is not int or done < size):
+    copied = count == 1
+    # Retries and chunked remotes can count more bytes than the file has.
+    if copied and (type(done) is not int or done < path.stat().st_size):
         return _UploadResult.FAILED
-    exact = transferred and done == size
-    if exact and not cleanup:
-        return _UploadResult.VERIFIED
-    # Chunker can account for the same bytes twice. Require a matching hash
-    # for extra traffic and skipped objects, even with zero reported checks.
-    metadata = await _rclone_json(
-        config,
-        "lsjson",
-        "--stat",
-        "--hash",
-        "--hash-type",
-        "sha256",
-        "--hash-type",
-        "sha1",
-        "--",
-        target,
-    )
-    # Missing SHA is allowed past this gate only for further verification.
-    if not await asyncio.to_thread(
-        _matches, path, metadata, allow_size_only=exact or not local
-    ):
-        return _UploadResult.FAILED
-    if local:
-        if Path(target).samefile(source) or Path(target).samefile(path):
-            return _UploadResult.FAILED
+    if copied and not cleanup:
         return _UploadResult.INDEPENDENT
-    return await _remote_result(
-        config, folder, source, path, metadata, transferred=transferred, exact=exact
-    )
+    # Many remotes have no SHA hash. The size is enough for a file that rclone
+    # has just written and checked, but not for one that was already there.
+    metadata = await _stat(config, target)
+    if not await asyncio.to_thread(_matches, path, metadata, allow_size_only=copied):
+        return _UploadResult.FAILED
+    # --ignore-existing skips every target that shows the original. A new file
+    # is therefore a separate copy, whatever the type of the remote.
+    return _UploadResult.INDEPENDENT if copied else _UploadResult.VERIFIED
 
 
 def _aligo(config: CloudDriveConfig, path: Path, folder: str) -> _UploadResult:
@@ -572,13 +305,10 @@ class CloudDrive:
             if cancelled and cancelled():
                 return False
             if cleanup and drive_config.after_upload_file_delete is True:
-                if result is not _UploadResult.INDEPENDENT:
-                    logger.warning(
-                        "rclone verified matching contents but cannot confirm a "
-                        "separate copy on this backend. Original kept."
-                    )
-                    return False
-                source.unlink()
+                if result is _UploadResult.INDEPENDENT:
+                    source.unlink()
+                else:
+                    logger.warning("The cloud already had this file. Original kept.")
             drive_config.total_upload_success_file_count += 1
             return True
         except Exception as exc:
