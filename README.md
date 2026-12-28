@@ -182,6 +182,7 @@ topic_folder_format: title_id
 ```
 
 - Use `title_id` for title and ID, `title` for title alone with an ID on collision, or `id` for `Topic_42`. Missing titles fall back to the ID.
+- In YAML, use `date_format: "%Y/%m"` for separate year and month folders. A date path with a drive, a root or a `..` component falls back to `%Y_%m`, so files stay in their download folder.
 - Filtered messages do not reserve folders. The journal remembers the first assigned folder per account, group, topic and naming mode. Renamed topics reuse their folder. Changing mode or layout leaves existing files in place.
 - Folder names are checked across modes within each account and group. If another topic already owns `Topic_42` in an older journal, ID mode assigns topic 42 a separate folder such as `Topic_42 (42)`. If older records already assign a folder to multiple topics, downloads to that folder fail. Retry with another naming mode.
 - Select a topic in task details to inspect its results. The archive browser lists saved and verified existing files from that task's receipts. It never scans the disk. Paths for filtered or failed items are projections. Clearing history preserves files and folder assignments.

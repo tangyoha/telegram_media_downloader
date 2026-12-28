@@ -8,6 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
+from pathlib import PureWindowsPath
 from typing import TYPE_CHECKING, Callable, List, Optional, Union
 
 from loguru import logger
@@ -754,7 +755,10 @@ class Application:
             self.group_add_advertisement = _config["group_add_advertisement"]
         try:
             date = datetime(2023, 10, 31)
-            date.strftime(self.date_format)
+            # Both separators and drives count, also outside Windows.
+            folder = PureWindowsPath(date.strftime(self.date_format))
+            if folder.anchor or ".." in folder.parts:
+                raise ValueError("use a relative folder")
         except Exception as e:
             logger.warning(f"config date format error: {e}")
             self.date_format = "%Y_%m"
