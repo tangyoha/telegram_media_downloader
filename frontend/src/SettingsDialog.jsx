@@ -19,7 +19,7 @@ const fields = {
   channels: ['chats'],
   download: ['save', 'txt', 'types', 'formats'],
   naming: ['dir', 'topicMode', 'date', 'name', 'sep'],
-  bot: ['bot', 'botToken', 'allow', 'botFilter', 'mode', 'keep'],
+  bot: ['bot', 'botToken', 'allow', 'botFilter', 'mode'],
   cloud: ['drive', 'adapter', 'remote', 'zip', 'clean'],
   web: ['web', 'host', 'webPort', 'webSecret'],
 };

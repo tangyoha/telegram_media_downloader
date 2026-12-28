@@ -45,6 +45,32 @@ class DeliveryFeedbackTests(unittest.IsolatedAsyncioTestCase):
             "(RuntimeError)",
         )
 
+    def test_only_the_exact_sdk_checksum_code_can_contain_digits(self):
+        self.assertEqual(user_problem(UserError("sha256_mismatch")), "sha256_mismatch")
+        for code in (
+            "sha256_mismatch_more", "sha256_mismatch 12345",
+            "sha256_mismatch:/private/file", "sha256_mismatch\n",
+            "account_12345", "token_123abc", "sha512_mismatch",
+        ):
+            with self.subTest(code=code):
+                self.assertEqual(user_problem(UserError(code)), "UserError")
+        self.assertEqual(user_problem(ValueError("sha256_mismatch")), "ValueError")
+
+    def test_review_remains_a_code_for_web_and_has_localized_advice_for_people(self):
+        from module.user_client import delivery_feedback
+
+        for locale, term in (
+            (language.Language.EN, "paused"),
+            (language.Language.ZH, "逐条核对"),
+            (language.Language.RU, "приостановлена"),
+            (language.Language.UA, "призупинено"),
+        ):
+            with self.subTest(locale=locale), patch.object(language, "_language", locale):
+                error = UserError("send_review")
+                self.assertEqual(user_problem(error), "send_review")
+                self.assertIn(term, delivery_feedback(error))
+        self.assertEqual(delivery_feedback(UserError("send_review_more")), "(send_review_more)")
+
     async def test_config_failure_keeps_code_and_cursor(self):
         cfg = NS(
             upload_telegram_chat_id=-100002,

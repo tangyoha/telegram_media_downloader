@@ -21,9 +21,6 @@ if TYPE_CHECKING:
     from module.app import ChatDownloadConfig, TaskNode
     from module.user_client import RustUserClient
 
-# A send without a result is repeated until it was submitted this many times.
-MAX_SENDS = 3
-
 
 @dataclass(frozen=True, slots=True)
 class Pending:
@@ -31,7 +28,6 @@ class Pending:
     # Empty for a single message, and for an imported ID that was never read.
     album: str = ""
     caption: str = ""
-    sends: int = 0
 
 
 @contextmanager
@@ -72,7 +68,7 @@ class Progress:
             db.execute(
                 "CREATE TABLE IF NOT EXISTS scan_pending("
                 "task TEXT NOT NULL, mid INTEGER NOT NULL, album TEXT NOT NULL DEFAULT '', "
-                "caption TEXT NOT NULL DEFAULT '', sends INTEGER NOT NULL DEFAULT 0, "
+                "caption TEXT NOT NULL DEFAULT '', "
                 "PRIMARY KEY(task,mid))"
             )
             row = db.execute("SELECT start,next FROM scan_progress WHERE task=?", (task,)).fetchone()
@@ -123,7 +119,7 @@ class Progress:
         )
         return [
             Pending(*row) for row in self.db.execute(
-                f"SELECT mid,album,caption,sends FROM scan_pending WHERE task=?{where} ORDER BY mid",
+                f"SELECT mid,album,caption FROM scan_pending WHERE task=?{where} ORDER BY mid",
                 (self.task, *value),
             )
         ]
@@ -139,18 +135,30 @@ class Progress:
             ((caption, self.task, mid) for mid, caption in captions.items() if caption),
         )
 
-    def count_send(self, ids: Collection[int], change: int) -> None:
-        """Count a send before it is submitted. Take it back if it certainly did not happen."""
-        self._many(
-            "UPDATE scan_pending SET sends=max(0,sends+?) WHERE task=? AND mid=?",
-            ((change, self.task, mid) for mid in ids),
-        )
-
     def remove(self) -> None:
         """Forget the task, inside the transaction that deletes its rule."""
         with _transaction(self.db):
             for table in ("scan_pending", "scan_progress"):
                 self.db.execute(f"DELETE FROM {table} WHERE task=?", (self.task,))
+
+
+def _continue_renamed(client: RustUserClient, chat: tuple[int, str, str], route: tuple[int, ...]) -> None:
+    """A rule that only spells its chat differently goes on where the former one stood."""
+    db = client.journal.db
+    if not Progress.known(db, *chat[:2]):
+        return
+    tasks = [json.loads(task) for task, in db.execute("SELECT task FROM scan_progress")]
+    names = {key[2] for key in tasks if (*key[:2], *key[3:]) == (*chat[:2], *route)}
+    if not names or chat[2] in names:
+        return
+    # A rule that still exists keeps its own progress.
+    for name in sorted(names.difference(map(peer_key, client.app.chat_download_config)))[:1]:
+        with _transaction(db):
+            for table in ("scan_progress", "scan_pending"):
+                db.execute(
+                    f"UPDATE {table} SET task=? WHERE task=?",
+                    (task_key(*chat, *route), task_key(*chat[:2], name, *route)),
+                )
 
 
 def configured_progress(
@@ -161,22 +169,15 @@ def configured_progress(
     Its first run ever also adopts the list of an old version.
     """
     db, chat = client.journal.db, (client.me.id, "config", peer_key(node.chat_id))
-    target = node.upload_telegram_chat_id or 0
+    route = (node.source_id, node.upload_telegram_chat_id or 0, node.topic_id or 0)
+    _continue_renamed(client, chat, route)
     imported = set(rule.ids_to_retry)
     if not Progress.known(db, *chat):
         if rule.retry_error:
             raise rule.retry_error
-        old = set(rule.old_retries)
-        if old and (
-            rule.retry_account not in (None, client.me.id)
-            or rule.retry_route not in (None, [node.source_id, target or None])
-        ):
-            logger.warning("{} old retries belong to another account or target and are not imported", len(old))
-        else:
-            imported |= old
+        imported.update(rule.old_retries)
     progress = Progress(
-        db, task_key(*chat, node.source_id, target, node.topic_id or 0),
-        rule.last_read_message_id, imported=imported.difference(skip),
+        db, task_key(*chat, *route), rule.last_read_message_id, imported=imported.difference(skip),
     )
     # They are on the task's list now. Left in the file, a crash would repeat them.
     listed, rule.ids_to_retry, rule.retries_imported = rule.ids_to_retry, [], True

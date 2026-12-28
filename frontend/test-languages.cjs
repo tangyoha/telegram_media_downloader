@@ -207,6 +207,16 @@ module.exports = ({ page, context, url, read, snap, title, text, field }) => {
         await other.close();
       }
     },
+    // Local files always stay after an upload, so there is a sentence and no switch.
+    forwarding: () =>
+      behind(async (change) => {
+        for (const [code, messages] of Object.entries({ en, ru, uk, 'zh-CN': zh })) {
+          await change(code);
+          const section = page.locator('.settings-section').filter({ hasText: messages['bot.kept'] });
+          await section.waitFor();
+          assert.equal(await section.getByRole('switch').count(), 0);
+        }
+      }),
     draft: () =>
       behind(async (change) => {
         await change('en');

@@ -96,21 +96,21 @@ class WebConfigTests(Files, unittest.TestCase):
                     line.splitlines(),
                 )
 
-    def test_telegram_cleanup_is_opt_in_and_independent_of_cloud(self):
-        app, path = self.make()
-        doc, _ = app.store.read(path)
-        self.assertTrue(settings(app)["settings"]["keep"])
-        self.assertNotIn("after_upload_telegram_delete", path.read_text())
-        apply_patch(doc, {"keep": True, "txt": True})
-        self.assertNotIn("after_upload_telegram_delete", doc)
-        app.update_config()
-        self.assertNotIn("after_upload_telegram_delete", path.read_text())
-        apply_patch(doc, {"keep": False})
-        self.assertIs(doc["after_upload_telegram_delete"], True)
-        self.assertNotIn("upload_drive", doc)
-        apply_patch(doc, {"keep": True})
-        self.assertIs(doc["after_upload_telegram_delete"], False)
-        self.assertNotIn("upload_drive", doc)
+    def test_telegram_cleanup_is_never_offered_or_written_by_web_settings(self):
+        for line in ("", "after_upload_telegram_delete: true  # legacy\n"):
+            with self.subTest(line=line):
+                app, path = self.make(BASE + line)
+                doc, _ = app.store.read(path)
+                data = settings(app)
+                self.assertNotIn("keep", data["settings"])
+                self.assertNotIn("after_upload_telegram_delete", data["yaml"])
+                with self.assertRaises(ConfigError):
+                    apply_patch(doc, {"keep": False})
+                app.store.change(path, data["revision"], lambda doc: apply_patch(doc, {"txt": True}))
+                self.assertEqual(
+                    [s for s in path.read_text().splitlines() if s.startswith("after_upload_telegram_delete:")],
+                    line.splitlines(),
+                )
 
     def test_cli_login_matches_application_routes(self):
         import sys

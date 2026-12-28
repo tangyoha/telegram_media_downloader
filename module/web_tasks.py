@@ -47,13 +47,7 @@ class Job:
         self.source = source
         self.request = request
         self.fingerprint = task_fingerprint(request) if request else None
-        self.resolved = None
-        self.source_ready = asyncio.Event()
-        self.source_lookup: asyncio.Future[Chat | WebError | None] | None = None
-        self.merged_into: str | None = None
         self.pending = None
-        # Cloud uploads share live transfers but have no restart journal entry.
-        self.message_verified = False
         self.ledger = None
         self.history = None
         self.results = None
@@ -86,32 +80,6 @@ class Job:
     def history_error(self, exc):
         logger.warning("Download results unavailable ({})", type(exc).__name__)
         self.history = self.ledger = None
-
-    def matches(self, fingerprint, resolved):
-        return self.fingerprint == fingerprint or (
-            resolved is not None and resolved in (self.fingerprint, self.resolved)
-        )
-
-    @property
-    def single_download(self) -> bool:
-        return self.request is not None and self.kind == "download" and self.scope == "one"
-
-    @property
-    def unstarted_name(self) -> bool:
-        return (
-            self.single_download and not self.message_verified
-            and isinstance(self.request["peer"], str)
-        )
-
-    def set_paused(self, paused: bool) -> None:
-        """Apply a committed pause or resume to the producer and alias waiters."""
-        if self.pending:
-            self.pending.paused = paused
-        self.node.pause(paused)
-        if paused:
-            self.source_ready.set()
-        elif not self.resolved:
-            self.source_ready.clear()
 
     def pin_output(self, path):
         if self.pending:
@@ -416,10 +384,10 @@ class TaskRegistry:
         for pending in records:
             job = self._launch(pending.spec, restored=pending)
             recovered[pending.token] = job
-        for key, token, fingerprint in keys:
+        for key, token in keys:
             if token in recovered:
                 job = recovered[token]
-                self.requests[key] = (fingerprint or job.fingerprint, job.id)
+                self.requests[key] = (job.fingerprint, job.id)
         self._run(self._monitor())
         self._run(self._sample())
 
@@ -496,82 +464,7 @@ class TaskRegistry:
             raise ValueError("invalid_delivery_peer")
         return src
 
-    async def _resolve_name(self, job: Job, lookup: asyncio.Future) -> None:
-        """Discard late job results on stop. The client's normal peer binding still applies."""
-        try:
-            result = await self._source(job.node.chat_id)
-        except asyncio.CancelledError:
-            if not lookup.done():
-                lookup.set_result(None)
-            raise
-        except Exception as exc:
-            if lookup.done():
-                return
-            result = WebError(user_problem(exc))
-            job.source_lookup = None
-        if not lookup.done():
-            lookup.set_result(result)
-
-    async def _lookup_name(self, job: Job, *, producer: bool = False) -> Chat:
-        """All control requests wait on the same interruptible result, including the first."""
-        lookup = job.source_lookup
-        if lookup is None:
-            lookup = job.source_lookup = asyncio.get_running_loop().create_future()
-            if producer:
-                await self._resolve_name(job, lookup)
-            else:
-                self._run(self._resolve_name(job, lookup))
-        src = await asyncio.shield(lookup)
-        if src is None:
-            raise WebError("task_changed", 409)
-        if isinstance(src, WebError):
-            raise src
-        return src
-
-    def _replace_job(self, job, replacement):
-        for key, (fp, jid) in self.requests.items():
-            if jid == job.id:
-                self.requests[key] = (fp, replacement.id)
-        job.finished.close()
-        self.jobs.pop(job.id, None)
-
-    def _join_unstarted(self, job: Job, *, resume: bool = False) -> Job | None:
-        # Numeric requests already identify the route while their lookup is pending.
-        if job.node.source_id is None and isinstance(job.request["peer"], str):
-            return None
-        other = self._matching_job(job.fingerprint, job.resolved or job.fingerprint, exclude=job)
-        if not other or (job.pending is None) != (other.pending is None):
-            return None
-        # A late lookup can retire a paused alias while its transfer runs.
-        # If both are paused, keep both controls until an explicit resume.
-        if not resume and job.node.is_paused and other.state not in ("waiting", "active"):
-            return None
-        # Either row may receive the resume. Retire only a resolved name
-        # without a message pin, never the producer holding the transfer.
-        if resume and not job.unstarted_name:
-            if other.node.source_id is None or other.state != "paused":
-                return None
-            job, other = other, job
-        if not job.unstarted_name:
-            return None
-        if resume and other.state in TERMINAL:
-            raise WebError("task_changed", 409)
-        wake = resume and other.state == "paused"
-        if job.pending:
-            self.downloads.join_unstarted(job.pending, other.pending, resume=wake)
-            job.pending = None
-        self._replace_job(job, other)
-        # Only callers already holding the retired job can see this receipt.
-        job.merged_into = other.id
-        if resume:
-            # Let a producer waiting at wait_resume() exit without enqueuing.
-            job.node.stop_transmission()
-        if wake:
-            other.set_paused(False)
-            other.version += 1
-        return other
-
-    async def _produce(self, job, src=None):
+    async def _produce(self, job):
         spec = job.request
         n = job.node
         verified = None
@@ -584,22 +477,10 @@ class TaskRegistry:
             await n.wait_resume()
             if stopped():
                 return
-            if src is None:
-                if job.unstarted_name:
-                    src = await self._lookup_name(job, producer=True)
-                    job.source_lookup = None
-                else:
-                    src = await self._source(n.chat_id)
+            src = await self._source(n.chat_id)
             if stopped():
                 return
             n.source_id = src.id
-            if job.single_download:
-                if job.pending and job.pending.resolved_peer not in (None, src.id):
-                    job.pending.block("recovery_changed")
-                job.resolved = task_fingerprint(dict(spec, peer=src.id))
-                job.source_ready.set()
-                if isinstance(spec["peer"], str) and self._join_unstarted(job):
-                    return
             n.has_protected_content = src.has_protected_content
             job.channel = src.title or src.username or str(src.id)
             await n.wait_resume()
@@ -625,7 +506,6 @@ class TaskRegistry:
                     return
                 if job.pending:
                     job.pending.pin_source(src.id, message)
-                job.message_verified = True
                 begin_history(n, src, job.expression, "one")
                 verified = message
                 await prepare_topic(self.client, self.app, n, message)
@@ -794,11 +674,10 @@ class TaskRegistry:
 
     def _known(self, key):
         known = self.requests.get(key)
-        if not known and (row := self.downloads.token_for(key)) is not None:
-            token, fingerprint = row
+        if not known and (token := self.downloads.token_for(key)) is not None:
             for job in self.jobs.values():
                 if job.pending and job.pending.token == token:
-                    known = (fingerprint or job.fingerprint, job.id)
+                    known = (job.fingerprint, job.id)
                     break
             else:
                 raise WebError("task_changed", 409)
@@ -807,80 +686,41 @@ class TaskRegistry:
     def _create(self, body, *, retry_result=False):
         return self._admit(*self._request(body), retry_result=retry_result)
 
-    def _matching_job(self, fingerprint, resolved, *, exclude=None):
+    def _matching_job(self, fingerprint, *, exclude=None):
         return next(
             (
                 j for j in self.jobs.values()
-                if j is not exclude and j.matches(fingerprint, resolved)
+                if j is not exclude and j.fingerprint == fingerprint
                 and (j.pending or j.state not in TERMINAL)
             ),
             None,
         )
 
-    def _candidates(self, spec):
-        return [
-            job
-            for job in self.jobs.values()
-            if job.request
-            and (job.pending or job.state not in TERMINAL)
-            and dict(job.request, peer=spec["peer"]) == spec
-        ]
-
     async def _prepare(self, body):
-        """Resolve potential aliases before synchronous, account-scoped admission."""
-        if isinstance(body, dict) and "topicSource" in body:
-            request = dict(body)
-            expected = request.pop("topicSource")
-            if request.get("kind") != "download" or type(expected) is not int or not -(2**53) < expected < 0:
-                raise WebError("invalid_task")
-            key, spec = self._request(request)
-            self._require_running()
-            try:
-                src = await self._source(spec["peer"], topic_source=expected)
-            except Exception as exc:
-                code = user_problem(exc)
-                raise WebError(code, 409 if code == "topic_source_changed" else 400) from None
-            # Use the verified route for matching, retries and recovery. An
-            # unresolved task with the same username cannot stand in for it.
-            return key, dict(spec, peer=src.id), src
-        key, spec = self._request(body)
-        if spec["kind"] != "download" or spec.get("range") == "channel":
-            return key, spec, None
-        fingerprint = task_fingerprint(spec)
-        candidates = self._candidates(spec)
-        if (
-            not candidates
-            or any(j.matches(fingerprint, fingerprint) for j in candidates)
-            or self._known(key)
-        ):
-            return key, spec, None
-
-        # If another request is resolving a name, share its result without
-        # waiting for a transfer or waking a paused producer.
-        for job in candidates:
-            if (
-                not job.resolved and isinstance(job.request["peer"], str)
-                and job.state in ("active", "waiting")
-            ):
-                await job.source_ready.wait()
-        src = None
-        if isinstance(spec["peer"], str):
-            # A new username may refer to an existing numeric task. Resolve it
-            # once, only on a possible collision. Never infer it from a label
-            # or a previous task's cached username.
-            self._require_running()
-            try:
-                src = await self._source(spec["peer"])
-            except Exception as exc:
-                raise WebError(user_problem(exc)) from None
-        return key, spec, src
+        """Check that a selected topic still belongs to this chat before admission."""
+        if not isinstance(body, dict) or "topicSource" not in body:
+            return self._request(body)
+        request = dict(body)
+        expected = request.pop("topicSource")
+        if request.get("kind") != "download" or type(expected) is not int or not -(2**53) < expected < 0:
+            raise WebError("invalid_task")
+        key, spec = self._request(request)
+        self._require_running()
+        try:
+            src = await self._source(spec["peer"], topic_source=expected)
+        except Exception as exc:
+            code = user_problem(exc)
+            raise WebError(code, 409 if code == "topic_source_changed" else 400) from None
+        # Use the verified route for matching, retries and recovery. An
+        # unresolved task with the same username cannot stand in for it.
+        return key, dict(spec, peer=src.id)
 
     def _require_running(self):
         if self.closing or not self.app.is_running or self.client.me.id != self.downloads.owner:
             raise WebError("not_ready", 503)
 
-    def _admit(self, key, spec, src=None, *, retry_result=False):
-        # Recheck ownership, keys, candidates and capacity after any lookup.
+    def _admit(self, key, spec, *, retry_result=False):
+        # Recheck ownership, keys and capacity after any lookup.
         self._require_running()
         fingerprint = task_fingerprint(spec)
         known = self._known(key)
@@ -895,8 +735,7 @@ class TaskRegistry:
             if retry_result and self.jobs[jid].state in ("failure", "stopped"):
                 raise WebError("task_changed", 409)
             return {"id": jid}
-        route = task_fingerprint(dict(spec, peer=src.id)) if src else fingerprint
-        job = self._matching_job(fingerprint, route)
+        job = self._matching_job(fingerprint)
         if job is None and not retry_result:
             job = next(
                 (j for j in self.jobs.values()
@@ -906,25 +745,24 @@ class TaskRegistry:
         if job is None:
             if len(self._active()) >= MAX_WEB_TASKS:
                 raise WebError("queue_full", 429)
-            job = self._launch(spec, key=key, src=src)
+            job = self._launch(spec, key=key)
         elif retry_result and job.state in ("failure", "stopped"):
             raise WebError("task_changed", 409)
         elif job.pending:
-            alias = fingerprint if fingerprint != job.fingerprint else None
-            self.downloads.add_key(job.pending.token, key, alias)
+            self.downloads.add_key(job.pending.token, key)
         self.requests[key] = (fingerprint, job.id)
         if len(self.requests) > 1024:
             self.requests.popitem(last=False)
         return {"id": job.id}
 
-    def _launch(self, spec, *, key=None, restored=None, retry=None, src=None):
+    def _launch(self, spec, *, key=None, restored=None, retry=None):
         tries = retry.tries + 1 if retry else 0
         pending = restored
         if spec["kind"] == "download" and spec.get("range") != "channel" and not restored:
             keys = (
-                [(k, fp) for k, (fp, jid) in self.requests.items() if jid == retry.id]
+                [k for k, (_, jid) in self.requests.items() if jid == retry.id]
                 if retry
-                else ([(key, None)] if key is not None else [])
+                else ([key] if key is not None else [])
             )
             pending = self.downloads.create(
                 spec, tries, keys, replace=retry.pending if retry else None
@@ -941,67 +779,13 @@ class TaskRegistry:
         job.pending = pending
         job.recovered = restored is not None
         job.tries = pending.tries if pending else tries
-        resolved_peer = src.id if src else getattr(pending, "resolved_peer", None)
-        if resolved_peer is not None:
-            job.resolved = task_fingerprint(dict(spec, peer=resolved_peer))
         if pending:
-            job.message_verified = pending.source is not None
             if pending.blocked:
                 job.error = pending.blocked
                 return job
             node.pause(pending.paused)
-        job.runner = self._run(self._produce(job, src))
-        job.runner.add_done_callback(lambda _: job.source_ready.set())
+        job.runner = self._run(self._produce(job))
         return job
-
-    def _control_job(self, data: dict) -> Job:
-        job = self.jobs.get(str(data.get("id")))
-        if not job:
-            raise WebError("unknown_task", 404)
-        view = job.snapshot()
-        if (
-            type(data.get("version")) is not int
-            or data.get("version") != view["version"]
-            or data.get("action") not in view["actions"]
-        ):
-            raise WebError("task_changed", 409)
-        return job
-
-    async def _prepare_resume(self, data: dict) -> str | None:
-        """Return the surviving ID if the producer merged this request while we waited."""
-        job = self.jobs.get(str(data.get("id")))
-        if not job or not job.unstarted_name or job.node.source_id is not None:
-            return None
-        self._control_job(data)
-        versions = {
-            other.id: other.snapshot()["version"]
-            for other in self._candidates(job.request) if other is not job
-        }
-        if not versions:
-            return None
-        try:
-            src = await self._lookup_name(job)
-        except WebError:
-            raise
-        except Exception as exc:
-            raise WebError(user_problem(exc)) from None
-        self._require_running()
-        if job.merged_into is not None:
-            # The merge has committed. Acknowledge it without applying another
-            # resume, which could undo a newer pause on the surviving job.
-            survivor = self.jobs.get(job.merged_into)
-            if not survivor or survivor.state not in ("waiting", "active", "done"):
-                raise WebError("task_changed", 409)
-            return survivor.id
-        self._control_job(data)
-        route = task_fingerprint(dict(job.request, peer=src.id))
-        other = self._matching_job(job.fingerprint, route, exclude=job)
-        # A pause made while we resolved the name supersedes this resume.
-        if other and other.state == "paused" and versions.get(other.id) != other.version:
-            raise WebError("task_changed", 409)
-        job.node.source_id = src.id
-        job.resolved = route
-        return None
 
     def control(self, data):
         action = data.get("action")
@@ -1016,7 +800,16 @@ class TaskRegistry:
                 else DownloadState.Downloading
             )
             return {"ok": True}
-        job = self._control_job(data)
+        job = self.jobs.get(str(data.get("id")))
+        if not job:
+            raise WebError("unknown_task", 404)
+        view = job.snapshot()
+        if (
+            type(data.get("version")) is not int
+            or data.get("version") != view["version"]
+            or action not in view["actions"]
+        ):
+            raise WebError("task_changed", 409)
         node = job.node
         if action == "remove":
             job.forget_download()
@@ -1027,12 +820,16 @@ class TaskRegistry:
                     if jid == job.id:
                         del self.requests[key]
         elif action == "retry":
-            if self._matching_job(job.fingerprint, job.resolved or job.fingerprint, exclude=job):
+            if self._matching_job(job.fingerprint, exclude=job):
                 raise WebError("task_changed", 409)
             if len(self._active()) >= MAX_WEB_TASKS:
                 raise WebError("queue_full", 429)
             replacement = self._launch(job.request, retry=job)
-            self._replace_job(job, replacement)
+            for key, (fp, jid) in self.requests.items():
+                if jid == job.id:
+                    self.requests[key] = (fp, replacement.id)
+            job.finished.close()
+            self.jobs.pop(job.id, None)
             return {"id": replacement.id}
         elif action == "stop":
             if job.kind == "listen" and node.listener_cursor is not None:
@@ -1041,18 +838,10 @@ class TaskRegistry:
             else:
                 job.forget_download()
                 node.stop_transmission()
-                # Release history retries and shared resumes without cancelling the SDK read.
-                job.source_ready.set()
-                if job.source_lookup is not None and not job.source_lookup.done():
-                    job.source_lookup.set_result(None)
             job.error = None
         elif job.kind == "listen" and job.source == "web":
             self.listeners.pause(node, action == "pause")
         else:
-            if action == "resume" and job.single_download:
-                joined = self._join_unstarted(job, resume=True)
-                if joined:
-                    return {"ok": True, "id": joined.id}
             queue = getattr(self.app, "web_transfers", None)
             if action == "pause" and queue and not queue.can_pause(node):
                 raise WebError("queue_full", 409)
@@ -1060,7 +849,7 @@ class TaskRegistry:
                 self.downloads.set_pause(
                     action == "pause", job.pause_snapshot(), token=job.pending.token
                 )
-            job.set_paused(action == "pause")
+            node.pause(action == "pause")
         job.version += 1
         return {"ok": True}
 
@@ -1072,10 +861,6 @@ class TaskRegistry:
         if op == "create":
             return self._admit(*await self._prepare(data))
         if op == "control":
-            if data.get("action") == "resume":
-                merged = await self._prepare_resume(data)
-                if merged is not None:
-                    return {"ok": True, "id": merged}
             return self.control(data)
         if op != "tasks":
             raise WebError("invalid_request")
