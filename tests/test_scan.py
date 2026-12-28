@@ -2,6 +2,7 @@
 
 import ast
 import asyncio
+import shutil
 import sqlite3
 import unittest
 from contextlib import nullcontext
@@ -667,6 +668,21 @@ class Interruptions(ScanWorld):
         # A download inherits the nearest earlier caption, a forward the first one.
         self.assertEqual(route.got(), [9])
 
+    @on("download", rows=[photo(8, "allow"), photo(9), photo(10)], download_filter="caption == 'allow'")
+    async def test_failed_file_does_not_repeat_the_rest_of_its_album(self, route):
+        def fail(ids):
+            if ids == [9]:
+                raise UserError("file_unavailable")
+
+        self.world.before = fail
+        await route.turn()
+        self.assertEqual((route.got(), self.pending()), ([8, 10], [9]))
+        shutil.rmtree(self.app.save_path)
+        self.world.before = lambda ids: None
+        await route.restart()
+        await route.turn()
+        self.assertEqual((route.got(), self.pending()), ([8, 10, 9], []))
+
     @on("upload", "bot", rows=[photo(8, "allow"), photo(9), single(10, "allow")], download_filter="caption == 'allow'")
     async def test_borrowed_caption_outlives_its_deleted_source(self, route):
         def refuse(ids):
@@ -1047,6 +1063,40 @@ class Reported(ScanWorld):
         self.assertCountEqual(route.got(), range(8, 308))
 
 
+    @on("web", "bot", rows=[single(8), single(9), single(10)])
+    async def test_refused_messages_do_not_hold_up_a_listener(self, route):
+        def refuse(ids):
+            tried.append(ids)
+            raise UserError("media_forbidden")
+
+        self.world.before, attempts = refuse, []
+        with patch.object(Scan, "ROUND", 2):
+            for _ in range(5):
+                tried = []
+                await route.turn()
+                attempts.append(len(tried))
+        # Each message three times, and never more than two old ones in a round.
+        self.assertEqual(attempts, [2, 3, 2, 2, 0])
+        self.world.before = lambda ids: None
+        await route.restart()
+        await finish(route)
+        self.assertCountEqual(route.got(), [8, 9, 10])
+
+    @on("web", "bot", rows=[photo(8), photo(9)])
+    async def test_refused_member_does_not_end_the_attempts_of_the_others(self, route):
+        failures = [UserError("send_rejected")] * 4
+
+        def refuse(ids):
+            if 8 in ids:
+                raise UserError("media_forbidden")
+            if failures:
+                raise failures.pop()
+
+        self.world.before = refuse
+        await finish(route)
+        self.assertEqual((route.got(), route.node.pending_retry_ids), ([9], {8}))
+
+
 class ListenerReasons(ScanWorld):
     async def test_a_failure_settled_by_another_task_is_forgotten(self):
         for name in ("web", "bot"):
@@ -1165,6 +1215,23 @@ class Configured(ScanWorld):
         self.rule(end_message_id=0, last_read_message_id=10)
         await route.turn()
         self.assertEqual(self.world.downloads, [10, 11])
+
+    async def test_another_spelling_of_the_chat_continues_the_task(self):
+        # While the first rule still exists, the second one is a task of its own.
+        for chats, expected in (([SRC], []), (["source", SRC], [8, 9])):
+            with self.subTest(chats=chats):
+                await self.client.stop()
+                await self.asyncSetUp()
+                self.world.rows = [single(8), single(9)]
+                route = ROUTES["download"](self)
+                await route.begin()
+                await route.turn()
+                shutil.rmtree(self.app.save_path)
+                self.world.downloads.clear()
+                await self.reopen()
+                self.app.assign_config(settings(chat=[dict(chat_id=c, last_read_message_id=8) for c in chats]))
+                await route.turn()
+                self.assertEqual(self.world.downloads, expected)
 
     async def test_other_target_is_another_task(self):
         self.world.rows = [single(8), single(9)]

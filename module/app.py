@@ -8,6 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
+from pathlib import PureWindowsPath
 from typing import TYPE_CHECKING, Callable, List, Optional, Union
 
 from loguru import logger
@@ -383,9 +384,6 @@ class ChatDownloadConfig:
         self.ids_to_retry: list = []
         # From data.yaml of an old version. Only the first run ever imports them.
         self.old_retries: list = []
-        # Test versions wrote these beside the old list.
-        self.retry_route: list | None = None
-        self.retry_account: int | None = None
         # Why data.yaml could not be read. Only a rule that never ran needs it.
         self.retry_error: ConfigError | None = None
         # The journal has taken over ids_to_retry from the files.
@@ -755,7 +753,10 @@ class Application:
             self.group_add_advertisement = _config["group_add_advertisement"]
         try:
             date = datetime(2023, 10, 31)
-            date.strftime(self.date_format)
+            # Both separators and drives count, also outside Windows.
+            folder = PureWindowsPath(date.strftime(self.date_format))
+            if folder.anchor or ".." in folder.parts:
+                raise ValueError("use a relative folder")
         except Exception as e:
             logger.warning(f"config date format error: {e}")
             self.date_format = "%Y_%m"
@@ -815,10 +816,6 @@ class Application:
         rows = checked_rows(app_data.get("chat", []))
         for peer, ids in self._listed_retries(app_data, rows, "data.yaml").items():
             self.chat_download_config[peer].old_retries = ids
-        by_peer = {peer_key(row["chat_id"]): row for row in rows}
-        for peer, rule in self.chat_download_config.items():
-            row = by_peer.get(peer_key(peer), {})
-            rule.retry_route, rule.retry_account = row.get("retry_route"), row.get("retry_account")
         return True
 
     async def upload_file(

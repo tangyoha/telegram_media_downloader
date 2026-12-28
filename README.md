@@ -189,11 +189,13 @@ Each rule keeps its progress per source and destination. Another destination is 
 
 Album members share a caption. Downloads use the message's own caption, then the nearest earlier one in the album, then the first later one. Both `caption` and `message_caption` read that text. Album captions are stored temporarily so that filters still work if the captioned message becomes unreadable, and are deleted with the finished message. Captions of protected content are not stored when forwarding. Other members seen while reading an album are handled only if they are within the range of the task.
 
+Replacing the username in `chat_id` with the number of the same chat keeps the progress of that rule. A listener stops after three attempts if a message is protected or the destination does not accept its kind, and tries again after a restart.
+
 When upgrading from v3.0.2 or earlier, the first run of each chat imports `ids_to_retry` from `data.yaml` once. The file is not imported again or written after that. To handle certain messages again at any time, add `ids_to_retry: [message_id]` to the chat entry in `config.yaml` and restart. The app records them, removes the entry from the file, and does not resend what is confirmed as delivered. If `data.yaml` is damaged, chats that have not run yet stop until you repair or remove it. The old file does not say where those messages were meant to go, so do not change the destination during the upgrade. Back up `config.yaml`, `data.yaml` and `sessions/user-v2.db` before upgrading or moving an instance.
 
 `caption` filters read the original caption, including URLs and line breaks. File names still replace unsafe path characters. Update any expressions that relied on underscores replacing punctuation.
 
-An rclone dry run does not count as a successful upload. The app skips existing targets even when the environment sets `RCLONE_NO_CHECK_DEST`. Avoid conflicting remote types in the configuration file and environment. With deletion enabled, the app keeps the original and reports an upload failure if the destination points to the source or it cannot verify a separate copy.
+An rclone dry run does not count as a successful upload. The app skips existing targets even when the environment sets `RCLONE_NO_CHECK_DEST`. With deletion enabled, the app deletes the original after it has uploaded a new copy and checked it. If the remote already had the same file, the app keeps the original.
 
 ### Forum topic selection and archiving
 
@@ -207,6 +209,7 @@ topic_folder_format: title_id
 ```
 
 - Use `title_id` for title and ID, `title` for title alone with an ID on collision, or `id` for `Topic_42`. Missing titles fall back to the ID.
+- In YAML, use `date_format: "%Y/%m"` for separate year and month folders. A date path with a drive, a root or a `..` component falls back to `%Y_%m`, so files stay in their download folder.
 - Filtered messages do not reserve folders. The journal remembers the first assigned folder per account, group, topic and naming mode. Renamed topics reuse their folder. Changing mode or layout leaves existing files in place.
 - Folder names are checked across modes within each account and group. If another topic already owns `Topic_42` in an older journal, ID mode assigns topic 42 a separate folder such as `Topic_42 (42)`. If older records already assign a folder to multiple topics, downloads to that folder fail. Retry with another naming mode.
 - Select a topic in task details to inspect its results. The archive browser lists saved and verified existing files from that task's receipts. It never scans the disk. Paths for filtered or failed items are projections. Clearing history preserves files and folder assignments.

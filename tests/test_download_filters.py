@@ -17,7 +17,6 @@ from module.web_downloads import digest
 from module.web_login import WebError
 from module.web_settings import apply_patch, _view
 from module.web_tasks import TaskRegistry
-from module.user_client import configured_peer_pin
 from tests.test_user_ipc import IpcFixture, SRC, DST, row, settings
 
 
@@ -478,7 +477,8 @@ class WebFilterTests(IpcFixture):
         self.assertFalse(self.tasks.jobs)
         self.assertFalse(self.engine.cursors)
         self.engine.messages.assert_not_awaited()
-        self.assertIsNone(configured_peer_pin(self.client.journal.db, "source", "source"))
+        db = self.client.journal.db
+        self.assertIsNone(db.execute("SELECT 1 FROM sqlite_master WHERE name='peer_pins'").fetchone())
         self.engine.lookup["source"] = SRC
         self.engine.content = [forum_row(101, 42)]
         job = await self.produce(
@@ -486,8 +486,9 @@ class WebFilterTests(IpcFixture):
         )
         await self.drain()
         self.assertEqual(self.tasks.ledger.get(job.history)["chatId"], SRC)
+        self.assertEqual(job.request["peer"], SRC)
         self.assertEqual(job.snapshot()["results"]["saved"], 1)
-        self.assertEqual(configured_peer_pin(self.client.journal.db, "source", "source"), SRC)
+        self.assertEqual(db.execute("SELECT peer FROM peer_pins").fetchall(), [(SRC,)])
         # Even a freshly selected topic in the new forum cannot replace a configured binding.
         self.engine.lookup["source"] = DST
         with self.assertRaisesRegex(WebError, "configured_peer_changed"):
@@ -1045,6 +1046,8 @@ class WebFilterTests(IpcFixture):
         self.assertEqual(path, "Topic_7/106.txt")
         self.assertEqual((Path(self.app.save_path) / path).read_text("utf8"), "风景")
         self.assertEqual(self.engine.forum_topics.await_count, 1)
+        # A failed lookup must not become the permanent name of the folder.
+        self.assertEqual(cache.folder(SRC, 7, "Books", "both", reserve=True), "Books (7)")
 
     async def test_ordinary_thread_is_not_a_forum_and_bad_layouts_rejected(self):
         self.app.file_path_prefix = ["chat_title", "topic"]
