@@ -12,7 +12,7 @@ from unittest.mock import AsyncMock, Mock, patch
 from zipfile import ZipFile
 
 from module.app import Application
-from module.cloud_drive import CloudDrive, CloudDriveConfig
+from module.cloud_drive import CloudDrive, CloudDriveConfig, _UploadResult
 
 
 class CloudStorageTests(unittest.IsolatedAsyncioTestCase):
@@ -106,6 +106,34 @@ class CloudStorageTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(copied.read_bytes(), b"original")
             self.assertEqual(self.path.read_bytes(), b"original")
             self.assertEqual(sibling.read_bytes(), b"safe")
+
+    async def test_compression_failure_discards_only_the_temporary_zip(self) -> None:
+        self.cfg.before_upload_file_zip = True
+        self.cfg.after_upload_file_delete = True
+        with (
+            patch.object(
+                ZipFile, "write", autospec=True, side_effect=OSError("disk full")
+            ) as write,
+            patch("asyncio.create_subprocess_exec") as run,
+        ):
+            self.assertFalse(await self.upload())
+        run.assert_not_awaited()
+        self.assertFalse(Path(write.call_args.args[0].filename).exists())
+        self.assertEqual(self.path.read_bytes(), b"safe")
+
+    async def test_cleanup_requires_opt_in_at_start_and_finish(self) -> None:
+        async def verified(*args: object, **kwargs: object) -> _UploadResult:
+            self.cfg.after_upload_file_delete = not self.cfg.after_upload_file_delete
+            return _UploadResult.INDEPENDENT
+
+        for initial in (False, True):
+            self.cfg.after_upload_file_delete = initial
+            with (
+                self.subTest(initial=initial),
+                patch("module.cloud_drive._rclone", side_effect=verified),
+            ):
+                self.assertTrue(await self.upload())
+                self.assertEqual(self.path.read_bytes(), b"safe")
 
     async def test_local_destination_must_be_a_separate_file(self) -> None:
         root = self.root / "downloads"
