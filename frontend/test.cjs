@@ -29,6 +29,11 @@ async function test() {
   const urlReport = process.env.TMD_UI_REPORT;
   const snap = async (name) => {
     await page.evaluate(() => document.fonts.ready);
+    // Look at the settled page. Text that is still fading in would count as low contrast.
+    await page.evaluate(() => new Promise((next) => requestAnimationFrame(() => requestAnimationFrame(next))));
+    await page.waitForFunction(() =>
+      document.getAnimations().every((a) => a.playState !== 'running' || a.effect.getComputedTiming().endTime === Infinity),
+    );
     if (urlReport) {
       fs.mkdirSync(urlReport, { recursive: true });
       await page.screenshot({

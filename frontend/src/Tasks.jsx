@@ -915,7 +915,7 @@ export default function Tasks({ kind, queue, covered, syncMessage, noticeText, s
                 held={held}
               />
             ))}
-          <div className="row-ghosts" ref={ghosts} aria-hidden="true" />
+          <div className="row-ghosts" ref={ghosts} aria-hidden="true" inert />
           {loading && <RowSkeleton rows={7} />}
           {!shown && (
             <p className="screen-only" role="status">
