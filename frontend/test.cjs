@@ -528,7 +528,7 @@ async function test() {
         await snap('11b-cloud');
       }
       if (name === 'Bot 与转发') await text('同一条消息发往同一目标时，改用另一种方式可能触发防重复投递保护。请先核对目标中的消息。');
-      assert.ok(await page.locator('.settings-main').isVisible());
+      assert.ok(await prefs.locator('.settings-main').isVisible());
     }
     await btn('下载与筛选');
     await snap('12-settings');
@@ -700,9 +700,9 @@ async function test() {
     await page.locator('.df-logic').getByRole('button', { name: '清空', exact: true }).click();
     await btn('表达式');
     await btn('恢复原文');
-    const resetApply = page.locator('.df-dialog .modal-foot .primary');
+    const resetApply = page.locator('dialog.df-dialog .modal-foot .primary');
     assert.ok(await resetApply.isDisabled());
-    await page.locator('.df-dialog .tick').filter({ hasText: '-1003344' }).click();
+    await page.locator('dialog.df-dialog .tick').filter({ hasText: '-1003344' }).click();
     assert.ok(await resetApply.isEnabled());
     await page.keyboard.press('Escape');
     await page.getByText('下载话题', { exact: true }).click();
@@ -717,7 +717,7 @@ async function test() {
     await btn('编辑条件');
     await btn('表达式');
     const nestedRule = 'topic_id == 42 && (id == 101 || id == 102)';
-    const rawRule = page.locator('.df-advanced textarea');
+    const rawRule = page.locator('dialog.df-dialog .df-advanced textarea');
     await rawRule.fill(nestedRule);
     await applyDialog();
     await page.route('**/api/tasks/topics', (route) =>
@@ -725,8 +725,8 @@ async function test() {
       { times: 1 });
     await sourceInput.fill('@another_forum');
     await page.getByText('下载话题', { exact: true }).click();
-    const reviewRule = page.locator('.df-dialog .tick').filter({ hasText: '-1008888' });
-    const applyRule = page.locator('.df-dialog .modal-foot .primary');
+    const reviewRule = page.locator('dialog.df-dialog .tick').filter({ hasText: '-1008888' });
+    const applyRule = page.locator('dialog.df-dialog .modal-foot .primary');
     await reviewRule.waitFor();
     assert.equal(await rawRule.inputValue(), nestedRule);
     assert.ok(await applyRule.isDisabled());

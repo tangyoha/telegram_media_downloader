@@ -29,6 +29,11 @@ export function vanish(el) {
   }).onfinish = () => ghost.remove();
 }
 
+// Locking the page must not leave a picture of the settings behind, not even while it fades.
+export function dropGhosts() {
+  for (const ghost of document.querySelectorAll('.leaving, .leaving-shade')) ghost.remove();
+}
+
 // As a ref, for a notice that React removes without asking it first.
 export const vanishes = (el) => () => vanish(el);
 

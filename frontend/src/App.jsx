@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Tooltip } from '@base-ui/react/tooltip';
 import { Mast, Feedback, useInputMode } from './Chrome';
@@ -16,7 +16,7 @@ import { hasDiff } from './settingsModel';
 import { taskKinds } from './jobs';
 import { api } from './api';
 import { LanguageProvider, useI18n } from './I18n';
-import { vanishes } from './motion';
+import { dropGhosts, vanishes } from './motion';
 import './ui.css';
 import './settings-base.css';
 import './theme.css';
@@ -481,7 +481,11 @@ function App() {
     shownView.current = view;
     if (view && !prefs) document.querySelector('main h1')?.focus({ preventScroll: true });
   }, [view, prefs]);
-  if (!settings || !state)
+  const locked = !settings || !state;
+  useLayoutEffect(() => {
+    if (locked) dropGhosts();
+  }, [locked]);
+  if (locked)
     return (
       <Unlock
         key={!available && feedback ? 'reconnect' : passwordMode}
