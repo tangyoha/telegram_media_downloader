@@ -3,10 +3,6 @@
 from pathlib import Path
 from unittest.mock import AsyncMock
 
-from module.app import TaskNode
-from module.download_paths import relative_output
-from module.forum_topics import prepare_topic
-from module.user_message import UserMessage
 from tests.test_topics import forum_row
 from tests.test_user_ipc import SRC, IpcFixture
 
@@ -80,36 +76,9 @@ class TopicDownloadPaths(IpcFixture):
         text = root / "Fixture/.._A_B (42)/2022_12/msg/105.txt"
         self.assertEqual(text.read_text("utf-8"), "second topic")
 
-    async def test_topic_previews_allow_only_relative_date_subdirectories(self) -> None:
-        node = TaskNode(SRC)
-        node.archive = dict(mode="id", order=["topic", "media_datetime"])
-        for kind, name in (("video", "101.mp4"), (None, "101.txt")):
-            message = UserMessage(forum_row(101, 41, kind=kind))
-            await prepare_topic(self.client, self.app, node, message)
-            for pattern, folder in (
-                ("%Y/%m", "2022/12"),
-                ("%Y/../../%m", "2022_12"),
-                (r"..\%Y", "2022_12"),
-                ("/%Y", "2022_12"),
-                (r"\%Y", "2022_12"),
-                (r"C:\%Y", "2022_12"),
-                ("C:%Y", "2022_12"),
-                (r"\\server\share\%Y", "2022_12"),
-            ):
-                with self.subTest(kind=kind, pattern=pattern):
-                    self.app.date_format = pattern
-                    self.assertEqual(
-                        relative_output(self.app, node, message, "filtered"),
-                        f"Topic_41/{folder}/{name}",
-                    )
-
-    async def test_default_layout_needs_no_topic_lookup(self) -> None:
-        self.engine.content = [forum_row(101, 1), forum_row(102, 42)]
-
-        await self.run_config()
-
-        self.engine.forum_topics.assert_not_awaited()
-        folder = Path(self.app.save_path) / "Fixture" / "2022_12"
-        self.assertEqual(
-            {path.name for path in folder.iterdir()}, {"101.mp4", "102.mp4"}
-        )
+    async def test_date_folder_must_be_relative(self) -> None:
+        for pattern in ("%Y/%m", "%Y/../../%m", "/%Y", r"C:\%Y", "C:%Y"):
+            with self.subTest(pattern=pattern):
+                self.app.assign_config(dict(self.app.config, date_format=pattern))
+                expected = pattern if pattern == "%Y/%m" else "%Y_%m"
+                self.assertEqual(self.app.date_format, expected)

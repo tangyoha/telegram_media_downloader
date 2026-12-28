@@ -755,7 +755,10 @@ class Application:
             self.group_add_advertisement = _config["group_add_advertisement"]
         try:
             date = datetime(2023, 10, 31)
-            date.strftime(self.date_format)
+            # Both separators and drives count, also outside Windows.
+            folder = PureWindowsPath(date.strftime(self.date_format))
+            if folder.anchor or ".." in folder.parts:
+                raise ValueError("use a relative folder")
         except Exception as e:
             logger.warning(f"config date format error: {e}")
             self.date_format = "%Y_%m"
@@ -855,15 +858,8 @@ class Application:
         res: str = self.save_path
         archive = getattr(message, "archive", None)
         order = archive["order"] if archive else self.file_path_prefix
-        folder = getattr(message, "topic_folder", None)
-        if folder and "topic" in order and "media_datetime" in order:
-            # YAML date formats may contain either separator. Keep nested dates
-            # relative so they cannot discard the assigned topic directory.
-            date_path = PureWindowsPath(media_datetime)
-            if date_path.anchor or ".." in date_path.parts:
-                media_datetime = message.date.strftime("%Y_%m")
         for prefix in order:
-            if prefix == "topic" and folder:
+            if prefix == "topic" and (folder := getattr(message, "topic_folder", None)):
                 res = os.path.join(res, folder)
             elif prefix == "chat_title":
                 res = os.path.join(res, chat_title)
