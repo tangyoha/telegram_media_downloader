@@ -267,15 +267,19 @@ class DeliveryScan(Scan):
         except Exception as exc:
             await self._refused(rows, mode, exc, invalid_request=True)
             return
+        await self.node.wait_resume()
+        await self.app.forward_limit_call.wait(self.node)
+        await self.node.wait_resume()
+        if self.stopped():
+            raise ValueError("cancelled")
         try:
-            result = await self._deliver(rows, requests, mode)
+            with self.progress.sending(self.client.journal.db, ids) as attempt:
+                result = await self._deliver(rows, requests, mode, attempt)
         except sqlite3.Error:
             raise
         except Exception as exc:
             if self.stopped():
                 raise
-            from tmd_grammers import SendUnknown
-
             confirmed = self._delivered(ids)
             for mid in confirmed:
                 self.node.stat_forward(ForwardStatus.SuccessForward)
@@ -285,8 +289,8 @@ class DeliveryScan(Scan):
             if code in ("send_review", "send_unknown") or any(row.id in self._review for row in rows):
                 for row in rows:
                     self.settle(row.id, False, "send_review")
-                # Only a newly lost receipt counts. An existing hold made no request.
-                if isinstance(exc, SendUnknown):
+                # A new ticket can lose both the reply and the status lookup. Old holds stage nothing.
+                if rows and attempt.staged:
                     if self._unanswered_round == self.round:
                         raise RoundOver("send_review") from exc
                     self._unanswered_round = self.round
@@ -341,11 +345,8 @@ class DeliveryScan(Scan):
             raise ValueError("content_protected")
         return [member(self.client, self.app, row, self.target, mode) for row in rows]
 
-    async def _deliver(self, rows: list[UserMessage], requests: list[dict], mode: str) -> dict:
+    async def _deliver(self, rows: list[UserMessage], requests: list[dict], mode: str, attempt) -> dict:
         client, app, node = self.client, self.app, self.node
-        await node.wait_resume()
-        await app.forward_limit_call.wait(node)
-        await node.wait_resume()
         start = time.time()
         names = {r.id: Path(r.receipt.path).name for r in rows if r.receipt}
 
@@ -365,23 +366,19 @@ class DeliveryScan(Scan):
             )
 
         try:
-            if self.stopped():
-                raise ValueError("cancelled")
-            ids = [row.id for row in rows]
-            with self.progress.sending(client.journal.db, ids) as attempt:
-                return await client.engine.deliver(
-                    client.journal,
-                    self.source,
-                    self.target,
-                    requests,
-                    mode=mode,
-                    source_topic=node.source_topic_id,
-                    progress=progress,
-                    cancelled=self.stopped,
-                    retry=True,
-                    attempt=attempt,
-                    **self.route,
-                )
+            return await client.engine.deliver(
+                client.journal,
+                self.source,
+                self.target,
+                requests,
+                mode=mode,
+                source_topic=node.source_topic_id,
+                progress=progress,
+                cancelled=self.stopped,
+                retry=True,
+                attempt=attempt,
+                **self.route,
+            )
         finally:
             for row in rows:
                 node.upload_stat_dict.pop(row.id, None)

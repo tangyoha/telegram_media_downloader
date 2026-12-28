@@ -770,6 +770,29 @@ class Interruptions(ScanWorld):
         self.assertEqual(self.world.sent, [[8], [9], [10], [11], [12]])
         self.assertEqual(self.pending(), [8, 9])
 
+    @on("upload", "web", "bot", rows=[single(8), single(9), single(10)])
+    async def test_lost_status_on_second_send_still_stops_the_batch_without_counting_it(self, route):
+        original = self.engine._call
+
+        async def busy(request, **options):
+            if request["op"] == "send_status" and self.world.sent == [[8], [9]]:
+                raise UserError("busy")
+            return await original(request, **options)
+
+        def lose(ids):
+            if ids != [10]:
+                raise ConnectionError
+
+        self.world.after = lose
+        with patch.object(self.engine, "_call", busy):
+            await route.turn()
+        self.assertEqual(self.world.sent, [[8], [9]])
+        self.assertEqual(self._rows("SELECT sends FROM scan_pending ORDER BY mid"), [1, 0, 0])
+        await route.restart()
+        await route.turn()
+        self.assertEqual(self.world.sent, [[8], [9], [10]])
+        self.assertEqual(self._rows("SELECT sends FROM scan_pending ORDER BY mid"), [1, 1])
+
     @on("upload", "web", "bot", rows=[single(i) for i in range(8, 12)])
     async def test_multiple_unanswered_messages_do_not_block_an_unrelated_send(self, route):
         def before(ids):
