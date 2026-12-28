@@ -153,7 +153,8 @@ class ForumTopics:
                     while taken(preferred):
                         suffix += 1
                         preferred = base if suffix == 1 else f"{base}_{suffix}"
-                    if not reserve:
+                    # Without a title the lookup may only have failed. Try again later.
+                    if not reserve or title == f"Topic_{topic}":
                         self._put(self.previews, (key, title), preferred, 256)
                         return preferred
                     db.execute(
