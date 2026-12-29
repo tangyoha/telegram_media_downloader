@@ -138,7 +138,7 @@ def member(client, app, message, target, mode):
             message.chat.id, message.id, media.media_id, media.file_size, receipt.path
         )
         local = {"path": item["path"], "sha256": receipt.sha256}
-    request = dict(
+    return dict(
         message_id=message.id,
         media_id=media.media_id if media else None,
         size=media.file_size if media else None,
@@ -148,9 +148,6 @@ def member(client, app, message, target, mode):
         entities=entities,
         file=local,
     )
-    if mode == "forward":
-        request["source_digest"] = message.forward_digest
-    return request
 
 
 class RouteRefused(ValueError):
