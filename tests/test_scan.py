@@ -20,8 +20,6 @@ from module.app import TaskNode
 from module.config_yaml import config_yaml
 from module.pipeline import Scan
 from module.progress import Progress, configured_progress
-from module.user_delivery import member
-from module.user_message import UserMessage
 from module.web_listeners import WebListeners
 from module.web_tasks import TaskRegistry
 from tests.scan_world import DST, ROUTES, SRC, Killed, ScanWorld, photo, row, settings, single
@@ -327,7 +325,7 @@ class ReviewProtection(ScanWorld):
         await self.assert_held(route)
         self.assertEqual(self.world.sent, [[8], [9], [10]])
 
-    @on("web", "upload", rows=[single(8), single(9)])
+    @on("web", "upload", rows=[single(8), single(9)], listener_mode="forward")
     async def test_owner_decides_after_checking_the_target(self, route):
         def command(*args):
             with (
@@ -348,6 +346,7 @@ class ReviewProtection(ScanWorld):
         command("--operation", arrived["operation"], "--confirmed", "5009")
         command("--operation", absent["operation"], "--verified-absent")
         self.world.after = lambda ids: None
+        self.world.rows = [single(8, "edited", edit_date=1700000000), single(9)]
         await route.restart()
         await finish(route, turns=2)
         self.assertEqual((self.world.sent, self.pending()), ([[8], [9], [8]], []))
@@ -366,25 +365,6 @@ class ReviewProtection(ScanWorld):
         await route.restart()
         await route.turn()
         self.assertEqual(self.world.sent, [[8], [9], [10]])
-
-    @on("web", rows=[single(8, "link", edit_date=1700000000, forward_digest="a" * 64, entities=[
-        dict(kind="text_link", offset=0, length=4, value="https://a.test")
-    ])], listener_mode="forward")
-    async def test_edited_forward_is_not_sent_again_after_an_unknown_send(self, route):
-        await self.lose_and_restart(route)
-        # Only the worker sees this edit.
-        self.world.rows = [dict(self.world.rows[0], forward_digest="b" * 64)]
-        with patch.object(self.engine, "deliver", wraps=self.engine.deliver) as send:
-            await self.assert_held(route)
-        send.assert_not_called()
-
-
-class ForwardSource(unittest.TestCase):
-    def test_worker_proof_covers_entities_missing_from_the_portable_display(self):
-        original = UserMessage(single(8, "today", entities=[], forward_digest="a" * 64))
-        self.assertEqual(member(None, None, original, DST, "forward")["source_digest"], "a" * 64)
-        self.assertEqual(original.raw_entities, [])
-
 
 
 class Interruptions(ScanWorld):

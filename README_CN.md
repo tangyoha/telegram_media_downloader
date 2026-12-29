@@ -170,9 +170,9 @@ python -m tmd_grammers.reconcile sessions/user-v2.db
 
 - 只需核对带 `review: true` 的行。按其中的 `source`、`target`、`topic` 和 `messages` 里的 `source_id`，到目标聊天逐条核对。输出包含聊天信息，请勿公开。
 - **全部已送达**时，加上 `--operation OP --confirmed 5008 5009` 登记目标消息 ID，按 `messages` 的顺序填写。`OP` 是同一行的 `operation`。
-- **全部没送达**时，加上 `--operation OP --verified-absent`。下次运行会按原内容重发。原消息之后被编辑过的，仍会保持暂停。
+- **全部没送达**时，加上 `--operation OP --verified-absent`。下次运行会重发，原消息之后被编辑过的，按编辑后的内容发送。
 - 只送达一部分，或命令报 `receipt_conflict` 时，保留记录。不想再处理就用下面的 `skip_message_ids` 跳过。
-- 带有 `active: true` 的记录要先正常启动一次程序，由引擎核对。
+- 带有 `active: true` 的记录要先正常启动一次程序，由引擎核对。启动后仍是 `active`，说明引擎读不出自己的记录，请按下文跳过这一行 `messages` 中的全部消息。
 
 要放弃某些消息，在 `config.yaml` 对应聊天条目下加上 `skip_message_ids: [消息ID, 消息ID]`。所有从这个聊天批量下载、转发和监听的任务，以及单条链接下载都会跳过它们，没做完的记录也会清除。同相册的其他成员照常处理。需要重新处理时，先从列表中移除，再把起点调回它之前。
 
