@@ -52,6 +52,8 @@ test('topic shortcut preserves unrelated conditions and defers complex rules to 
   assert.equal(simple.withIds(['42', '18']), '(topic_id == 42 || topic_id == 18) && id >= 2');
   assert.equal(simple.withIds([]), 'id >= 2');
   assert.equal(topicSelection('').withIds(['1']), 'topic_id == 1');
+  const compact = "caption!='x' and (topic_id==42 or topic_id==18)";
+  assert.equal(topicSelection(compact).withIds(['42', '18']), compact);
   for (const expr of ['topic_id != 42', 'topic_id == 0', 'topic_id == 2 || id >= 4', 'custom()'])
     assert.equal(topicSelection(expr), null);
 });

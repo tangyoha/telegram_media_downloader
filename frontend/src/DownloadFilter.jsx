@@ -483,8 +483,14 @@ export function FilterDialog({
     setEditor({ draft: text, model: parse(text) });
   }
   function update(rows, join = model.join, undo = false) {
-    save(undo ? editor : null);
-    setEditor({ model: { rows, join }, draft: serialize(rows, join) });
+    const text = serialize(rows, join);
+    // Keep the original text and the undo entry until a rule really changes.
+    // An unfinished rule has no text yet, so compare its fields.
+    const same = text
+      ? text === serialize(model.rows, model.join)
+      : JSON.stringify(rows) === JSON.stringify(model.rows);
+    if (!same) save(undo ? editor : null);
+    setEditor({ model: { rows, join }, draft: same ? draft : text });
     show('');
   }
   function toggle(next) {

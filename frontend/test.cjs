@@ -647,6 +647,18 @@ async function test() {
     await btn('新建任务');
     await field('消息链接或频道').fill('https://t.me/minios_news/355');
     await btn('下载过滤器');
+    // Leaving a field without an edit keeps the undo entry and the text.
+    const written = "id>=2 and file_extension=='mp3'";
+    await btn('表达式');
+    await page.locator('dialog.df-dialog .df-advanced textarea').fill(written);
+    await btn('可视化');
+    await btn('添加条件');
+    await btn('扩展名');
+    await btn('撤销');
+    await field('第 2 条的值').press('Tab');
+    await btn('表达式');
+    assert.equal(await page.locator('dialog.df-dialog .df-advanced textarea').inputValue(), written);
+    await btn('可视化');
     await page.getByRole('dialog').last().getByRole('button', { name: '常用模板' }).click();
     await btn(/图片和视频/);
     await snap('15-download-filter');
