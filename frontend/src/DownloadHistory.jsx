@@ -116,6 +116,7 @@ export function DownloadResults({ job, onPrefill, past }) {
               peer: job.peer,
               archive: job.archive,
               range: one ? 'one' : 'channel',
+              follow: job.follow,
               filter: expr,
               topicSource,
               msg: one ? job.msg : undefined,

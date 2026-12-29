@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { isScan, jobText, noData, openTotal } from './jobs.js';
+import { actionFor, isScan, jobText, noData, openTotal, watching } from './jobs.js';
 
 const t = (key, values = {}) => key + Object.values(values).map((v) => ':' + v).join('');
 const text = jobText(t, 'en');
@@ -52,4 +52,17 @@ test('a transfer without data says so instead of showing zero speed', () => {
   assert.equal(text.pace({ ...job, rate: 0 }), '0.0 MiB/s');
   assert.ok(!noData({ ...idle, state: 'paused' }));
   assert.equal(text.pace(idle, true), '0.0 MiB/s');
+});
+
+test('a followed channel waits for new messages only after a whole pass', () => {
+  const follow = { ...scan, follow: true, state: 'waiting', actions: ['pause', 'stop', 'check'] };
+  assert.ok(watching(follow));
+  assert.equal(text.status(follow), 'listener.ready');
+  assert.equal(actionFor(follow), 'pause');
+  // Files from before a restart are only in the records.
+  assert.equal(text.pair({ ...follow, completed: 0, done: 0, results: { saved: 5, existing: 0 } }), 'tasks.got:5');
+  const queued = { ...follow, actions: ['pause', 'stop'] };
+  assert.ok(!watching(queued));
+  assert.equal(text.status(queued), 'state.waiting');
+  assert.equal(actionFor({ ...scan, state: 'done', actions: ['remove', 'check'] }), 'check');
 });

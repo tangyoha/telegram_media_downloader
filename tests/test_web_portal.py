@@ -435,7 +435,7 @@ class WebConfigTests(Files, unittest.TestCase):
         )
         first = settings(app)
         rows = first["settings"]["chats"] + [
-            dict(id="-1003344", to="", **{"from": ""}, limit="", filter="", dest="")
+            dict(id="-1003344", to="", **{"from": ""}, limit="", filter="", dest="", keep=True)
         ]
         app.store.change(
             path, first["revision"], lambda doc: apply_patch(doc, {"chats": rows})
@@ -444,7 +444,10 @@ class WebConfigTests(Files, unittest.TestCase):
         self.assertIn("# start", raw)
         self.assertIn("# keep", raw)
         self.assertIn("custom", raw)
-        self.assertEqual(config_yaml().load(raw)["chat"][0]["last_read_message_id"], 31)
+        saved = config_yaml().load(raw)["chat"]
+        self.assertEqual(saved[0]["last_read_message_id"], 31)
+        # Only a switch that is on reaches the file.
+        self.assertEqual([row.get("keep_downloading") for row in saved], [None, True])
         app.load_config()
         app.store.checkpoint(
             path,
@@ -500,6 +503,8 @@ class WebConfigTests(Files, unittest.TestCase):
             ("language", None),
             ("web_port", True),
             ("web_port", 65536),
+            ("check_interval_minutes", 0),
+            ("check_interval_minutes", 1441),
             ("save_path", " "),
         ]:
             with self.assertRaises(ConfigError):

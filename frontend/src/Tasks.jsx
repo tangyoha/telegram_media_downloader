@@ -24,7 +24,7 @@ import { NewTask } from './JobDialogs';
 import Details from './Details';
 import { HistoryButton } from './DownloadHistory';
 import { resultCount } from './historyData';
-import { actionFor, idle, isScan, noData, onlySkipped, openTotal, pendingVerification } from './jobs';
+import { actionFor, idle, isScan, noData, onlySkipped, openTotal, pendingVerification, watching } from './jobs';
 import { useI18n } from './I18n';
 import { useMedia, Sheet, FileArt, Track, QuickAction, JobName, Mark } from './Parts';
 import { Pocket, Speed, Snapshot, Filters, statusKeys } from './Activity';
@@ -38,7 +38,7 @@ function Info({ job: j, restored, held }) {
     t,
     describe,
     describeJob,
-    jobs: { actions, status, pair, deliveryLabel, when, bytes, pace, extra, stateLabels, percent, remaining },
+    jobs: { actions, status, pair, deliveryLabel, when, bytes, pace, extra, percent, remaining },
   } = useI18n();
 
   function routeLine(j) {
@@ -156,7 +156,7 @@ function Info({ job: j, restored, held }) {
         </span>
       </>
     );
-  if (j.state === 'done' && j.results && j.history)
+  if ((j.state === 'done' || watching(j)) && j.results && j.history)
     return (
       <>
         <span className="progress-cell">
@@ -167,7 +167,7 @@ function Info({ job: j, restored, held }) {
           <span>{t('records.saved')} · {j.results.saved}</span>
         </span>
         <span className="pace">
-          <b>{t('state.done')}</b>
+          <b>{status(j)}</b>
           <span>{t('records.filtered')} · {j.results.filtered}</span>
         </span>
       </>
@@ -209,7 +209,7 @@ function Info({ job: j, restored, held }) {
           {j.total > 0 && !openTotal(j) && <span>{t('tasks.waiting')}</span>}
         </span>
         <span className="pace">
-          <b>{j.state === 'active' ? pace(j, held) : stateLabels[j.state]}</b>
+          <b>{j.state === 'active' ? pace(j, held) : status(j)}</b>
         </span>
       </>
     );
@@ -225,7 +225,7 @@ function Info({ job: j, restored, held }) {
           <span>{brief}</span>
         </span>
         <span className="pace">
-          <b>{j.state === 'active' && !restored ? pace(j, held) : stateLabels[j.state]}</b>
+          <b>{j.state === 'active' && !restored ? pace(j, held) : status(j)}</b>
           {extra(j) && <span>{extra(j)}</span>}
         </span>
       </>
@@ -249,7 +249,7 @@ function Info({ job: j, restored, held }) {
             {j.rate > 0 && j.total > j.done && <span>{t('eta.left', { time: remaining(j) })}</span>}
           </>
         ) : (
-          <b>{stateLabels[j.state]}</b>
+          <b>{status(j)}</b>
         )}
       </span>
     </>

@@ -123,6 +123,7 @@ def chat_rules(config):
         "limit",
         "upload_telegram_chat_id",
         "skip_message_ids",
+        "keep_downloading",
     )
     if peer is None:
         if any(name in config for name in scoped) or config.get("download_filter"):

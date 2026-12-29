@@ -47,6 +47,7 @@ export function useTaskQueue({ enabled, guard, notify, offline, toast, route, na
   const waits = useRef(new Map()); // id -> action awaiting confirmation
   const issues = useRef(new Map()); // id or 'queue' -> { action, error }
   const holds = useRef(new Map()); // id -> { group, timer } keeps a row in place for a moment
+  const asked = useRef(new Map()); // id -> passes a channel had finished when the user asked for another
   const landed = useRef(new Set());
   const speeds = useRef(new Map());
   const all = useRef(null);
@@ -112,7 +113,7 @@ export function useTaskQueue({ enabled, guard, notify, offline, toast, route, na
     report(null);
     arrival.current = null;
     for (const { timer } of holds.current.values()) clearTimeout(timer);
-    for (const map of [intents, waits, issues, holds, landed, speeds, moved, gone]) map.current.clear();
+    for (const map of [intents, waits, issues, holds, asked, landed, speeds, moved, gone]) map.current.clear();
     all.current = null;
     if (reset) {
       render(blank);
@@ -138,6 +139,11 @@ export function useTaskQueue({ enabled, guard, notify, offline, toast, route, na
       const issue = issues.current.get(job.id);
       if (issue && (!job.actions.includes(issue.action) || (old && old.state !== job.state)))
         issues.current.delete(job.id);
+      // Files that arrive speak for themselves. An empty answer needs words.
+      if (asked.current.has(job.id) && (job.error || job.checks > asked.current.get(job.id))) {
+        asked.current.delete(job.id);
+        if (!job.found && !job.error) notify({ key: 'notice.noNew' });
+      }
       // Skip the ceremony for anything that happened while the page was away.
       if (!live.current || !old || old.state === job.state) continue;
       if (old.state === 'active' && (job.state === 'done' || job.state === 'failure')) {
@@ -150,7 +156,7 @@ export function useTaskQueue({ enabled, guard, notify, offline, toast, route, na
     for (const id of before.keys())
       if (!snapshot.jobs.some((j) => j.id === id)) {
         clearTimeout(holds.current.get(id)?.timer);
-        for (const map of [intents, issues, speeds, holds, landed]) map.current.delete(id);
+        for (const map of [intents, issues, speeds, holds, asked, landed]) map.current.delete(id);
       }
     if (issues.current.get('queue')?.action === (snapshot.paused ? 'pause_downloads' : 'resume_downloads'))
       issues.current.delete('queue');
@@ -288,8 +294,12 @@ export function useTaskQueue({ enabled, guard, notify, offline, toast, route, na
       const receipt = await guard(() => api('tasks/control', { action, id: j.id, version: j.version }));
       if (issued !== epoch.current) return false;
       track(receipt, j.id);
+      if (action === 'check') {
+        asked.current.set(j.id, j.checks);
+        notify({ key: 'notice.check', quiet: true });
+      }
       await guard(pull);
-      if (!gone.current.delete(receipt.id))
+      if (!gone.current.delete(receipt.id) && action !== 'check')
         notify({ key: { stop: 'notice.stop', remove: 'notice.removed', retry: 'notice.retry' }[action], quiet: true });
       return true;
     } catch (e) {

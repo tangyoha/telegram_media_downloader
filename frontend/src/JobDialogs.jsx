@@ -1,7 +1,7 @@
 import { useI18n, Message } from './I18n';
 import React, { useState, useRef } from 'react';
 import { Download, Forward, Radio, RadioTower, MessageSquareText, Plus, ArrowRight } from 'lucide-react';
-import { Combo, Modal, Confirm, TextField, ErrorLine } from './Controls';
+import { Combo, Modal, Confirm, TextField, ErrorLine, Toggle } from './Controls';
 import { requestKey } from './api';
 import { hasTopicRule, isMessageId } from './filterRules';
 import { parseMessageLink, peerOK } from './settingsModel';
@@ -30,6 +30,7 @@ export function NewTask({
 
   const [kind, pick] = useState(prefill?.kind || (prefill || initial === 'all' ? 'download' : initial)),
     [full, setFull] = useState(prefill?.range === 'channel'),
+    [follow, setFollow] = useState(!!prefill?.follow),
     [filter, setFilter] = useState(prefill?.filter || ''),
     [archiveChoice, setArchiveChoice] = useState({ peer: prefill?.peer, value: prefill?.archive }),
     [ruleSource, setRuleSource] = useState({ peer: prefill?.peer, chatId: prefill?.topicSource }),
@@ -102,7 +103,7 @@ export function NewTask({
   const send = () => {
     if (busy || issue || (d && stale)) return;
     const body = whole
-      ? { kind, peer: value, range: 'channel', confirm: true }
+      ? { kind, peer: value, range: 'channel', confirm: true, ...(follow && { follow }) }
       : parsed
         ? { kind, link: value }
         : {
@@ -189,6 +190,14 @@ export function NewTask({
           value={whole ? channelInput : link}
           onChange={(e) => (whole ? setChannel : set)(e.target.value)}
         />
+        {whole && (
+          <Toggle
+            label={t('create.follow')}
+            description={t('create.followHint')}
+            value={follow}
+            onChange={setFollow}
+          />
+        )}
         {!live && !whole && !parsed && (
           <div className={d ? '' : 'pair'}>
             <TextField
@@ -289,6 +298,7 @@ export function NewTask({
           disabled={busy && !submitting}
         >
           <Message id="filter.checkBody" values={{ source: <bdi>{value}</bdi> }} />
+          {follow && <p className="df-confirm">{t('create.followHint')}</p>}
           <p className="df-confirm">{summary(filter, t, topics)}</p>
           {topics.forum && (
             <p className="df-confirm">

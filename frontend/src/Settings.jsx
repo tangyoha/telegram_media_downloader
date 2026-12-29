@@ -21,7 +21,7 @@ import {
 } from 'lucide-react';
 import { TextField, Secret, Combo, Modal, Toggle, Tick, Confirm, IconButton, ErrorLine } from './Controls';
 import { ArchiveEditor, Order, archiveDefaults } from './ArchiveEditor';
-import { newChannel } from './settingsModel';
+import { canKeep, newChannel } from './settingsModel';
 import { useI18n, languages } from './I18n';
 import { ProxyForm, ProxyTest } from './Proxy';
 import { FilterField } from './DownloadFilter';
@@ -69,7 +69,7 @@ function ChannelForm({ list, index, close, apply }) {
   function save() {
     setTried(true);
     if (!problem) {
-      const cleaned = { ...row, id: row.id.trim(), dest: row.dest.trim() };
+      const cleaned = { ...row, id: row.id.trim(), dest: row.dest.trim(), keep: row.keep && canKeep(row) };
       apply(index < 0 ? [...list, cleaned] : list.map((c, i) => (i === index ? cleaned : c)));
       close();
     }
@@ -119,6 +119,14 @@ function ChannelForm({ list, index, close, apply }) {
           onChange={(filter) => write({ ...row, filter })}
         />
         <TextField label={t('channel.dest')} placeholder={t('create.peer')} {...bind('dest')} />
+        {canKeep(row) && (
+          <Toggle
+            label={t('create.follow')}
+            description={t('create.followHint')}
+            value={row.keep}
+            onChange={(keep) => write({ ...row, keep })}
+          />
+        )}
         <small className="note">{t('channel.saveHint')}</small>
         <ErrorLine>{tried && problem}</ErrorLine>
       </div>
@@ -166,6 +174,7 @@ function Channels({ list, apply }) {
                   {+c.limit ? ' · ' + t('channel.batch', { n: c.limit }) : ''}
                   {c.filter ? ' · ' + t('channel.filtered') : ''}
                   {c.dest ? ' · ' + t('channel.upload', { dest: c.dest }) : ''}
+                  {c.keep && canKeep(c) ? ' · ' + t('create.follow') : ''}
                 </small>
               </button>
               <IconButton
@@ -284,7 +293,15 @@ export function SettingsBody({ page, s, update, hasError, signed, login, logout,
         <small className="note">{t('proxy.changed')}</small>
       </>
     );
-  if (page === 'channels') return <Channels list={s.chats} apply={(chats) => update({ chats })} />;
+  if (page === 'channels')
+    return (
+      <>
+        <Channels list={s.chats} apply={(chats) => update({ chats })} />
+        <Section title={t('create.follow')} info={t('channel.intervalHint')}>
+          <TextField label={t('channel.interval')} inputMode="numeric" {...bind('interval')} />
+        </Section>
+      </>
+    );
   if (page === 'download')
     return (
       <>

@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { X, Trash2, Square, ChevronDown, ArrowDown, Clock3, ChevronRight, RotateCw } from 'lucide-react';
 import { IconButton, Confirm, ErrorLine } from './Controls';
-import { actionFor, idle, isScan, noData, onlySkipped, openTotal, pendingVerification } from './jobs';
+import { actionFor, idle, isScan, noData, onlySkipped, openTotal, pendingVerification, savedFiles, watching } from './jobs';
 import { useI18n } from './I18n';
 import { FileArt, FileName, Track, Status, actionIcon } from './Parts';
 import { DownloadResults, PendingRetry } from './DownloadHistory';
@@ -58,6 +58,7 @@ export default function Details({
     active = j.state === 'active',
     scan = isScan(j),
     open = openTotal(j),
+    watch = watching(j),
     still = active && idle(j, held);
   const action = again === 'pause' || again === 'resume' ? again : actionFor(j),
     Action = actionIcon[action];
@@ -79,6 +80,8 @@ export default function Details({
   ].includes(j.error);
   const showProgress = file && !open && j.total > 0 && !onlySkipped(j) && (j.state !== 'waiting' || j.done > 0);
   const history = file && j.history && j.results;
+  // The results below already count a finished task whose size is unknown.
+  const counted = !(history && !j.total && j.state === 'done' && !note);
   const metadata = (
     <>
       <Row k={t('tasks.source')}>{sourceLabels[j.from]}</Row>
@@ -152,17 +155,19 @@ export default function Details({
             )}
           </div>
         )}
-        {!(history && !j.total && j.state === 'done' && !note) && (
+        {(counted || j.checked != null) && (
           <div className="detail-meter">
-            <div className="detail-numbers">
-              <strong>{file ? pair(j) : t('tasks.forwarded', { n: j.done })}</strong>
-              {showProgress && <b>{percent(j)}</b>}
-              {!file && j.skipped > 0 && <span>{t('tasks.skipped', { n: j.skipped })}</span>}
-            </div>
+            {counted && (
+              <div className="detail-numbers">
+                <strong>{file ? pair(j) : t('tasks.forwarded', { n: j.done })}</strong>
+                {showProgress && <b>{percent(j)}</b>}
+                {!file && j.skipped > 0 && <span>{t('tasks.skipped', { n: j.skipped })}</span>}
+              </div>
+            )}
             {showProgress && <Track job={still ? { ...j, state: 'paused' } : j} open={noData(j) && !note && !still} />}
             {file && active && !showProgress && !still && <Track job={j} open />}
             {open && active && j.name && <p className="scan-file" title={j.name}>{j.name}</p>}
-            {file && !open && j.files > 1 && (
+            {counted && file && !open && j.files > 1 && (
               <p>{t('tasks.files', { done: j.completed, total: j.files })}</p>
             )}
             {file && active && !note && (
@@ -180,7 +185,15 @@ export default function Details({
               </div>
             )}
             {open && active && <p>{t('details.openTotal')}</p>}
-            {file && j.state === 'waiting' && !note && <p>{t('details.wait')}</p>}
+            {file && j.state === 'waiting' && !note && !watch && <p>{t('details.wait')}</p>}
+            {(watch || j.state === 'done') && j.checked != null && (
+              <p>{t(j.found ? 'details.found' : 'details.noNew', { time: when(j.checked), n: j.found })}</p>
+            )}
+            {watch && (
+              <button className="link-btn" disabled={!ready || busy} onClick={() => change(j, 'check')}>
+                {actions.check}
+              </button>
+            )}
             {file && pending && <p>{t('details.verify')}</p>}
             {note && <p>{note}</p>}
             {file && held && !['done', 'stopped', 'failure'].includes(j.state) && <p>{t('tasks.held')}</p>}
@@ -206,7 +219,7 @@ export default function Details({
             {history && metadata}
             {file && (
               <Row k={t('details.files')}>
-                {open ? j.completed : j.completed + ' / ' + j.files}
+                {open ? savedFiles(j) : j.completed + ' / ' + j.files}
               </Row>
             )}
             <Row k={t('details.retries')}>{t('details.retryCount', { n: j.tries })}</Row>
@@ -238,7 +251,7 @@ export default function Details({
           <BusyButton
             className="btn primary"
             icon={again === action ? RotateCw : Action}
-            busy={j.waitingFor === 'retry'}
+            busy={j.waitingFor === action}
             disabled={!ready}
             onClick={() => change(j, action)}
           >

@@ -32,6 +32,8 @@ telegram_forward_mode: copy
 #   password: "optional except for authenticated SOCKS5, unsupported for SOCKS4"
 
 language: EN
+# Minutes between two checks of the channels that keep downloading.
+# check_interval_minutes: 10
 chat: []
 # chat:
 #   - chat_id: minios_news
@@ -42,6 +44,10 @@ chat: []
 #     skip_message_ids: [355, 356]
 #     download_filter: "id > 0"
 #     upload_telegram_chat_id: destination_channel
+#   - chat_id: another_channel
+#     # Keep looking for new messages while the downloader runs.
+#     # Not used with end_message_id or an upload target.
+#     keep_downloading: true
 save_path: ./downloads
 media_types: [audio, photo, video, document, voice, video_note]
 file_formats:

@@ -83,7 +83,7 @@ class HistoryTests(IpcFixture):
         ctrl = Controller(self.app)
         ctrl.phase = "connected"
         entry = dict.fromkeys(("id", "from", "to", "limit", "filter", "dest"), "")
-        entry.update(id="@ChannelA", dest="@ChannelB")
+        entry.update(id="@ChannelA", dest="@ChannelB", keep=False)
         ctrl.change(
             dict(revision=ctrl.configuration()["revision"], patch={"chats": [entry]})
         )

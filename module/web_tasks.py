@@ -1,11 +1,14 @@
 """In-process projection of real TaskNodes. Never infer completion from byte count."""
 
 import asyncio
+import json
 import re
 import sqlite3
 import time
 import uuid
 from collections import OrderedDict, deque
+from contextlib import suppress
+from functools import partial
 from pathlib import Path
 
 from loguru import logger
@@ -25,7 +28,7 @@ from module.user_delivery import forward_range
 from module.user_message import Chat, UserMessage
 from module.web_login import WebError
 from module.web_listeners import WebListeners, check_endpoints
-from module.web_downloads import WebDownloads, digest, task_fingerprint
+from module.web_downloads import SavedChannel, WebChannels, WebDownloads, digest, task_fingerprint
 from module.web_settings import peer, integer
 from module.web_progress import Contributions
 
@@ -41,13 +44,17 @@ MAX_WEB_TASKS = 32
 
 
 class Job:
-    def __init__(self, node, source, request=None, *, transfers=None):
+    def __init__(self, node, source, request=None, *, transfers=None, token=None):
         self.node = node
         self._transfers = transfers
         self.source = source
         self.request = request
         self.fingerprint = task_fingerprint(request) if request else None
         self.pending = None
+        # A whole channel that stays on the list, also after a restart.
+        self.saved: SavedChannel | None = None
+        # Starts another pass of a channel download that has ended.
+        self.again = None
         self.ledger = None
         self.history = None
         self.results = None
@@ -57,7 +64,7 @@ class Job:
         self.expression = (request or {}).get("filter", "")
         self.interrupted = False
         self.recovered = False
-        self.id = uuid.uuid4().hex
+        self.id = token or uuid.uuid4().hex
         self.created = time.time()
         self.version = 0
         self.tries = 0
@@ -170,7 +177,9 @@ class Job:
             return "failure"
         # A final receipt wins a simultaneous pause. An individual file's
         # receipt cannot complete a producer that still has more work.
-        finished = n.web_done or (n.task_type == TaskType.Download and n.is_finish())
+        finished = n.web_done or (
+            n.task_type == TaskType.Download and not n.follow and n.is_finish()
+        )
         if n.is_paused and not finished:
             return "paused"
         if self.kind == "listen":
@@ -190,6 +199,8 @@ class Job:
             ):
                 return "failure"
             return "done"
+        if n.check_now:
+            return "waiting"
         if self.kind == "download" and self._transfers is not None:
             return "active" if self._transfers.owns_turn(n) else "waiting"
         if (
@@ -213,14 +224,18 @@ class Job:
             ):
                 return ["stop"] if self.source == "web" else []
             result = ["remove"]
-            if state == "failure" and self.request and self.kind == "download":
+            if state == "failure" and (self.request or self.again) and self.kind == "download":
                 result.append("retry")
+            elif state == "done" and self.again:
+                result.append("check")
             return result
         if self.kind == "listen" and self.node.listener_cursor is None:
             return []
         actions = ["resume" if state == "paused" else "pause"]
         if self.source == "web":
             actions.append("stop")
+        if state == "waiting" and self.node.check_now:
+            actions.append("check")
         return actions
 
     def pause_snapshot(self):
@@ -322,6 +337,11 @@ class Job:
             # After a finished forward, what is left only waits. pendingRetry shows it.
             failed=n.failed_download_task + (0 if state == "done" else n.failed_forward_task),
             cursor=n.listener_cursor,
+            follow=n.follow,
+            # The last finished check of a channel, and how many new messages it read.
+            checks=n.checks,
+            found=n.found,
+            checked=max(0, int(time.time() - n.checked)) if n.checked and self.again else None,
             last=None
             if self.activity is None
             else max(0, int(time.time() - self.activity)),
@@ -337,6 +357,7 @@ class TaskRegistry:
         self.background = set()
         self.listeners = WebListeners(client)
         self.downloads = WebDownloads(app, client)
+        self.channels = WebChannels(self.downloads)
         self.scan = history
         try:
             self.ledger = TaskHistory(app, client, jobs=self.jobs)
@@ -345,18 +366,18 @@ class TaskRegistry:
             self.ledger = None
         self.closing = False
 
-    def attach(self, node, source, request=None):
+    def attach(self, node, source, request=None, *, token=None):
         if node.web_job:
             return node.web_job
         job = Job(
-            node, source, request, transfers=getattr(self.app, "web_transfers", None)
+            node, source, request, transfers=getattr(self.app, "web_transfers", None), token=token
         )
         node.archive = (request or {}).get("archive") or archive_spec(self.app)
         job.ledger = self.ledger
         self.jobs[job.id] = job
         if len(self.jobs) > 300:
             for old in list(self.jobs.values()):
-                if not old.pending and "remove" in old.actions(old.state):
+                if not (old.pending or old.saved) and "remove" in old.actions(old.state):
                     old.finished.close()
                     self.jobs.pop(old.id, None)
                     if len(self.jobs) <= 250:
@@ -379,6 +400,8 @@ class TaskRegistry:
     async def start(self):
         for node in self.listeners.restore():
             self.attach(node, "web")
+        for saved in self.channels.restore():
+            self._open_channel(saved, restored=True)
         records, keys = self.downloads.restore(MAX_WEB_TASKS - len(self._active()))
         recovered = {}
         for pending in records:
@@ -480,6 +503,8 @@ class TaskRegistry:
             src = await self._source(n.chat_id)
             if stopped():
                 return
+            if job.recovered and job.expression:
+                self._filter(job.expression)
             n.source_id = src.id
             n.has_protected_content = src.has_protected_content
             job.channel = src.title or src.username or str(src.id)
@@ -490,10 +515,8 @@ class TaskRegistry:
                 if job.scope == "channel":
                     rule = ChatDownloadConfig()
                     rule.download_filter = job.expression
-                    await self.scan(self.client, rule, n, source=src)
+                    await self.scan(self.client, rule, n, source=src, progress=job.saved.progress)
                     return
-                if job.recovered and job.expression:
-                    self._filter(job.expression)
                 message = await self.client.get_messages(src.id, n.start_offset_id)
                 if (
                     not message
@@ -571,6 +594,65 @@ class TaskRegistry:
                 except WebError as blocked:
                     job.error = blocked.code
             job.finish_download()
+
+    async def _read_channel(self, job):
+        """Read a whole channel, and again at every interval while the task follows it."""
+        node = job.node
+        while True:
+            checks = node.checks
+            await self._produce(job)
+            if node.checks > checks and job.saved and not node.pending_retry_ids:
+                # If this cannot be saved, a restart only looks for new messages once more.
+                with suppress(WebError):
+                    self.channels.update(job.saved.token, done=1)
+            if not await node.next_check(self.app):
+                return
+
+    def _open_channel(self, saved, *, restored=False):
+        """Start a channel download, or put it back on the list after a restart."""
+        spec = saved.spec
+        node = TaskNode(chat_id=spec["peer"], from_user_id=self.client.me.id)
+        node.follow = spec.get("follow", False)
+        job = self.attach(node, "web", spec, token=saved.token)
+        job.saved, job.again = saved, partial(self._read_channel, job)
+        job.recovered = restored
+        if restored and self.ledger:
+            # Show the title and the results from before the restart. They expire after a while.
+            with suppress(WebError):
+                run = self.ledger.get(job.id)
+                job.channel, job.forum, job.history = run["channel"], run["forum"], job.id
+        if saved.done and not node.follow:
+            node.is_running = True
+            return job
+        if restored and len(self._active()) > MAX_WEB_TASKS:
+            job.error = "queue_full"
+            return job
+        node.pause(saved.paused)
+        job.runner = self._run(job.again())
+        return job
+
+    def _check(self, job, *, follow=False):
+        """Look for new messages now. This also repeats what failed."""
+        node = job.node
+        if {"check", "retry"} & set(job.actions(job.state)):
+            if node.scan:
+                node.scan.hurry()
+            if node.check_now:
+                node.check_now.set()
+            else:
+                if job.source == "web" and len(self._active()) >= MAX_WEB_TASKS:
+                    raise WebError("queue_full", 429)
+                if job.saved:
+                    self.channels.update(job.saved.token, done=0, paused=0)
+                job.error = job.notice = node.scan_error = None
+                # A pause that came with the last file does not hold the next pass.
+                node.pause(False)
+                node.is_running = False
+                job.runner = self._run(job.again())
+        if follow and not node.follow:
+            job.request = job.saved.spec = dict(job.saved.spec, follow=True)
+            self.channels.update(job.saved.token, spec=json.dumps(job.request, sort_keys=True))
+            node.follow = True
 
     def _filter(self, value):
         if not isinstance(value, str) or len(value) > 2048 or any(ord(c) < 32 for c in value):
@@ -659,7 +741,10 @@ class TaskRegistry:
         if not isinstance(body, dict):
             raise WebError("invalid_task")
         request = dict(body)
-        if body.get("kind") != "download" and {"filter", "range", "archive"} & body.keys():
+        if body.get("kind") != "download" and {"filter", "range", "archive", "follow"} & body.keys():
+            raise WebError("invalid_task")
+        follow = request.pop("follow", False)
+        if type(follow) is not bool or (follow and body.get("range") != "channel"):
             raise WebError("invalid_task")
         expression = self._filter(request.pop("filter", ""))
         archive = request.pop("archive", None)
@@ -670,6 +755,8 @@ class TaskRegistry:
             spec["archive"] = archive or archive_spec(self.app)
         if expression:
             spec["filter"] = expression
+        if follow:
+            spec["follow"] = True
         return digest(body["key"]), spec
 
     def _known(self, key):
@@ -691,7 +778,7 @@ class TaskRegistry:
             (
                 j for j in self.jobs.values()
                 if j is not exclude and j.fingerprint == fingerprint
-                and (j.pending or j.state not in TERMINAL)
+                and (j.pending or j.saved or j.state not in TERMINAL)
             ),
             None,
         )
@@ -750,15 +837,19 @@ class TaskRegistry:
             raise WebError("task_changed", 409)
         elif job.pending:
             self.downloads.add_key(job.pending.token, key)
+        elif job.saved:
+            self._check(job, follow=spec.get("follow", False))
         self.requests[key] = (fingerprint, job.id)
         if len(self.requests) > 1024:
             self.requests.popitem(last=False)
         return {"id": job.id}
 
     def _launch(self, spec, *, key=None, restored=None, retry=None):
+        if spec.get("range") == "channel":
+            return self._open_channel(self.channels.add(uuid.uuid4().hex, spec))
         tries = retry.tries + 1 if retry else 0
         pending = restored
-        if spec["kind"] == "download" and spec.get("range") != "channel" and not restored:
+        if spec["kind"] == "download" and not restored:
             keys = (
                 [k for k, (_, jid) in self.requests.items() if jid == retry.id]
                 if retry
@@ -787,6 +878,13 @@ class TaskRegistry:
         job.runner = self._run(self._produce(job))
         return job
 
+    def _forget(self, job):
+        """Do not bring this task back after a restart."""
+        job.forget_download()
+        if job.saved:
+            self.channels.remove(job.saved)
+            job.saved = job.again = None
+
     def control(self, data):
         action = data.get("action")
         if action in ("pause_downloads", "resume_downloads"):
@@ -794,6 +892,7 @@ class TaskRegistry:
                 action == "pause_downloads",
                 (row for job in self.jobs.values() for row in job.pause_snapshot()),
             )
+            self.channels.hold(action == "pause_downloads")
             set_download_state(
                 DownloadState.StopDownload
                 if action == "pause_downloads"
@@ -812,13 +911,19 @@ class TaskRegistry:
             raise WebError("task_changed", 409)
         node = job.node
         if action == "remove":
-            job.forget_download()
+            self._forget(job)
             job.finished.close()
             self.jobs.pop(job.id)
             if job.kind == "download":
                 for key, (_, jid) in list(self.requests.items()):
                     if jid == job.id:
                         del self.requests[key]
+        elif job.again and action in ("check", "retry"):
+            self._check(job)
+            if action == "retry":
+                job.tries += 1
+                job.version += 1
+                return {"id": job.id}
         elif action == "retry":
             if self._matching_job(job.fingerprint, exclude=job):
                 raise WebError("task_changed", 409)
@@ -836,7 +941,7 @@ class TaskRegistry:
                 self.listeners.remove(node)
                 job.error = None
             else:
-                job.forget_download()
+                self._forget(job)
                 node.stop_transmission()
             job.error = None
         elif job.kind == "listen" and job.source == "web":
@@ -849,6 +954,8 @@ class TaskRegistry:
                 self.downloads.set_pause(
                     action == "pause", job.pause_snapshot(), token=job.pending.token
                 )
+            if job.saved:
+                self.channels.update(job.saved.token, paused=int(action == "pause"))
             node.pause(action == "pause")
         job.version += 1
         return {"ok": True}
