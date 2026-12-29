@@ -509,7 +509,16 @@ async function test() {
         await text('未安装 Aligo。安装 aligo 后重启，或使用 Rclone。');
         await snap('11b-cloud');
       }
-      if (name === 'Bot 与转发') await text('同一条消息发往同一目标时，改用另一种方式可能触发防重复投递保护。请先核对目标中的消息。');
+      if (name === 'Bot 与转发') {
+        await text('同一条消息发往同一目标时，改用另一种方式可能触发防重复投递保护。请先核对目标中的消息。');
+        for (const locale of ['en', 'ru', 'uk', 'auto']) {
+          await languages.select(locale);
+          const messages = require('./src/locales/' + (locale === 'auto' ? 'zh' : locale) + '.json');
+          await text(messages['bot.kept']);
+          const forwarding = page.locator('.settings-section').filter({ hasText: messages['bot.kept'] });
+          assert.equal(await forwarding.getByRole('switch').count(), 0);
+        }
+      }
       assert.ok(await page.locator('.settings-main').isVisible());
     }
     await btn('下载与筛选');
@@ -580,6 +589,13 @@ async function test() {
     await btn(/任务详情 · sent_before/);
     await text('这条消息与已有投递记录冲突，本次未再次发送。请核对目标和原投递方式，勿清空投递记录。');
     await details.getByText('重新上传', { exact: true }).waitFor();
+    await page.keyboard.press('Escape');
+    await btn(/任务详情 · check_delivery/);
+    for (const locale of ['en', 'ru', 'uk', 'auto']) {
+      await languages.select(locale);
+      const messages = require('./src/locales/' + (locale === 'auto' ? 'zh' : locale) + '.json');
+      await details.getByText(messages['error.send_review'], { exact: true }).waitFor();
+    }
     await page.keyboard.press('Escape');
     assert.equal(await page.locator('select').count(), 0);
     assert.deepEqual(
@@ -862,12 +878,6 @@ async function test() {
     const topicColor = await topicRow.locator('.tr-dot').evaluate((el) => getComputedStyle(el).backgroundColor);
     assert.deepEqual(await dotColors('.rec-row .tr-dot'), [topicColor]);
     await page.keyboard.press('Escape');
-    await page.locator('.details .tr-tree').click();
-    await page.locator('.arc-entry').filter({ hasText: '自然影像馆' }).click();
-    await page.locator('.arc-entry').filter({ hasText: '风光摄影 (42)' }).click();
-    await page.locator('.arc-entry').first().click();
-    await page.locator('[data-archive-file="301"]').waitFor();
-    await snap('20-archive-files');
     assert.equal(read(), beforeFilter);
     await page.reload();
     await title('任务队列');

@@ -131,8 +131,7 @@
 .yaml-modal .code-block {
   margin-top: 15px;
 }
-.code-block,
-.path-example {
+.code-block {
   background: var(--soft);
   color: #21354e;
   padding: 16px 20px;
@@ -140,27 +139,6 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   line-height: 1.65;
-}
-.path-example {
-  margin-top: 24px;
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-  white-space: normal;
-  background: #edf6ff;
-}
-.path-example > div {
-  font-size: 0.84rem;
-  color: var(--blue);
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-weight: 550;
-}
-.path-example code {
-  font-size: 0.94rem;
-  overflow-wrap: anywhere;
-  white-space: pre-wrap;
 }
 .order {
   display: flex;

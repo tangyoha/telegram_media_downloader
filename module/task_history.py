@@ -66,10 +66,12 @@ class TaskHistory:
             db.execute("""CREATE TABLE IF NOT EXISTS download_runs (
                 id INTEGER PRIMARY KEY, owner INTEGER NOT NULL,
                 history TEXT NOT NULL, peer TEXT NOT NULL, channel TEXT NOT NULL,
-                chat_id INTEGER, source TEXT NOT NULL, expr TEXT NOT NULL,
+                chat_id INTEGER NOT NULL, source TEXT NOT NULL, expr TEXT NOT NULL,
                 scope TEXT NOT NULL, created INTEGER NOT NULL, touched INTEGER NOT NULL,
                 saved INTEGER NOT NULL DEFAULT 0, filtered INTEGER NOT NULL DEFAULT 0,
                 existing INTEGER NOT NULL DEFAULT 0, failed INTEGER NOT NULL DEFAULT 0,
+                forum INTEGER NOT NULL DEFAULT 0, archive TEXT NOT NULL DEFAULT '',
+                pending_retry INTEGER NOT NULL DEFAULT 0,
                 UNIQUE(owner, history))""")
             db.execute("""CREATE INDEX IF NOT EXISTS download_runs_age
                           ON download_runs(owner,touched)""")
@@ -77,32 +79,8 @@ class TaskHistory:
                 run INTEGER NOT NULL REFERENCES download_runs(id) ON DELETE CASCADE,
                 mid INTEGER NOT NULL, status TEXT NOT NULL, reason TEXT NOT NULL,
                 name TEXT NOT NULL, size INTEGER NOT NULL, posted INTEGER NOT NULL,
-                detail TEXT NOT NULL, PRIMARY KEY(run,mid)) WITHOUT ROWID""")
-            # Extend existing v3.0.3 journals without rebuilding the ledger.
-            for table, columns in (
-                (
-                    "download_runs",
-                    {
-                        "forum": "INTEGER NOT NULL DEFAULT 0",
-                        "archive": "TEXT NOT NULL DEFAULT ''",
-                        "pending_retry": "INTEGER NOT NULL DEFAULT 0",
-                    },
-                ),
-                (
-                    "download_results",
-                    {
-                        "topic_id": "INTEGER",
-                        "topic_name": "TEXT NOT NULL DEFAULT ''",
-                        "path": "TEXT NOT NULL DEFAULT ''",
-                    },
-                ),
-            ):
-                existing = {row[1] for row in db.execute(f"PRAGMA table_info({table})")}
-                for name, declaration in columns.items():
-                    if name not in existing:
-                        db.execute(
-                            f"ALTER TABLE {table} ADD COLUMN {name} {declaration}"
-                        )
+                detail TEXT NOT NULL, topic_id INTEGER, topic_name TEXT NOT NULL DEFAULT '',
+                path TEXT NOT NULL DEFAULT '', PRIMARY KEY(run,mid)) WITHOUT ROWID""")
             db.execute("""CREATE INDEX IF NOT EXISTS download_results_topic
                           ON download_results(run,topic_id,status,mid) WHERE topic_id IS NOT NULL""")
             db.execute("""CREATE INDEX IF NOT EXISTS download_results_status
@@ -177,8 +155,8 @@ class TaskHistory:
                 """INSERT INTO download_runs
                    (owner,history,peer,channel,source,expr,scope,created,touched,forum,archive,chat_id)
                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(owner,history) DO UPDATE SET
-                      chat_id=excluded.chat_id,channel=excluded.channel,touched=excluded.touched
-                   WHERE download_runs.chat_id IS NULL OR download_runs.chat_id=excluded.chat_id""",
+                      channel=excluded.channel,touched=excluded.touched
+                   WHERE download_runs.chat_id=excluded.chat_id""",
                 (
                     self.owner,
                     history,
@@ -285,32 +263,7 @@ class TaskHistory:
                  status=excluded.status, reason=excluded.reason, name=excluded.name,
                  size=excluded.size, posted=excluded.posted, detail=excluded.detail,
                  topic_id=excluded.topic_id, topic_name=excluded.topic_name, path=excluded.path""",
-            (
-                (
-                    run,
-                    mid,
-                    status,
-                    reason,
-                    "" if self.hidden else name,
-                    size,
-                    date,
-                    detail,
-                    topic_id,
-                    topic_name,
-                    "" if self.hidden else path,
-                )
-                for mid, (
-                    status,
-                    reason,
-                    name,
-                    size,
-                    date,
-                    detail,
-                    topic_id,
-                    topic_name,
-                    path,
-                ) in batch.items()
-            ),
+            [(run, mid, *row) for mid, row in batch.items()],
         )
         db.execute(
             """UPDATE download_runs SET saved=saved+?,filtered=filtered+?,
@@ -477,105 +430,6 @@ class TaskHistory:
                 entry["results"][status] = count
                 entry["total"] += count
             return sorted(topics.values(), key=lambda t: -t["total"])
-
-    def archive(self, history, parts, query="", offset=0, limit=30):
-        """List receipts, never the contents of a local filesystem directory."""
-        if (
-            not isinstance(parts, list)
-            or len(parts) > 32
-            or any(not _relative(p) or "/" in p for p in parts)
-        ):
-            raise WebError("invalid_history")
-        bounds = _bounds(offset, limit)
-        self.flush()
-        with self._access() as db:
-            run = self._run(db, history)[0]
-            prefix = "/".join(parts) + ("/" if parts else "")
-            response = dict(
-                parts=parts, items=[], total=0, results=dict(saved=0, existing=0)
-            )
-            if self.hidden:
-                return response
-            where = """run=? AND status IN ('saved','existing') AND path<>''
-                       AND substr(path,1,?)=?"""
-            args = [run, len(prefix), prefix]
-            query = query.strip()
-            if query:
-                where += " AND (instr(lower(substr(path,?)),lower(?)) OR instr(CAST(mid AS TEXT),?))"
-                args.extend((len(prefix) + 1, query, query.removeprefix("#") or query))
-            response["results"].update(
-                db.execute(
-                    f"SELECT status,COUNT(*) FROM download_results WHERE {where} GROUP BY status",
-                    args,
-                )
-            )
-            if query:
-                # A search spans descendants and opens a file directly, without
-                # having to repeat the query inside every matching directory.
-                response["total"] = sum(response["results"].values())
-                rows = db.execute(
-                    f"""
-                    SELECT path, mid,size,status,topic_id,topic_name
-                    FROM download_results WHERE {where}
-                    ORDER BY path COLLATE NOCASE,mid LIMIT ? OFFSET ?
-                """,
-                    (*args, *bounds),
-                )
-                response["items"] = [
-                    dict(
-                        dir=False,
-                        path=path,
-                        name=path.rsplit("/", 1)[-1],
-                        id=mid,
-                        bytes=size,
-                        status=status,
-                        topicId=topic,
-                        topicName=title,
-                    )
-                    for path, mid, size, status, topic, title in rows
-                ]
-                return response
-            # Group immediate children. Only materialize one page in Python,
-            # even for archives containing hundreds of thousands of messages.
-            rows = db.execute(
-                f"""
-                WITH files AS (
-                    SELECT substr(path,?) rest, mid,size,status,topic_id,topic_name
-                    FROM download_results WHERE {where}
-                ), children AS (
-                    SELECT instr(rest,'/')>0 directory,
-                           CASE WHEN instr(rest,'/')>0 THEN substr(rest,1,instr(rest,'/')-1)
-                                ELSE rest END child, *
-                    FROM files
-                ), grouped AS (
-                    SELECT directory,child,COUNT(*) n,MAX(mid) mid,size,status,topic_id,topic_name
-                    FROM children GROUP BY directory,child
-                ), page AS (
-                    SELECT * FROM grouped
-                    ORDER BY directory DESC,child COLLATE NOCASE,child LIMIT ? OFFSET ?
-                )
-                SELECT page.*, totals.total FROM (SELECT COUNT(*) total FROM grouped) totals
-                LEFT JOIN page ON 1 ORDER BY directory DESC,child COLLATE NOCASE,child
-                """,
-                (len(prefix) + 1, *args, *bounds),
-            )
-            for directory, name, count, mid, size, status, topic, title, total in rows:
-                response["total"] = total
-                if directory is None:
-                    continue
-                entry = dict(dir=bool(directory), name=name, path=prefix + name)
-                if directory:
-                    entry["count"] = count
-                else:
-                    entry.update(
-                        id=mid,
-                        bytes=size,
-                        status=status,
-                        topicId=topic,
-                        topicName=title,
-                    )
-                response["items"].append(entry)
-            return response
 
     def validate_retries(self, history, ids):
         """Check the entire selection before admitting any downloads."""

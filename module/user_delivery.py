@@ -15,20 +15,15 @@ from loguru import logger
 
 from module.app import DownloadStatus, ForwardStatus, TaskNode, UploadProgressStat
 from module.forum_topics import prepare_topic
-from module.pipeline import Key, RoundOver, Scan
-from module.progress import MAX_SENDS, Progress, configured_progress
+from module.pipeline import REFUSED, Key, RoundOver, Scan
+from module.progress import Pending, Progress, configured_progress
 from module.pyrogram_extension import report_bot_status
 from module.topic_scope import in_source
 from module.user_client import RustUserClient, Unfinished, operator_can_access, user_problem
 from module.user_message import Chat, UserMessage
-from module.web_transfers import reserve_outputs
 
 if TYPE_CHECKING:
     from module.app import Application, ChatDownloadConfig
-
-
-# The engine submitted the request, and Telegram's answer never arrived.
-UNANSWERED = frozenset(("pending", "unknown"))
 
 
 class _Plain(HTMLParser):
@@ -181,13 +176,25 @@ class DeliveryScan(Scan):
             raise ValueError("invalid_delivery_peer")
         if node.has_protected_content:
             raise ValueError("content_protected")
-        self._unanswered = 0
-
-    def _states(self, ids: Collection[int]) -> dict[int, str]:
-        return self.client.journal.member_states(self.source, self.target, sorted(ids), **self.route)
+        # The engine never repeats a send without a result. The owner has to check these.
+        self._review: set[int] = set()
+        self._unanswered_round: int | None = None
 
     def _delivered(self, ids: Collection[int]) -> set[int]:
-        return {mid for mid, state in self._states(ids).items() if state == "confirmed"}
+        states = self.client.journal.member_states(self.source, self.target, sorted(ids), **self.route)
+        self._review.difference_update(ids)
+        self._review.update(mid for mid, state in states.items() if state == "review")
+        return {mid for mid, state in states.items() if state == "confirmed"}
+
+    def _drop(self, rows: list[Pending]) -> list[Pending]:
+        """Keep the whole unresolved album on the list, out of filters, downloads and retries."""
+        remaining = super()._drop(rows)
+        blocked = {self._key(row) for row in remaining if row.mid in self._review}
+        return [row for row in remaining if self._key(row) not in blocked]
+
+    def _retryable(self, key: Key) -> bool:
+        failure = self.failures.get(key)
+        return (not failure or failure.code != "send_review") and super()._retryable(key)
 
     def _list(self, rows: Collection[UserMessage], following: int | None = None) -> set[int]:
         """Count what a page shows but needs no work as skipped."""
@@ -197,13 +204,9 @@ class DeliveryScan(Scan):
             self.node.stat_forward(ForwardStatus.SkipForward, skipped)
         return listed
 
-    async def once(self) -> None:
-        self._unanswered = 0
-        await super().once()
-
     def problem(self) -> str | None:
-        if any(self._in_range(row.mid) and row.sends >= MAX_SENDS for row in self.progress.pending()):
-            return "send_unknown"
+        if any(self._in_range(row.mid) and row.mid in self._review for row in self.progress.pending()):
+            return "send_review"
         return super().problem()
 
     def notice(self, error: Exception | None = None) -> str | None:
@@ -250,18 +253,19 @@ class DeliveryScan(Scan):
                 self.node.stat_forward(ForwardStatus.SuccessForward)
                 self.settle(mid, True)
             rows = [row for row in rows if row.id not in confirmed]
-            if user_problem(exc) != "send_unknown":
-                self._unanswered = 0
+            if user_problem(exc) == "send_review":
+                for row in rows:
+                    self.settle(row.id, False, "send_review")
+                # Two in a row suggest a broken connection. Do not risk a third.
+                if self._unanswered_round == self.round:
+                    raise RoundOver("send_review") from exc
+                self._unanswered_round = self.round
+            else:
+                self._unanswered_round = None
                 await self._refused(rows, mode, exc)
-                return
-            for row in rows:
-                self.settle(row.id, False, "send_unknown")
-            # Two in a row suggest a broken connection. Do not risk a third.
-            self._unanswered += 1
-            if self._unanswered > 1:
-                raise RoundOver("send_unknown") from exc
             return
-        self._unanswered = 0
+        if not result["duplicate"]:
+            self._unanswered_round = None
         self.node.stat_forward(
             ForwardStatus.SkipForward if result["duplicate"] else ForwardStatus.SuccessForward, len(rows)
         )
@@ -273,7 +277,9 @@ class DeliveryScan(Scan):
         code = user_problem(exc)
         if code == "flood_wait":
             await self._cool_down()
-        elif code not in ("write_forbidden", "send_not_sent") and len(rows) > 1:
+        elif len(rows) > 1 and (
+            code in REFUSED or code in ("caption_too_long", "text_too_long", "invalid_entity")
+        ):
             # One refused member must not hold back the others.
             for row in rows:
                 await self._send([row], mode)
@@ -301,6 +307,8 @@ class DeliveryScan(Scan):
         await node.wait_resume()
         await app.forward_limit_call.wait(node)
         await node.wait_resume()
+        if self.stopped():
+            raise ValueError("cancelled")
         start = time.time()
         names = {r.id: Path(r.receipt.path).name for r in rows if r.receipt}
 
@@ -319,47 +327,19 @@ class DeliveryScan(Scan):
                 count / max(now - start, 0.1),
             )
 
-        cleanup = mode == "upload" and app.after_upload_telegram_delete is True
-        paths = [r.receipt.path for r in rows] if cleanup else []
         try:
-            async with reserve_outputs(app, node, paths):
-                if self.stopped():
-                    raise ValueError("cancelled")
-                # Saved first. An interruption must not hide a possible send.
-                ids = [row.id for row in rows]
-                self.progress.count_send(ids, 1)
-                try:
-                    receipt = await client.engine.deliver(
-                        client.journal,
-                        self.source,
-                        self.target,
-                        requests,
-                        mode=mode,
-                        source_topic=node.source_topic_id,
-                        progress=progress,
-                        cancelled=self.stopped,
-                        cleanup=cleanup,
-                        retry=True,
-                        **self.route,
-                    )
-                except sqlite3.Error:
-                    # The receipt was not saved. The message may have been sent.
-                    raise
-                except BaseException as exc:
-                    # An earlier attempt may be unanswered as well. The error tells about this one.
-                    lost = (
-                        user_problem(exc) == "send_unknown" if isinstance(exc, Exception)
-                        else UNANSWERED.intersection(self._states(ids).values())
-                    )
-                    if not lost:
-                        self.progress.count_send(ids, -1)
-                    raise
-            if receipt["retained"]:
-                logger.warning(
-                    "Retained {} local files after confirmed delivery",
-                    len(receipt["retained"]),
-                )
-            return receipt
+            return await client.engine.deliver(
+                client.journal,
+                self.source,
+                self.target,
+                requests,
+                mode=mode,
+                source_topic=node.source_topic_id,
+                progress=progress,
+                cancelled=self.stopped,
+                retry=True,
+                **self.route,
+            )
         finally:
             for row in rows:
                 node.upload_stat_dict.pop(row.id, None)
@@ -382,7 +362,7 @@ class UploadScan(DeliveryScan):
             state = result[0] if result else DownloadStatus.FailedDownload
         else:
             state = DownloadStatus.SkipDownload
-            if row.text and app.enable_download_txt:
+            if row.text and app.enable_download_txt and not row.has_protected_content:
                 await prepare_topic(client, app, node, row, reserve=True)
                 state, _ = await self.save_text(app, node.chat_id, row)
         if state not in (DownloadStatus.SuccessDownload, DownloadStatus.SkipDownload):
@@ -402,8 +382,11 @@ class UploadScan(DeliveryScan):
             except Exception as exc:
                 if self.stopped():
                     return
-                logger.warning("Download for upload failed ({})", user_problem(exc))
-                found, failed[row.id] = False, user_problem(exc)
+                code = user_problem(exc)
+                logger.warning("Download for upload failed ({})", code)
+                if code == "flood_wait":
+                    await self._cool_down()
+                found, failed[row.id] = False, code
             if self.stopped():
                 return
             if found:
@@ -413,7 +396,7 @@ class UploadScan(DeliveryScan):
                 self.settle(row.id, True)
             else:
                 failed.setdefault(row.id, "download_failed")
-        if failed and not self._last_try(key):
+        if not REFUSED.issuperset(failed.values()) and ("flood_wait" in failed.values() or not self._last_try(key)):
             # Keep the album together while another attempt may complete it.
             failed.update((row.id, "download_failed") for row in ready)
             ready = []

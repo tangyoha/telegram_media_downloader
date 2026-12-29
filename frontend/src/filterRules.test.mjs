@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { error, hasTopicRule, parse, presetWithTopics, serialize, test as matches, topicSelection } from './filterRules.js';
+import { applyPreset, error, hasTopicRule, keptTopics, parse, serialize, topicSelection } from './filterRules.js';
 
 test('topic bindings follow actual fields in visual and raw filters, never literal text', () => {
   for (const expr of [
@@ -25,13 +25,19 @@ test('selected topics compile to numeric comparisons and survive a template chan
     const row = { field: 'topic_id', op, value: ['42', '18'], unit: '' };
     assert.equal(serialize([row]), expr);
     assert.deepEqual(parse(expr).rows, [row]);
-    assert.equal(matches(row, { topic_id: 42 }), op === '==');
-    assert.equal(matches(row, { topic_id: 7 }), op === '!=');
-    assert.equal(matches(row, {}), false);
-    assert.equal(
-      serialize(presetWithTopics(parse(expr + ' && id > 2'), preset)),
-      expr + " && media_type == 'audio'",
-    );
+    assert.equal(applyPreset(parse(expr + ' && id > 2'), preset).draft, expr + " && media_type == 'audio'");
+  }
+  // Alternatives remain alternatives. The visual editor cannot show the last one.
+  for (const [expr, topics, visual] of [
+    ['topic_id == 42 || topic_id == 18', '(topic_id == 42 || topic_id == 18)', true],
+    ['topic_id < 10 || topic_id > 20 || id == 5', '(topic_id < 10 || topic_id > 20)', false],
+  ]) {
+    const { draft, model } = applyPreset(parse(expr), preset);
+    assert.equal(draft, topics + " && media_type == 'audio'");
+    assert.deepEqual(parse(draft), visual ? model : null);
+    assert.equal(!!model, visual);
+    const again = applyPreset(parse(draft) || keptTopics(draft), parse('id > 2').rows).draft;
+    assert.equal(again, topics + ' && id > 2');
   }
   for (const value of [[], ['0'], ['42', '42'], ['x'], ['2147483648'], ['1 || id > 3']]) {
     assert.ok(error({ field: 'topic_id', op: '==', value }));
@@ -69,10 +75,6 @@ test('one-of lists group equality with OR and exclusion with AND', () => {
     "(media_type == 'photo' || media_type == 'video') && (file_extension != 'avi' && file_extension != 'mkv') && file_size <= 100MB",
   );
   for (const join of ['and', 'or']) assert.deepEqual(parse(serialize(rows, join)), { rows, join });
-  const f = { media_type: 'video', file_extension: 'mov', file_size: 100 * 1024 ** 2 };
-  assert.ok(rows.every((r) => matches(r, f)));
-  assert.equal(matches(rows[1], { file_extension: 'mkv' }), false);
-  assert.equal(matches(rows[2], { file_size: f.file_size + 1 }), false);
 });
 
 test('quoted text with operator tokens and regex punctuation stays literal', () => {
@@ -81,26 +83,21 @@ test('quoted text with operator tokens and regex punctuation stays literal', () 
     const row = { field: 'caption', op, value, unit: '' };
     const expr = serialize([row]);
     assert.deepEqual(parse(expr).rows, [row]);
-    assert.equal(matches(row, { caption: 'line\n' + value }), op === 'contains' || op === '!=');
-    assert.equal(matches(row, { caption: null }), false);
   }
 });
 
-test('valid dates serialize to local midnight and empty conditions never match accidentally', () => {
+test('valid dates serialize to local midnight and incomplete conditions are rejected', () => {
   const row = { field: 'message_date', op: '>=', value: '2024-02-29', unit: '' };
   assert.equal(serialize([row]), 'message_date >= 2024-02-29 00:00:00');
   assert.deepEqual(parse(serialize([row])).rows, [row]);
-  assert.ok(matches(row, { message_date: '2024-02-29' }));
   assert.ok(error({ ...row, value: '2026-02-29' }));
   for (const invalid of [
     { field: 'topic_id', op: '==', value: '' },
     { field: 'file_size', op: '<', value: '999999999999', unit: 'GB' },
     { field: 'media_type', op: '==', value: [] },
     { field: 'file_extension', op: '==', value: ['.txt'] },
-  ]) {
+  ])
     assert.ok(error(invalid));
-    assert.equal(matches(invalid, {}), false);
-  }
 });
 
 test('arbitrary regex and mixed logic stay in raw expression mode', () => {

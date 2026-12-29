@@ -28,7 +28,17 @@ DELIVERY_CONFLICT = (
     "Check the destination and the original delivery method. Do not clear the delivery history."
 )
 
+DELIVERY_REVIEW = (
+    "Automatic retries for this message are paused. Check the destination and delivery records. "
+    "For albums, check every member."
+)
+
 translations = {
+    DELIVERY_REVIEW: [
+        "这条消息已暂停自动重发。请核对目标聊天和投递记录。相册需逐条核对。",
+        "Автоматическая повторная отправка приостановлена. Проверьте целевой чат и журнал отправки. В альбоме проверьте каждое сообщение.",
+        "Автоматичне повторне надсилання призупинено. Перевірте цільовий чат і журнал надсилань. В альбомі перевірте кожне повідомлення.",
+    ],
     DELIVERY_CONFLICT: [
         "这条消息与已有投递记录冲突，本次未再次发送。请核对目标和原投递方式，勿清空投递记录。",
         "Это сообщение конфликтует с существующей записью об отправке. Повторной отправки не было. Проверьте получателя и исходный способ отправки. Не очищайте историю отправок.",

@@ -131,6 +131,9 @@ class Log:
 class Engine:
     binding = "f" * 64
 
+    async def recover_tickets(self, journal):
+        pass
+
     def __init__(self, root, **options):
         self.root = Path(root).absolute()
         self.options = options
@@ -139,7 +142,7 @@ class Engine:
         self.status = AsyncMock(
             return_value=dict(
                 engine="desktop-download",
-                engine_version="0.7.1",
+                engine_version="0.7.3",
                 network_part_size=128 * 1024,
                 schedule=schedule,
             )
@@ -767,17 +770,17 @@ class UserTests(IpcFixture):
                 member["file"]["sha256"], hashlib.sha256(b"test").hexdigest()
             )
         self.assertEqual(request.kwargs["mode"], "upload")
-        self.assertIs(request.kwargs["cleanup"], False)
         self.assertEqual((self.pending(), self.position()), ([], 10))
 
     async def test_unknown_delivery_keeps_its_file_and_is_not_a_download_retry(self):
         e = await self.connected()
         rule = self.rule(upload_telegram_chat_id=DST)
-        e.deliver.side_effect = ValueError("send_unknown")
+        e.deliver.side_effect = ValueError("send_review")
         await md.download_all_chat(self.client)
         self.assertTrue(self.app.download_failed)
         self.assertEqual((self.pending(), self.position()), ([8], 9))
-        self.assertEqual(rule.node.scan_error, "send_unknown")
+        self.assertEqual(rule.node.scan_error, "send_review")
+        e.deliver.assert_awaited_once()
         self.assertTrue(Path(e.download.await_args.args[4]).exists())
 
     async def test_listener_persists_only_confirmed_progress_and_stops_explicitly(self):

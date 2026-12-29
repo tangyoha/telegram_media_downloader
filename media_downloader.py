@@ -527,6 +527,10 @@ async def download_media(
                 if not _can_download(_type, file_formats, media_format(_media, _type), _media):
                     message.filter_reason = "format"
                     return DownloadStatus.SkipDownload, None
+                reading_for_upload = bool(node.upload_telegram_chat_id)
+                if reading_for_upload and message.has_protected_content:
+                    # It may not be sent, so do not download it either.
+                    raise ValueError("content_protected")
                 await prepare_topic(client, app, node, message, reserve=True)
             file_name, temp_file_name, file_format = await _get_media_meta(
                 node.chat_id, message, _media, _type
@@ -545,7 +549,6 @@ async def download_media(
                     # Never start a second download after a Rust error.
                     if node.web_job:
                         node.web_job.pin_output(file_name)
-                    reading_for_upload = bool(node.upload_telegram_chat_id)
                     return await rust.download(
                         message,
                         media_id,
@@ -812,8 +815,8 @@ async def download_all_chat(client: pyrogram.Client):
             count = len(value.node.pending_retry_ids)
             if count:
                 logger.warning(
-                    "{} messages are unfinished and will be tried again on the next run. "
-                    "List them in skip_message_ids to give them up.", count
+                    "{} messages are unfinished. Sends awaiting review stay paused. "
+                    "Use skip_message_ids to skip unwanted messages.", count
                 )
                 job = value.node.web_job
                 if job and job.history:
@@ -1021,13 +1024,19 @@ def main():
 
 
 def cli():
+    if sys.argv[1:2] == ["--reconcile-delivery"]:
+        from tmd_grammers.reconcile import main as reconcile
+
+        return reconcile(sys.argv[2:])
     if sys.argv[1:] in (["--check-runtime"], ["--check-runtime", "--volumes"]):
         from module.runtime_check import check
 
         check(volumes="--volumes" in sys.argv)
         return
     if sys.argv[1:]:
-        raise SystemExit("Usage: media_downloader.py [--check-runtime [--volumes]]")
+        raise SystemExit(
+            "Usage: media_downloader.py [--check-runtime [--volumes] | --reconcile-delivery DATABASE ...]"
+        )
     try:
         first_run.prepare(
             Path.cwd(), Path(CONFIG_NAME).absolute().parent, os.environ, desktop=_DESKTOP

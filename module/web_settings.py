@@ -70,7 +70,6 @@ WRITABLE = (
         "appId",
         "bind",
         "webPort",
-        "keep",
         "bot",
         "chats",
         "botFilter",
@@ -161,7 +160,6 @@ def _view(doc):
         save=doc.get("save_path") or "./downloads",
         types=list(app.media_types),
         formats={k: ", ".join(app.file_formats.get(k) or ["all"]) for k in FILE_TYPES},
-        keep=not app.after_upload_telegram_delete,
         txt=app.enable_download_txt,
         dir=archive["order"],
         topicMode=archive["mode"],
@@ -203,7 +201,6 @@ def preview(doc):
             "bot_download_filter",
             "telegram_user_id",
             "api_id",
-            "after_upload_telegram_delete",
             "max_download_task",
             "max_concurrent_transmissions",
             "telegram_schedule",
@@ -487,9 +484,6 @@ def apply_patch(doc, changes, *, effective=None):
             doc.pop("bot_token", None)
         else:
             require(doc.get("bot_token"), "missing_bot_token")
-    if "keep" in patch:
-        require(type(patch["keep"]) is bool)
-        doc["after_upload_telegram_delete"] = not patch["keep"]
     if "topicMode" in patch:
         require(patch["topicMode"] in tuple(FORMATS))
         doc["topic_folder_format"] = FORMATS[patch["topicMode"]]

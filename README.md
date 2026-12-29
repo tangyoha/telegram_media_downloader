@@ -144,19 +144,35 @@ Leave `chat: []` for individual links. The app saves your Telegram authorization
 
 ### Download filters and task details (v3.0.3)
 
-In **New task**, choose a single message or an entire channel. Open **Download filter** to pick a preset or edit conditions. The preview uses sample files. The rule applies to this task only. Use channel or bot settings for a persistent rule. A whole-channel scan requires confirmation, leaves configured channel checkpoints alone and does not resume automatically after a restart.
+In **New task**, choose a single message or an entire channel. Open **Download filter** to pick a preset or edit conditions. The rule applies to this task only. Use channel or bot settings for a persistent rule. A whole-channel scan requires confirmation, leaves configured channel checkpoints alone and does not resume automatically after a restart.
 
 Open **Filtered out** in task details to search by reason, filename or message ID, view the original, export CSV or download up to 20 selected messages. Global media and format restrictions still apply. Editing a filter in task details prepares a new task for confirmation.
 
 With web management enabled, `sessions/user-v2.db` stores download history per account. Results include the message ID, date, topic, filename, relative path, size, outcome and filter conditions. With `hide_file_name` enabled, new entries omit filenames and paths. The UI hides both fields in prior results and disables archive browsing. Original text is fetched from Telegram on demand and may become unavailable. History expires 30 days after the last update. Clearing an inactive task in download history leaves files and progress intact.
 
+With the v3.0.3 engine, keep the hidden `.tdl-meta/` directory at the download root when backing up files. It stores new `.sha256` receipts. Existing `.owner` files are left untouched. Leave older receipts and partial downloads beside the media. Older engines cannot read `.tdl-meta/`. Before downgrading, stop the app and copy each matching receipt back beside its media file under the original name.
+
 Progress and unfinished messages are kept in `sessions/user-v2.db`. Each page of messages is recorded before any work on it, and a message is removed once it is finished. Whatever was interrupted, failed to download or was refused stays there while other messages continue. A failure is tried twice more in the same run and then left for the next one. Listeners keep trying on later polls. Filters are applied when a message is handled, so retries follow the current rule.
 
 `last_read_message_id` is where a task starts, and the app never rewrites it. After you change it, the task reads again from the new position and still handles what was unfinished. Messages after `end_message_id` are not handled, and recorded ones stay until you raise the limit. Manual forwards and whole-channel Web or Bot downloads keep their own progress. They never change the progress of a configured task and do not continue after a restart. A single Web download does continue. Tasks that send to the same destination share delivery receipts, so a confirmed message is not sent again. A whole-channel task ends after its last file.
 
-Albums are handled as a group. A known member that cannot be read holds its album for three attempts. Then the available members are handled, and the missing ones follow separately when they return. A listener leaves an album at the end of a channel for one more round, about a minute. An interrupted album starts over as a whole when forwarding, without members already confirmed as delivered. If the destination refuses a whole group, its messages are sent one by one.
+Albums are handled as a group. A known member that cannot be read, or a file that cannot be downloaded for an upload, holds its album for three attempts. Then the available members are handled, and the missing ones follow separately when they return. A listener leaves an album at the end of a channel for one more round, about a minute. An interrupted album starts over as a whole when forwarding, without members already confirmed as delivered. If the destination does not accept one of the messages or its caption, the messages are sent one by one. A busy engine, a timeout, a rate limit or a refusal without a reason keeps the group together for a later attempt.
 
-When a send gets no answer, the app repeats it and submits each message at most three times, so an occasional duplicate is possible. If the result is still unknown, the task shows an error and stops sending that message. Check the destination yourself.
+**A send without an answer pauses that message for review.** It may have arrived, so the app does not send it again after a restart or from another task with the same account, source, destination and topic. The task shows `send_review`. Once a member of an album is uncertain, the app no longer sends the others that are not confirmed. Other messages continue. After two sends in a row without an answer, the rest wait for the next poll or run.
+
+**Telegram uploads always keep local files.** The old `after_upload_telegram_delete: true` option is ignored with a startup warning. You can remove this option from `config.yaml`. The cloud drive settings are independent.
+
+**Review paused messages**　Stop the app. Back up `sessions/`, the engine profile (normally `~/.telegram_media_downloader/default/`) and the matching key. Docker users should back up `/app/sessions`, `/state` and `/keys`. Then list the sends that need a review. Standalone users replace `python -m tmd_grammers.reconcile` with `./tdl --reconcile-delivery`, or `./tdl.exe` on Windows.
+
+```console
+python -m tmd_grammers.reconcile sessions/user-v2.db
+```
+
+- Only lines with `review: true` need a check. Look for each `source_id` of `messages` in the destination chat, using `source`, `target` and `topic`. The output describes your chats, so keep it private.
+- If **all of them arrived**, add `--operation OP --confirmed 5008 5009` with the destination message IDs in the order of `messages`. `OP` is the `operation` of that line.
+- If **none of them arrived**, add `--operation OP --verified-absent`. The next run sends the messages again, with any edits made since then.
+- If only some arrived, or the command answers `receipt_conflict`, keep the record. Use `skip_message_ids` below to give the messages up.
+- A line with `active: true` needs a normal start of the app first, so that the engine can check it. If it stays `active`, the engine cannot read its own record. Skip all of its `messages` as described below.
 
 To give up messages, add `skip_message_ids: [message_id, message_id]` to the chat entry in `config.yaml`. Every scan, forward and listener that reads this chat skips them, and so do single-link downloads. Their unfinished records are cleared, and other members of the same album are handled as usual. To handle one again, remove it from the list and move the start back before it.
 
@@ -164,11 +180,13 @@ Each rule keeps its progress per source and destination. Another destination is 
 
 Album members share a caption. Downloads use the message's own caption, then the nearest earlier one in the album, then the first later one. Both `caption` and `message_caption` read that text. Album captions are stored temporarily so that filters still work if the captioned message becomes unreadable, and are deleted with the finished message. Captions of protected content are not stored when forwarding. Other members seen while reading an album are handled only if they are within the range of the task.
 
+Replacing the username in `chat_id` with the number of the same chat keeps the progress of that rule. A listener stops after three attempts if a message is protected or the destination does not accept its kind, and tries again after a restart.
+
 When upgrading from v3.0.2 or earlier, the first run of each chat imports `ids_to_retry` from `data.yaml` once. The file is not imported again or written after that. To handle certain messages again at any time, add `ids_to_retry: [message_id]` to the chat entry in `config.yaml` and restart. The app records them, removes the entry from the file, and does not resend what is confirmed as delivered. If `data.yaml` is damaged, chats that have not run yet stop until you repair or remove it. The old file does not say where those messages were meant to go, so do not change the destination during the upgrade. Back up `config.yaml`, `data.yaml` and `sessions/user-v2.db` before upgrading or moving an instance.
 
 `caption` filters read the original caption, including URLs and line breaks. File names still replace unsafe path characters. Update any expressions that relied on underscores replacing punctuation.
 
-An rclone dry run does not count as a successful upload. The app skips existing targets even when the environment sets `RCLONE_NO_CHECK_DEST`. Avoid conflicting remote types in the configuration file and environment. With deletion enabled, the app keeps the original and reports an upload failure if the destination points to the source or it cannot verify a separate copy.
+An rclone dry run does not count as a successful upload. The app skips existing targets even when the environment sets `RCLONE_NO_CHECK_DEST`. With deletion enabled, the app deletes the original after it has uploaded a new copy and checked it. If the remote already had the same file, the app keeps the original.
 
 ### Forum topic selection and archiving
 
@@ -182,9 +200,10 @@ topic_folder_format: title_id
 ```
 
 - Use `title_id` for title and ID, `title` for title alone with an ID on collision, or `id` for `Topic_42`. Missing titles fall back to the ID.
+- In YAML, use `date_format: "%Y/%m"` for separate year and month folders. A date path with a drive, a root or a `..` component falls back to `%Y_%m`, so files stay in their download folder.
 - Filtered messages do not reserve folders. The journal remembers the first assigned folder per account, group, topic and naming mode. Renamed topics reuse their folder. Changing mode or layout leaves existing files in place.
-- Folder names are checked across modes within each account and group. If another topic already owns `Topic_42` in an older journal, ID mode assigns topic 42 a separate folder such as `Topic_42 (42)`. If older records already assign a folder to multiple topics, downloads to that folder fail. Retry with another naming mode.
-- Select a topic in task details to inspect its results. The archive browser lists saved and verified existing files from that task's receipts. It never scans the disk. Paths for filtered or failed items are projections. Clearing history preserves files and folder assignments.
+- Folder names are checked across modes within each account and group, so two topics never share a folder.
+- Select a topic in task details to inspect its results. Paths for filtered or failed items are projections. Clearing history preserves files and folder assignments.
 
 ## Guides
 

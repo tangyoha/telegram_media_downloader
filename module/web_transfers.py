@@ -5,9 +5,8 @@ SDK retries. An acknowledged pause or a Bot FloodWait can park it mid-transfer.
 """
 
 import asyncio
-import os
 from collections import deque
-from contextlib import asynccontextmanager, contextmanager, nullcontext
+from contextlib import contextmanager
 from contextvars import Context, ContextVar
 from functools import partial
 
@@ -30,7 +29,6 @@ class _File:
         self.result = loop.create_future() if reply else None
         self.task = None
         self.gate = asyncio.Event()
-        self.blocked = frozenset()
 
     def discard(self):
         if not self.accepted.done():
@@ -101,8 +99,6 @@ class WebTransfers:
         self._changed = asyncio.Event()
         self._idle = asyncio.Event()
         self._idle.set()
-        self._outputs = set()
-        self._released = asyncio.Event()
         self._bot_limits: dict[int, asyncio.TimerHandle] = {}
         self._bot_downloads: dict[int, TaskNode] = {}
         self._progress_edits: set[asyncio.Task[bool]] = set()
@@ -224,16 +220,11 @@ class WebTransfers:
         return (
             sum(len(q) for n, q in self._pending.items() if n is node or n.is_paused)
             < self.capacity
-            and sum(
-                n is node or n.is_paused or bool(work.blocked & self._outputs)
-                for n, work in self._active.items()
-            ) < self.capacity
+            and sum(n is node or n.is_paused for n in self._active) < self.capacity
         )
 
     def wake(self, node=None):
         if node is not None:
-            # An uploader can be paused while waiting for the same output.
-            self._released.set()
             work = self._active.get(node)
             if node.is_stop_transmission:
                 for pending in self._pending.pop(node, ()):
@@ -276,8 +267,6 @@ class WebTransfers:
             if key in self._bot_limits or self._bot_downloads.get(key, node) is not node:
                 continue
             work = self._active.get(node)
-            if work and work.blocked & self._outputs:
-                continue
             if not work and len(self._active) >= self.capacity:
                 continue
             del self._ready[node]
@@ -341,7 +330,6 @@ class WebTransfers:
         for node, work in self._active.items():
             if node is not self._owner:
                 work.gate.set()
-        self._released.set()
         self._admit()
 
     async def run(self):
@@ -358,44 +346,3 @@ class WebTransfers:
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, *self._progress_edits, return_exceptions=True)
-
-    @asynccontextmanager
-    async def reserve(self, node, paths):
-        """Serialize cleanup and downloads of the same output, never an album scan."""
-        keys = {os.path.normcase(os.path.abspath(p)) for p in paths}
-        active = _current.get()
-        node.on_pause = self.wake
-        while self._outputs & keys or node.is_paused:
-            if self.closed or node.is_stop_transmission or not self.running():
-                break
-            if active and active[0] is self and active[1].node is node:
-                # Wait for the output without blocking other downloads.
-                work = active[1]
-                work.blocked = keys
-                work.gate.clear()
-                await wait_for_transfer(node)
-                work.blocked = frozenset()
-            else:
-                self._released.clear()
-                # Pause, resume, stop, path release and close all signal this
-                # event. Waiting on node.wait_resume() would miss close.
-                await self._released.wait()
-        if self.closed or not self.running():
-            raise asyncio.CancelledError
-        if node.is_stop_transmission:
-            yield
-            return
-        self._outputs.update(keys)
-        try:
-            yield
-        finally:
-            self._outputs.difference_update(keys)
-            self._released.set()
-            self._changed.set()
-
-
-def reserve_outputs(app, node, paths):
-    queue = getattr(app, "web_transfers", None)
-    if paths and queue is not None and getattr(app, "after_upload_telegram_delete", False) is True:
-        return queue.reserve(node, paths)
-    return nullcontext()

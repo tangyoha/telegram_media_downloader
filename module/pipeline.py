@@ -9,6 +9,7 @@ Only this module reads history and albums for a task. Subclasses do the work.
 from __future__ import annotations
 
 import asyncio
+import math
 import sqlite3
 import time
 from collections import deque
@@ -20,7 +21,7 @@ from loguru import logger
 
 from module.download_results import failed_clause, rejected
 from module.forum_topics import prepare_topic
-from module.progress import MAX_SENDS, Pending, Progress
+from module.progress import Pending, Progress
 from module.pyrogram_extension import set_meta_data
 from module.topic_scope import album_key, eligible, in_source
 from module.user_client import user_problem
@@ -128,6 +129,10 @@ def single_refusal(
     return refusal(app, node, message, message.download_caption or "", forwarding=False)
 
 
+# The target does not take such a message. A listener asks again after a restart.
+REFUSED = {"content_protected", "media_forbidden", "text_forbidden", "unsupported_media", "unsupported_message"}
+
+
 class Incomplete(Exception):
     """Known members could not be read. Other messages continue."""
 
@@ -179,6 +184,8 @@ class Scan:
         self.skip = frozenset(skip)
         self.live = live
         self.count = self.round = 0
+        # Messages before this one were listed earlier, and may be finished.
+        self._first = progress.next
         self.failures: dict[Key, _Failure] = {}
         self._open: dict[int, _Unit] = {}
         # Finished members of an album that is not finished yet.
@@ -224,6 +231,8 @@ class Scan:
             except Exception as exc:
                 if self.stopped():
                     return []
+                if isinstance(exc, RoundOver) and user_problem(exc) == "send_review":
+                    break  # A new automatic round would put more messages at risk.
                 if index == len(self.DELAYS):
                     raise
                 logger.warning("Scan interrupted, trying again ({})", user_problem(exc))
@@ -235,12 +244,13 @@ class Scan:
     async def once(self) -> None:
         """New messages first, then whatever an earlier attempt left on the list."""
         self.round += 1
-        self._growing.clear()
+        self._first = self.progress.next
         self._broken = False
         try:
             await self._read_history()
             # What is still being downloaded is on the list as well.
             await self._settled()
+            self._first = self.progress.next
             if not self.stopped():
                 await self._read_listed()
         except Exception:
@@ -313,6 +323,9 @@ class Scan:
         return ids
 
     async def _read_history(self) -> None:
+        # Albums that may continue on the next page, and whatever follows them.
+        held: dict[Key, dict[int, UserMessage]] = {key: {} for key in self._growing}
+        self._growing.clear()
         node, end = self.node, self.node.end_offset_id
         left = node.limit - self.count if node.limit else self.ROUND if self.live else 0
         if self.progress.next >= 2**31 or (end and self.progress.next > end) or (node.limit and left <= 0):
@@ -326,8 +339,6 @@ class Scan:
                 self.count += len(rows)
                 pages.append((rows, self._list(rows, following or rows[-1].id + 1), following is None))
 
-        # Rows of albums that may continue on the next page.
-        held: dict[Key, dict[int, UserMessage]] = {}
         async for _ in self.client.history(
             self.source, cursor=self.progress.next, end=end, limit=left, ascending=True, observe=observe
         ):
@@ -336,7 +347,7 @@ class Scan:
             if self.stopped():
                 return
         for key, rows in held.items():
-            if self.live and max(rows) == self.progress.next - 1:
+            if self.live and isinstance(key, str) and rows and max(rows) == self.progress.next - 1:
                 # The newest album may still be growing. Send it on the next round.
                 self._growing.add(key)
             else:
@@ -348,14 +359,15 @@ class Scan:
         keys = {row.id: self._key(self._entry(row)) for row in rows}
         # An album has at most ten members. The newest one of a live channel may still grow.
         tail = {keys[row.id] for row in rows[-10:]} if not last else {keys[rows[-1].id]} if self.live else set()
-        units: dict[Key, dict[int, UserMessage]] = {key: held.pop(key) for key in list(held) if key not in tail}
         for row in rows:
             key = keys[row.id]
-            group = held if isinstance(key, str) and key in tail else units
-            group.setdefault(key, {})[row.id] = row
-        for key, group in units.items():
             if isinstance(key, str) or key in wanted:
-                await self._attempt(key, group)
+                held.setdefault(key, {})[row.id] = row
+        # Whatever follows an unfinished album waits for it, so the order is kept.
+        for key in list(held):
+            if isinstance(key, str) and key in tail:
+                break
+            await self._attempt(key, held.pop(key))
         self._save()
 
     async def _read_listed(self) -> None:
@@ -366,12 +378,16 @@ class Scan:
             key = self._key(row)
             failure = self.failures.get(key)
             if (
-                self._in_range(row.mid) and row.sends < MAX_SENDS and key not in self._growing
+                self._in_range(row.mid) and key not in self._growing
                 and (failure is None or (failure.round < self.round and failure.due <= now))
             ):
                 units.setdefault(key, []).append(row.mid)
         # An old failure never delays a message that was not tried yet.
         order = sorted(units, key=lambda key: (key in self.failures, units[key][0]))
+        if self.live:
+            # Those that waited longest come first, so that each one gets its turn.
+            due = {key: failure.due for key, failure in self.failures.items()}
+            order = sorted(order, key=lambda key: due.get(key, 0))[: self.ROUND]
         for index in range(0, len(order), 50):
             batch = order[index : index + 50]
             await self.node.wait_resume()
@@ -410,10 +426,7 @@ class Scan:
     def _todo(self, key: Key, rows: list[Pending]) -> list[Pending]:
         """Those of its listed rows that may still be tried."""
         partial = self._partial.get(key, ())
-        return [
-            row for row in rows
-            if self._in_range(row.mid) and row.sends < MAX_SENDS and row.mid not in partial
-        ]
+        return [row for row in rows if self._in_range(row.mid) and row.mid not in partial]
 
     def _members(self, key: Key) -> list[Pending]:
         """What this attempt has to finish."""
@@ -430,6 +443,12 @@ class Scan:
             await self._process(key, rows, read)
         except Incomplete as exc:
             self._fail(key, "message_unavailable", exc.args[0])
+        except asyncio.CancelledError:
+            # Senders have no background worker left to settle this selection.
+            # Its durable rows remain available to the next poll.
+            if self.forwarding:
+                self._abandon(key)
+            raise
         except (RoundOver, sqlite3.Error):
             self._abandon(key)
             raise
@@ -457,6 +476,9 @@ class Scan:
             self._complete(key)
             return
         album, complete = dict(rows), True
+        if not (album or read):
+            # History only listed this album in an earlier round.
+            merge_newest(album, await self.client.get_messages(self.source, [m.mid for m in members]))
         anchor = album[min(album)] if isinstance(key, str) and album else None
         # An album of another topic is refused below without looking it up.
         if anchor and in_source(self.node, anchor):
@@ -469,7 +491,9 @@ class Scan:
             else:
                 found = [row for row in found if album_key(row) == album_key(anchor)]
                 # A member seen here is remembered, even if no later read shows it.
-                self._list([r for r in found if r.id >= self.progress.start and self._in_range(r.id)])
+                # Only receipts tell which earlier ones are finished. Files have none.
+                first = self.progress.start if self.forwarding else self._first
+                self._list([r for r in found if r.id >= first and self._in_range(r.id)])
                 merge_newest(album, found)
                 members = self._members(key)
         absent = [m.mid for m in members if m.mid not in album]
@@ -484,8 +508,11 @@ class Scan:
                 m.mid: album_caption(self.node, m.mid, album, forwarding=self.forwarding, saved=saved)
                 for m in members
             }
+            # The first caption of the whole album, even if its message is not wanted here.
+            shared = album_caption(self.node, 0, album, forwarding=self.forwarding, saved=saved)
         else:
             captions = {m.mid: album[m.mid].caption or "" for m in members if m.mid in album}
+            shared = ""
         ready = [album[m.mid] for m in members if m.mid in album]
         if not ready or ((absent or not complete) and not self._last_try(key)):
             self.progress.keep_captions(captions if isinstance(key, str) else {})
@@ -493,10 +520,9 @@ class Scan:
         ids = frozenset(row.id for row in ready)
         unit = _Unit(key, set(ids), ids, absent, captions)
         self._open.update(dict.fromkeys(ids, unit))
-        await self._judge(key, ready, captions)
+        await self._judge(key, ready, captions, shared)
 
-    async def _judge(self, key: Key, rows: list[UserMessage], captions: dict[int, str]) -> None:
-        shared = next(filter(None, captions.values()), "") if isinstance(key, str) else ""
+    async def _judge(self, key: Key, rows: list[UserMessage], captions: dict[int, str], shared: str) -> None:
         chosen = []
         for row in rows:
             row.download_caption = captions[row.id] or None
@@ -530,16 +556,18 @@ class Scan:
         if isinstance(unit.key, str):
             self.progress.keep_captions({mid: unit.captions[mid] for mid in (*unit.failed, *unit.absent)})
         if unit.failed:
-            self._fail(unit.key, next(iter(unit.failed.values())))
+            refused = not unit.absent and REFUSED.issuperset(unit.failed.values())
+            self._fail(unit.key, next(iter(unit.failed.values())), refused=refused)
         elif unit.absent:
             self._fail(unit.key, "message_unavailable", unit.absent)
-        if not unit.failed or not self._retryable(unit.key):
+        # Only messages are sent as an album. Every file is finished on its own.
+        if not self.forwarding or not unit.failed or not self._retryable(unit.key):
             self._complete(unit.key)
             if saved:
                 self._save()
 
     def _complete(self, key: Key) -> None:
-        """The album is finished together. An interruption before this repeats it whole."""
+        """A sent album is finished together. An interruption before this repeats it whole."""
         ids = self._partial.pop(key, set())
         self._finished |= ids
         self._ahead |= {mid for mid in ids if mid >= self.progress.next}
@@ -554,9 +582,11 @@ class Scan:
         failure = self.failures.get(key)
         return failure is not None and failure.tries + 1 >= self.TRIES
 
-    def _fail(self, key: Key, code: str, absent: Collection[int] = ()) -> None:
+    def _fail(self, key: Key, code: str, absent: Collection[int] = (), *, refused: bool = False) -> None:
         tries = self.failures[key].tries + 1 if key in self.failures else 1
         wait = min(3600, self.PAUSE * 2 ** min(tries - 1, 6)) if self.live else 0
+        if self.live and refused and tries >= self.TRIES:
+            wait = math.inf
         self.failures[key] = _Failure(tries, self.round, time.monotonic() + wait, code, sorted(absent))
 
 

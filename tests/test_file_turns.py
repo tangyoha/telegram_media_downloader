@@ -13,7 +13,7 @@ from module.app import TaskNode
 from module.download_stat import DownloadState, get_download_state, set_download_state
 from module.user_message import UserMessage
 from module.web_tasks import Job
-from module.web_transfers import WebTransfers, reserve_outputs, wait_for_transfer
+from module.web_transfers import WebTransfers, wait_for_transfer
 from tests.test_user_ipc import DISC, DST, SRC, IpcFixture, row, settings
 
 
@@ -189,89 +189,6 @@ class TestQueue(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(exiting.done())
                 release.set()
                 await exiting
-
-    @bounded
-    async def test_cleanup_parks_only_matching_outputs(self):
-        a, b, uploader = TaskNode(1), TaskNode(2), TaskNode(3)
-        other = asyncio.Event()
-        events = []
-
-        async def consume(path, node):
-            async with reserve_outputs(app, node, [path]):
-                events.append(path)
-                other.set()
-
-        q = schedule(self, consume)
-        app = NS(after_upload_telegram_delete=True, web_transfers=q)
-        async with reserve_outputs(app, uploader, ["album/file", "second"]):
-            await q.put(("album/./file", a))
-            await q.put(("other", b))
-            await other.wait()
-            self.assertEqual(events, ["other"])
-        await q.join()
-        self.assertEqual(events, ["other", "album/./file"])
-
-
-    @bounded
-    async def test_close_releases_paused_uploader_waiting_on_same_output(self):
-        q = schedule(self, AsyncMock())
-        owner, sender = TaskNode(1), TaskNode(2)
-        entered = asyncio.Event()
-
-        async def send():
-            async with q.reserve(sender, ["file"]):
-                entered.set()
-
-        async with q.reserve(owner, ["file"]):
-            task = asyncio.create_task(send())
-            await checkpoint()
-            sender.pause(True)
-            await checkpoint()
-            self.assertFalse(task.done())
-            q.close()
-            with self.assertRaises(asyncio.CancelledError):
-                await task
-        self.assertFalse(entered.is_set())
-
-    @bounded
-    async def test_waiting_uploader_rechecks_pause_after_path_release(self):
-        q = schedule(self, AsyncMock())
-        owner, sender = TaskNode(1), TaskNode(2)
-
-        async def send():
-            async with q.reserve(sender, ["file"]):
-                return "sent"
-
-        async with q.reserve(owner, ["file"]):
-            task = asyncio.create_task(send())
-            await checkpoint()
-            self.assertFalse(task.done())
-            sender.pause(True)
-        await checkpoint()
-        self.assertFalse(task.done())
-        sender.pause(False)
-        self.assertEqual(await task, "sent")
-
-    @bounded
-    async def test_blocked_path_counts_toward_pause_reserve(self):
-        blocked, other, uploader = TaskNode(1), TaskNode(2), TaskNode(3)
-        running, release = asyncio.Event(), asyncio.Event()
-
-        async def consume(path, node):
-            async with q.reserve(node, [path]):
-                if node is other:
-                    running.set()
-                    await release.wait()
-
-        q = schedule(self, consume, slots=1, capacity=2)
-        async with q.reserve(uploader, ["busy"]):
-            await q.put(("busy", blocked))
-            await q.put(("free", other))
-            await running.wait()
-            self.assertFalse(q.can_pause(other))
-        self.assertTrue(q.can_pause(other))
-        release.set()
-        await q.join()
 
     @bounded
     async def test_close_settles_parked_submit_without_starting_next_file(self):

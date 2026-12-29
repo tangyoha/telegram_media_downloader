@@ -93,10 +93,6 @@ async def history_request(registry, body):
     _check(isinstance(history, str) and re.fullmatch("[0-9a-f]{32}", history))
     if action == "topics":
         return {"topics": store.topics(history)}
-    if action == "archive":
-        query = body.get("query", "")
-        _check(isinstance(query, str) and len(query) <= 512)
-        return store.archive(history, body.get("parts", []), query, offset, limit)
     if action == "page":
         reason, query = body.get("reason", ""), body.get("query", "")
         _check(isinstance(reason, str) and len(reason) <= 32)
@@ -153,35 +149,18 @@ async def history_request(registry, body):
     for mid in ids:
         _number(mid, 1, 2**31 - 1)
     _check(len(set(ids)) == len(ids))
-    prepared = {}
-    for mid in ids:
-        request_key = hashlib.sha256(f"{history}:{key}:{mid}".encode()).hexdigest()
-        try:
-            prepared[mid] = await registry._prepare(
-                {
-                    "key": request_key,
-                    "kind": "download",
-                    "peer": chat_id,
-                    "msg": mid,
-                    **({"archive": run["archive"]} if run.get("archive") else {}),
-                }
-            )
-        except WebError:
-            continue
-    # A concurrent username lookup could have yielded control. Validate the
-    # whole selection after that wait, then admit without another suspension.
-    if registry.closing or registry.ledger is not store or client.me.id != owner:
-        raise WebError("history_unavailable", 503)
     store.validate_retries(history, ids)
     accepted, failed = [], []
     for mid in ids:
-        if mid not in prepared:
-            failed.append(mid)
-            continue
+        request = {
+            "key": hashlib.sha256(f"{history}:{key}:{mid}".encode()).hexdigest(),
+            "kind": "download",
+            "peer": chat_id,
+            "msg": mid,
+            **({"archive": run["archive"]} if run.get("archive") else {}),
+        }
         try:
-            response = registry._admit(*prepared[mid], retry_result=True)
+            accepted.append(registry._create(request, retry_result=True)["id"])
         except WebError:
             failed.append(mid)
-        else:
-            accepted.append(response["id"])
     return {"ids": accepted, "failed": failed}

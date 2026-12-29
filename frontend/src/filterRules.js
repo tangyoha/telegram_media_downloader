@@ -120,44 +120,22 @@ export function topicSelection(expr) {
   };
 }
 
-export function presetWithTopics(model, rows) {
-  const topics = model?.rows.filter((r) => r.field === 'topic_id') || [];
-  if (model?.join === 'or' && topics.length > 1 && topics.every((r) => r.op === '==')) {
+// Replace everything but the topic conditions with a template.
+export function applyPreset(model, rows) {
+  let topics = model?.rows.filter((r) => r.field === 'topic_id') || [];
+  if (model?.join === 'or' && topics.length > 1) {
     const ids = [...new Set(topics.flatMap((r) => topicIds(r.value)))];
-    if (ids.every(isMessageId)) return [{ ...topics[0], value: ids }, ...rows];
+    if (topics.every((r) => r.op === '==') && ids.every(isMessageId)) topics = [{ ...topics[0], value: ids }];
+    // Only the expression editor can show other alternatives next to a template.
+    else if (!topics.some(error))
+      return { draft: '(' + serialize(topics, 'or') + ') && ' + serialize(rows), model: null };
   }
-  return [...topics, ...rows];
+  const next = { rows: [...topics, ...rows], join: 'and' };
+  return { draft: serialize(next.rows), model: next };
 }
 
-export function test(row, file) {
-  if (error(row)) return false;
-  const { field, op, value, unit } = row;
-  const actual = file?.[field];
-  if (actual == null) return false;
-  if (Array.isArray(value)) {
-    const found = field === 'topic_id' ? topicIds(value).includes(String(actual)) : value.includes(actual);
-    return op === '==' ? found : !found;
-  }
-  if (op === 'contains' || op === 'excludes') return (op === 'contains') === String(actual).includes(value);
-  const rhs =
-    operators.get(field) === numbers ? +value * (field === 'file_size' ? factors.get(unit) : 1) : value;
-  switch (op) {
-    case '==':
-      return actual === rhs;
-    case '!=':
-      return actual !== rhs;
-    case '<':
-      return actual < rhs;
-    case '>':
-      return actual > rhs;
-    case '<=':
-      return actual <= rhs;
-    case '>=':
-      return actual >= rhs;
-    default:
-      return false;
-  }
-}
+// The alternatives that an earlier template put first.
+export const keptTopics = (expr) => parse(split(expr)?.parts[0].slice(1, -1) || '');
 
 // Split only outside quoted text and groups. Mixed logic without parentheses
 // or arbitrary nesting stays in the expression editor.

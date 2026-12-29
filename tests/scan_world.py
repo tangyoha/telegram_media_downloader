@@ -6,7 +6,9 @@ The SDK paging, delivery and journal are real. Only the RPC answers are simulate
 from __future__ import annotations
 
 import asyncio
+import secrets
 from collections.abc import Callable
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import media_downloader as md
@@ -43,6 +45,12 @@ class World:
         self.sent: list[list[int]] = []
         self.downloads: list[int] = []
         self.targets: set[int] = set()
+        # The worker retains status across a client restart, never the send body.
+        self.tickets: dict[str, dict] = {}
+        self.status_error: Exception | None = None
+        self.prepared: Callable[[list[int]], None] = lambda ids: None
+        self.receipt: Callable[[list[int]], list[int | None]] = lambda ids: [5000 + mid for mid in ids]
+        self.recorded: Callable[[list[int]], None] = lambda ids: None
         self.pages = self.fail_page = 0
         # Called with the IDs of a send, before and after Telegram accepts it.
         # A task without a target calls them for each file instead.
@@ -62,18 +70,24 @@ class World:
 class PagedEngine(Engine):
     world: World
     history = UserClient.history
+    real_deliver = UserClient.deliver
+    recover_tickets = UserClient.recover_tickets
 
     def __init__(self, root, **options) -> None:
         super().__init__(root, **options)
         self.identity = {"id": str(OWNER)}
+        self._connection = SimpleNamespace(binding=self.binding, epoch=secrets.token_hex(16), publish_serial=0)
+        self._closed = asyncio.Event()
         self._writes = asyncio.Lock()
+        self._pipe = asyncio.Lock()
+        self._jobs: dict[str, dict] = {}
         self.album = AsyncMock(side_effect=self.read_album)
         self.messages = AsyncMock(side_effect=self.read_ids)
         self.permissions = AsyncMock(return_value=dict(present=True, post=True))
         self.deliver = self.real_deliver
 
-    async def _get(self) -> None:
-        return None
+    async def _get(self) -> SimpleNamespace:
+        return self._connection
 
     async def _query(self, method: str, *, peer: int, page: dict) -> dict:
         world = self.world
@@ -110,17 +124,56 @@ class PagedEngine(Engine):
             self.world.after([mid])
         return result
 
-    async def _call(self, request: dict, *, before_write=None, **kwargs) -> dict:
-        ids = [m["message_id"] for m in request["args"]["members"]]
-        before_write()
-        self.world.before(ids)
+    async def _call(self, request: dict, *, prepare=None, before_write=None, **kwargs) -> dict | bool | None:
+        async with self._pipe:
+            if prepare is not None:
+                request = prepare(lambda req: req)
+                if request is None:
+                    return None
+            if before_write:
+                before_write()
+        op, args = request["op"], request["args"]
+        ticket = args["ticket"]
+        if op == "send_prepare":
+            job = self._jobs[ticket] = args["job"]
+            # The worker rejects unknown fields.
+            fields = {"message_id", "random_id", "media_id", "size", "group_id", "edit_date", "text", "entities", "file"}
+            assert all(m.keys() == fields for m in job["members"])
+            self.world.tickets[ticket] = dict(
+                ticket=ticket, operation_id=job["operation_id"], state="prepared", started=False
+            )
+            self.world.prepared([m["message_id"] for m in job["members"]])
+            return True
+        status = self.world.tickets.get(ticket, dict(**args, state="absent", started=False))
+        assert status["operation_id"] == args["operation_id"]
+        if op == "send_status":
+            if self.world.status_error:
+                raise self.world.status_error
+            return dict(status)
+        if op == "send_ack":
+            self.world.tickets.pop(ticket, None)
+            self._jobs.pop(ticket, None)
+            return True
+        assert op == "send" and status["state"] == "prepared"
+        job = self._jobs.pop(ticket)
+        ids = [m["message_id"] for m in job["members"]]
+        try:
+            self.world.before(ids)
+        except UserError as exc:
+            status.update(state="error", error=str(exc))
+            raise
+        status.update(state="armed", started=True)
         self.world.sent.append(ids)
-        self.world.targets.add(int(request["args"]["target"]))
-        self.world.after(ids)
-        return {"ids": [5000 + mid for mid in ids]}
-
-    async def real_deliver(self, *args, **kwargs) -> dict:
-        return await UserClient.deliver(self, *args, **kwargs)
+        self.world.targets.add(int(job["target"]))
+        try:
+            self.world.after(ids)
+        except UserError as exc:
+            status.update(state="error", error=str(exc))
+            raise
+        result = self.world.receipt(ids)
+        status.update(state="result", ids=result)
+        self.world.recorded(ids)
+        return {"ids": result}
 
 
 class ScanWorld(IpcFixture):
@@ -212,7 +265,8 @@ class WebListenRoute(Route):
 
     async def begin(self) -> None:
         node = self.node = TaskNode(SRC, from_user_id=OWNER, upload_telegram_chat_id=DST, task_type=TaskType.ListenForward)
-        node.source_id, node.upload_user, node.listener_mode = SRC, self.test.client, "copy"
+        node.source_id, node.upload_user = SRC, self.test.client
+        node.listener_mode = self.options.get("listener_mode", "copy")
         self.stores = WebListeners(self.test.client)
         self.stores.register(node, 7)
 

@@ -412,11 +412,7 @@ function SettingsBody({ page, s, update, hasError, signed, login, logout, identi
             ]}
             {...ctrl('mode')}
           />
-          <Toggle
-            label={t('bot.keep')}
-            description={s.keep ? t('bot.kept') : t('bot.deleted')}
-            {...ctrl('keep')}
-          />
+          <p className="section-info">{t('bot.kept')}</p>
         </Section>
       </>
     );
