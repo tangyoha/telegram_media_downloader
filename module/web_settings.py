@@ -8,6 +8,7 @@ from pathlib import PurePosixPath, PureWindowsPath
 from ruamel.yaml.comments import CommentedSeq
 
 from module.app import Application
+from module.forum_topics import FORMATS, PARTS, archive_spec
 from module.cloud_drive import aligo_available
 from module.config_yaml import (
     FILE_TYPES,
@@ -62,15 +63,16 @@ WRITABLE = (
         "types",
         "formats",
         "dir",
+        "topicMode",
         "name",
         "proxy",
         "allow",
         "appId",
         "bind",
         "webPort",
-        "keep",
         "bot",
         "chats",
+        "botFilter",
     }
 )
 LANGUAGES = ("ZH", "EN", "RU", "UA")
@@ -130,6 +132,7 @@ def _view(doc):
     app = Application("", "", runtime=False)
     app.assign_config(doc)
     proxy = app.proxy
+    archive = archive_spec(app)
     p = dict(DIRECT)
     if proxy:
         p.update(
@@ -157,13 +160,14 @@ def _view(doc):
         save=doc.get("save_path") or "./downloads",
         types=list(app.media_types),
         formats={k: ", ".join(app.file_formats.get(k) or ["all"]) for k in FILE_TYPES},
-        keep=not app.after_upload_telegram_delete,
         txt=app.enable_download_txt,
-        dir=list(app.file_path_prefix),
+        dir=archive["order"],
+        topicMode=archive["mode"],
         name=list(app.file_name_prefix),
         sep=app.file_name_prefix_split,
         date=app.date_format,
         bot=bool(app.bot_token),
+        botFilter=doc.get("bot_download_filter") or "",
         allow=", ".join(str(n) for n in app.allowed_user_ids),
         bind=str(app.telegram_user_id or ""),
         appId=str(app.api_id or ""),
@@ -191,11 +195,12 @@ def preview(doc):
             "web_port",
             "media_types",
             "file_path_prefix",
+            "topic_folder_format",
             "file_name_prefix",
             "allowed_user_ids",
+            "bot_download_filter",
             "telegram_user_id",
             "api_id",
-            "after_upload_telegram_delete",
             "max_download_task",
             "max_concurrent_transmissions",
             "telegram_schedule",
@@ -326,7 +331,7 @@ def _channels(doc, rows):
                 else:
                     doc.pop(k, None)
             return
-        for k in COLUMNS.values():
+        for k in (*COLUMNS.values(), "skip_message_ids"):
             doc.pop(k, None)
     if doc.get("ids_to_retry"):
         require(
@@ -479,13 +484,13 @@ def apply_patch(doc, changes, *, effective=None):
             doc.pop("bot_token", None)
         else:
             require(doc.get("bot_token"), "missing_bot_token")
-    if "keep" in patch:
-        require(type(patch["keep"]) is bool)
-        doc["after_upload_telegram_delete"] = not patch["keep"]
+    if "topicMode" in patch:
+        require(patch["topicMode"] in tuple(FORMATS))
+        doc["topic_folder_format"] = FORMATS[patch["topicMode"]]
     if "dir" in patch:
         doc["file_path_prefix"] = unique_strings(
             patch["dir"],
-            ("chat_title", "media_datetime", "media_type"),
+            PARTS,
             allow_empty=True,
         )
     if "name" in patch:
@@ -501,6 +506,12 @@ def apply_patch(doc, changes, *, effective=None):
         _formats(doc, patch)
     if "proxy" in patch:
         _proxy(doc, patch["proxy"])
+    if "botFilter" in patch:
+        value = text(patch["botFilter"], 2048, empty=True).strip()
+        if value:
+            doc["bot_download_filter"] = value
+        else:
+            doc.pop("bot_download_filter", None)
     if "chats" in patch:
         _channels(doc, patch["chats"])
     if set(DRIVE) & set(patch):

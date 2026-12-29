@@ -41,6 +41,7 @@ class TestDownloadRecovery(unittest.IsolatedAsyncioTestCase):
             is_running=True,
             save_path=str(self.root / "files"),
             cloud_drive_config=NS(enable_upload_file=False),
+            skipped_ids=lambda *peers: set(),
         )
         self.enterContext(patch.object(md, "app", self.app))
         self.message = NS(
@@ -90,6 +91,27 @@ class TestDownloadRecovery(unittest.IsolatedAsyncioTestCase):
 
     def count(self):
         return self.db.execute("SELECT count(*) FROM web_downloads").fetchone()[0]
+
+    async def test_duplicate_yaml_folders_keep_a_valid_paused_download(self):
+        order = ["chat_title", "media_type", "chat_title"]
+        self.app.file_path_prefix = list(order)
+        body = request()
+        job = self.submit(body)
+        self.control(job, "pause")
+        (restored,) = await self.restart()
+        self.assertEqual(restored.state, "paused")
+        self.assertIs(self.submit(body), restored)
+        self.assertEqual(restored.node.archive["order"], order[:2])
+        self.assertEqual(self.app.file_path_prefix, order)
+        with self.assertRaisesRegex(WebError, "invalid_task"):
+            self.submit(dict(request(), archive=dict(mode="both", order=order)))
+
+    async def test_record_with_a_mismatched_digest_is_dropped(self):
+        job = self.submit(request())
+        spec = dict(job.request, msg=9, end=9)
+        self.db.execute("UPDATE web_downloads SET spec=?", (json.dumps(spec),))
+        self.assertEqual(await self.restart(), [])
+        self.client.get_messages.assert_not_awaited()
 
     async def test_aliases_share_one_intent_even_after_reopen(self):
         original = request()

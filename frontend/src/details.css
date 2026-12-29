@@ -63,6 +63,14 @@
   margin: 0 0 6px;
   user-select: text;
 }
+.wrap-filename {
+  word-break: break-all;
+  text-wrap: balance;
+}
+.wrap-filename > span {
+  white-space: nowrap;
+  word-break: normal;
+}
 .detail-error {
   padding: 12px 14px 8px;
   color: var(--danger);

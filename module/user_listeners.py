@@ -1,6 +1,8 @@
 """Persist only explicit listen rules, under the verified user journal's lease."""
 
 from module.app import TaskNode, TaskType
+from module.progress import listener_progress
+from module.user_delivery import DeliveryScan
 from module.user_client import operator_can_access
 
 
@@ -18,8 +20,38 @@ def _closes_cycle(graph, source, target):
     return False
 
 
-class ListenerStore:
+class ListenerRules:
+    """What Bot and Web listeners share. Each rule owns one scan and its saved progress."""
+
+    KIND: str
+    DELETE: str
+
+    def key(self, node: TaskNode) -> tuple[int, ...]:
+        raise NotImplementedError
+
+    def _open(self, node: TaskNode, cursor: int) -> None:
+        node.upload_user = self.client
+        progress = listener_progress(self.client, self.KIND, self.key(node), cursor)
+        DeliveryScan(self.client, self.client.app, node, progress, mode=node.listener_mode, live=True)
+        node.listener_cursor = progress.next - 1
+
+    def remove(self, node: TaskNode) -> None:
+        with self.journal.transaction():
+            self.db.execute(self.DELETE, self.key(node))
+            # A rule that was blocked at startup never opened its progress.
+            progress = node.scan.progress if node.scan else listener_progress(
+                self.client, self.KIND, self.key(node), 0
+            )
+            progress.remove()
+        progress.closed = True
+        node.pending_retry_ids, node.missing_album_ids = set(), []
+
+
+class ListenerStore(ListenerRules):
     """The journal is bound to a single verified Telegram user and API."""
+
+    KIND = "bot"
+    DELETE = "DELETE FROM listeners WHERE bot=? AND owner=? AND source=? AND target=? AND topic=?"
 
     def __init__(self, client, bot_id):
         self.client = client
@@ -121,32 +153,9 @@ class ListenerStore:
                     "INSERT INTO listeners VALUES(?,?,?,?,?,?,?,?,?)",
                     (*key, expression, mode, cursor, node.reply_message_id),
                 )
-        node.listener_cursor = cursor
         node.listener_mode = mode
         node.source_id = node.chat_id
-
-    def advance(self, node, next_id):
-        if (
-            node.is_stop_transmission
-            or type(next_id) is not int
-            or not node.listener_cursor < next_id < 2**31
-        ):
-            raise ValueError("invalid_listener_cursor")
-        with self.journal.transaction():
-            changed = self.db.execute(
-                "UPDATE listeners SET cursor=? WHERE bot=? AND owner=? AND source=? AND target=? AND topic=? AND cursor=?",
-                (next_id, *self.key(node), node.listener_cursor),
-            )
-            if changed.rowcount != 1:
-                raise ValueError("listener_changed")
-        node.listener_cursor = next_id
-
-    def remove(self, node):
-        with self.journal.transaction():
-            self.db.execute(
-                "DELETE FROM listeners WHERE bot=? AND owner=? AND source=? AND target=? AND topic=?",
-                self.key(node),
-            )
+        self._open(node, cursor)
 
     def restore(self, bot):
         self.allowed = set(bot.allowed_user_ids)
@@ -193,10 +202,12 @@ class ListenerStore:
             )
             node.upload_user = self.client
             node.source_id = source
-            node.listener_cursor = cursor
             node.listener_needs_check = True
             node.listener_mode = mode
             node.listener_blocked = blocked
+            node.listener_cursor = cursor
+            if not blocked:
+                self._open(node, cursor)
             node.is_running = True
             nodes.append(node)
             if not blocked:

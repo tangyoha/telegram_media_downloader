@@ -45,6 +45,32 @@ class DeliveryFeedbackTests(unittest.IsolatedAsyncioTestCase):
             "(RuntimeError)",
         )
 
+    def test_only_the_exact_sdk_checksum_code_can_contain_digits(self):
+        self.assertEqual(user_problem(UserError("sha256_mismatch")), "sha256_mismatch")
+        for code in (
+            "sha256_mismatch_more", "sha256_mismatch 12345",
+            "sha256_mismatch:/private/file", "sha256_mismatch\n",
+            "account_12345", "token_123abc", "sha512_mismatch",
+        ):
+            with self.subTest(code=code):
+                self.assertEqual(user_problem(UserError(code)), "UserError")
+        self.assertEqual(user_problem(ValueError("sha256_mismatch")), "ValueError")
+
+    def test_review_remains_a_code_for_web_and_has_localized_advice_for_people(self):
+        from module.user_client import delivery_feedback
+
+        for locale, term in (
+            (language.Language.EN, "paused"),
+            (language.Language.ZH, "逐条核对"),
+            (language.Language.RU, "приостановлена"),
+            (language.Language.UA, "призупинено"),
+        ):
+            with self.subTest(locale=locale), patch.object(language, "_language", locale):
+                error = UserError("send_review")
+                self.assertEqual(user_problem(error), "send_review")
+                self.assertIn(term, delivery_feedback(error))
+        self.assertEqual(delivery_feedback(UserError("send_review_more")), "(send_review_more)")
+
     async def test_config_failure_keeps_code_and_cursor(self):
         cfg = NS(
             upload_telegram_chat_id=-100002,
@@ -76,8 +102,8 @@ class DeliveryFeedbackTests(unittest.IsolatedAsyncioTestCase):
 
         instance = bot.DownloadBot()
         instance.is_running = True
-        instance.client = NS(history=rows)
-        instance.app = NS()
+        instance.client = NS(history=rows, get_chat=AsyncMock())
+        instance.app = NS(telegram_forward_mode="copy")
         node = TaskNode(12, task_type=TaskType.Forward, task_id=5, from_user_id=11)
         node.source_id = 12
         node.reply_message_id = 123
@@ -85,10 +111,12 @@ class DeliveryFeedbackTests(unittest.IsolatedAsyncioTestCase):
         instance.add_task_node(node)
         message = NS(text="/forward src dst 3 3", from_user=NS(id=11))
         client = NS(edit_message_text=AsyncMock(), send_message=AsyncMock())
+        node.pending_retry_ids = set(range(8, 40))
         with (
             patch.object(bot, "_bot", instance),
+            patch.object(bot.logger, "warning") as log,
             patch.object(bot, "get_forward_task_node", return_value=node),
-            patch.object(bot, "forward_batch", side_effect=UserError(CONFLICT)),
+            patch.object(bot, "forward_range", side_effect=UserError(CONFLICT)),
             patch.object(language, "_language", language.Language.ZH),
         ):
             await bot.forward_message_impl(client, message, False)
@@ -97,5 +125,9 @@ class DeliveryFeedbackTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(node.web_job.error, CONFLICT)
         chat, reply, text = client.edit_message_text.await_args.args
         self.assertEqual((chat, reply), (11, 123))
+        # The reply may not arrive. This task has no other record of them.
+        self.assertEqual(log.call_args.args[-1], list(range(8, 40)))
+        self.assertIn("#8, #9", text)
+        self.assertIn("+12", text)
         self.assertIn(CONFLICT, text)
         self.assertIn("投递记录", text)

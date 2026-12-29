@@ -235,12 +235,20 @@ module.exports = ({ page, context, url, read, snap, title, text, field }) => {
         await title(ru['login.twoStep']);
         await snap('07c-mobile-2fa-ru');
       }),
+    legacyDetails: () =>
+      inspect(async () => {
+        await select(page, 'en');
+        await title(en['details.title']);
+        assert.equal(await page.locator('.details .rec-index').count(), 0);
+      }),
     async details() {
       await page.locator('.notice.shown').waitFor({ state: 'hidden' });
+      await title(zh['records.title']);
       await inspect(async () => {
         await select(page, 'en');
         await title(en['tasks.title']);
-        await text(en['details.title']);
+        await title(en['records.title']);
+        await title(en['records.results']);
         await page.locator('.details h3').filter({ hasText: 'minios-test.iso' }).waitFor();
         assert.doesNotMatch(await page.locator('body').innerText(), /\p{Script=Han}/u);
         await snap('09b-details-en');

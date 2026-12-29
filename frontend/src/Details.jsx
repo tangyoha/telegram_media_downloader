@@ -1,9 +1,10 @@
 import React, { useState, useEffect } from 'react';
 import { X, Trash2, Square, ChevronDown, ArrowDown, Clock3, ChevronRight } from 'lucide-react';
 import { IconButton, Confirm, ErrorLine } from './Controls';
-import { actionFor, pendingVerification } from './jobs';
+import { actionFor, onlySkipped, pendingVerification } from './jobs';
 import { useI18n } from './I18n';
-import { FileArt, Track, Status, actionIcon } from './Parts';
+import { FileArt, FileName, Track, Status, actionIcon } from './Parts';
+import { DownloadResults, PendingRetry } from './DownloadHistory';
 function Row({ k, children }) {
   return (
     <div>
@@ -23,11 +24,24 @@ export default function Details({
   feedback,
   busy,
   clearError,
+  onPrefill,
 }) {
   const {
     t,
-    describe,
-    jobs: { actions, title, sourceLabels, percent, pair, speed, bytes, remaining, deliveryLabel, when, progressNote },
+    describeJob,
+    jobs: {
+      actions,
+      title,
+      sourceLabels,
+      percent,
+      pair,
+      speed,
+      bytes,
+      remaining,
+      deliveryLabel,
+      when,
+      progressNote,
+    },
   } = useI18n();
 
   const [confirm, ask] = useState(null);
@@ -54,7 +68,33 @@ export default function Details({
     'invalid_proxy',
     'proxy_credentials_required',
   ].includes(j.error);
-  const showProgress = file && j.total > 0 && (j.state !== 'waiting' || j.done > 0);
+  const showProgress = file && j.total > 0 && !onlySkipped(j) && (j.state !== 'waiting' || j.done > 0);
+  const history = file && j.history && j.results;
+  const metadata = (
+    <>
+      <Row k={t('tasks.source')}>{sourceLabels[j.from]}</Row>
+      <Row k={t('details.source')}>{j.channel}</Row>
+      {!listen && j.msg > 0 && (
+        <Row k={t('details.message')}>
+          #{j.msg}
+          {j.end && j.msg !== j.end ? ' – #' + j.end : ''}
+        </Row>
+      )}
+      {file ? (
+        <Row k={t('details.verified')}>
+          {pending || note ? t('tasks.unverified') : j.verified ? bytes(j.verified) : '—'}
+        </Row>
+      ) : (
+        <>
+          <Row k={t('details.target')}>{j.dest}</Row>
+          <Row k={t('details.delivery')}>{deliveryLabel(j)}</Row>
+          {listen && (
+            <Row k={t('details.checked')}>{j.cursor != null ? '#' + j.cursor : t('listener.ready')}</Row>
+          )}
+        </>
+      )}
+    </>
+  );
 
   useEffect(() => {
     if (!mobile) {
@@ -73,20 +113,28 @@ export default function Details({
   const content = (
     <section className="details" aria-label={t('details.selected')}>
       <header>
-        <h2 tabIndex={-1}>{t('details.title')}</h2>
+        <h2 tabIndex={-1}>{t(history ? 'records.title' : 'details.title')}</h2>
         <IconButton label={t('details.close')} icon={X} onClick={close} />
       </header>
       <div className="detail-scroll" data-base-ui-swipe-ignore="" tabIndex={0}>
         <div className="detail-id">
           <FileArt job={j} />
           <div>
-            <h3>{title(j)}</h3>
-            <Status job={j} />
+            <h3>{file && j.name ? <FileName name={title(j)} /> : title(j)}</h3>
+            {history ? (
+              <div className="rec-source">
+                <Status job={j} />
+                <span>{j.channel}</span>
+              </div>
+            ) : (
+              <Status job={j} />
+            )}
           </div>
         </div>
+        {!history && <PendingRetry job={j} />}
         {(j.error || (feedback && !confirm && !mobile)) && (
           <div className="detail-error">
-            <ErrorLine>{(!confirm && !mobile && feedback) || describe(j.error)}</ErrorLine>
+            <ErrorLine>{(!confirm && !mobile && feedback) || describeJob(j)}</ErrorLine>
             {checkProxy && !feedback && (
               <button className="link-btn" onClick={proxy}>
                 {t('details.proxy')}
@@ -95,78 +143,63 @@ export default function Details({
             )}
           </div>
         )}
-        <div className="detail-meter">
-          <div className="detail-numbers">
-            <strong>{file ? pair(j) : t('tasks.forwarded', { n: j.done })}</strong>
-            {showProgress && <b>{percent(j)}</b>}
-            {!file && j.skipped > 0 && <span>{t('tasks.skipped', { n: j.skipped })}</span>}
-          </div>
-          {showProgress && <Track job={j} />}
-          {file && active && !note && (
-            <div className="meter-extra">
-              <span>
-                <ArrowDown size={15} />
-                {speed(j.rate)}
-              </span>
-              {j.rate > 0 && j.total > j.done && (
-                <span>
-                  <Clock3 size={14} />
-                  {t('eta.left', { time: remaining(j) })}
-                </span>
-              )}
+        {!(history && !j.total && j.state === 'done' && !note) && (
+          <div className="detail-meter">
+            <div className="detail-numbers">
+              <strong>{file ? pair(j) : t('tasks.forwarded', { n: j.done })}</strong>
+              {showProgress && <b>{percent(j)}</b>}
+              {!file && j.skipped > 0 && <span>{t('tasks.skipped', { n: j.skipped })}</span>}
             </div>
-          )}
-          {file && j.state === 'waiting' && !note && <p>{t('details.wait')}</p>}
-          {file && pending && <p>{t('details.verify')}</p>}
-          {note && <p>{note}</p>}
-          {file && held && !['done', 'stopped', 'failure'].includes(j.state) && <p>{t('tasks.held')}</p>}
-          {!file && (
-            <p>
-              {listen && active && !j.error ? t('listener.ready') + ' · ' : ''}
-              {j.last != null ? t('details.last', { time: when(j.last) }) : t('details.idle')}
-            </p>
-          )}
-        </div>
-        <dl className="keyvals">
-          <Row k={t('tasks.source')}>{sourceLabels[j.from]}</Row>
-          <Row k={t('details.source')}>{j.channel}</Row>
-          {!listen && j.msg > 0 && (
-            <Row k={t('details.message')}>
-              #{j.msg}
-              {j.end && j.msg !== j.end ? ' – #' + j.end : ''}
-            </Row>
-          )}
-          {file ? (
-            <Row k={t('details.verified')}>
-              {pending || note ? t('tasks.unverified') : j.verified ? bytes(j.verified) : '—'}
-            </Row>
-          ) : (
-            <>
-              <Row k={t('details.target')}>{j.dest}</Row>
-              <Row k={t('details.delivery')}>{deliveryLabel(j)}</Row>
-              {listen && (
-                <Row k={t('details.checked')}>
-                  {j.cursor != null ? '#' + j.cursor : t('listener.ready')}
-                </Row>
-              )}
-            </>
-          )}
-        </dl>
+            {showProgress && <Track job={j} />}
+            {file && active && !note && (
+              <div className="meter-extra">
+                <span>
+                  <ArrowDown size={15} />
+                  {speed(j.rate)}
+                </span>
+                {j.rate > 0 && j.total > j.done && (
+                  <span>
+                    <Clock3 size={14} />
+                    {t('eta.left', { time: remaining(j) })}
+                  </span>
+                )}
+              </div>
+            )}
+            {file && j.state === 'waiting' && !note && <p>{t('details.wait')}</p>}
+            {file && pending && <p>{t('details.verify')}</p>}
+            {note && <p>{note}</p>}
+            {file && held && !['done', 'stopped', 'failure'].includes(j.state) && <p>{t('tasks.held')}</p>}
+            {!file && (
+              <p>
+                {listen && active && !j.error ? t('listener.ready') + ' · ' : ''}
+                {j.last != null ? t('details.last', { time: when(j.last) }) : t('details.idle')}
+              </p>
+            )}
+          </div>
+        )}
+        {history ? (
+          <DownloadResults key={j.history} job={j} onPrefill={onPrefill} />
+        ) : (
+          <dl className="keyvals">{metadata}</dl>
+        )}
         <details className="diagnostic" open={j.state === 'failure' || undefined}>
           <summary>
             {t('details.more')}
             <ChevronDown size={16} />
           </summary>
           <dl className="keyvals">
+            {history && metadata}
             {file && (
               <Row k={t('details.files')}>
                 {j.completed} / {j.files}
               </Row>
             )}
             <Row k={t('details.retries')}>{t('details.retryCount', { n: j.tries })}</Row>
-            <Row k={t('details.skipped')}>
-              {j.skipped} / {j.failed}
-            </Row>
+            {!history && (
+              <Row k={t('details.skipped')}>
+                {j.skipped} / {j.failed}
+              </Row>
+            )}
           </dl>
         </details>
       </div>

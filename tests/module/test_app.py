@@ -5,7 +5,7 @@ import unittest
 from unittest import mock
 
 import module.app
-from module.app import Application, ChatDownloadConfig, DownloadStatus
+from module.app import Application, ChatDownloadConfig
 
 
 class AppTestCase(unittest.TestCase):
@@ -17,36 +17,9 @@ class AppTestCase(unittest.TestCase):
 
         app.chat_download_config[123] = ChatDownloadConfig()
         app.chat_download_config[123].last_read_message_id = 13
-        app.chat_download_config[123].node.download_status[
-            6
-        ] = DownloadStatus.Downloading
-        app.chat_download_config[123].ids_to_retry.append(7)
-        # download success
-        app.chat_download_config[123].node.download_status[
-            8
-        ] = DownloadStatus.SuccessDownload
-        app.chat_download_config[123].finish_task += 1
-        # download success
-        app.chat_download_config[123].node.download_status[
-            10
-        ] = DownloadStatus.SuccessDownload
-        app.chat_download_config[123].finish_task += 1
-        # not exist message
-        app.chat_download_config[123].node.download_status[
-            13
-        ] = DownloadStatus.SuccessDownload
         app.config["chat"] = [{"chat_id": 123, "last_read_message_id": 5}]
-
         app.update_config(False)
-
-        self.assertEqual(
-            app.chat_download_config[123].last_read_message_id + 1,
-            app.config["chat"][0]["last_read_message_id"],
-        )
-        self.assertEqual(
-            [6, 7],
-            app.app_data["chat"][0]["ids_to_retry"],
-        )
+        self.assertEqual(app.config["chat"], [{"chat_id": 123, "last_read_message_id": 5}])
 
     @mock.patch("module.app.atomic_yaml")
     def test_update_config(self, persist):
@@ -55,10 +28,4 @@ class AppTestCase(unittest.TestCase):
         app.app_data_file = "data_test.yaml"
         app.config["chat"] = [{"chat_id": 123, "last_read_message_id": 0}]
         app.update_config()
-        self.assertEqual(
-            persist.call_args_list,
-            [
-                mock.call(module.app._yaml, app.app_data, "data_test.yaml"),
-                mock.call(module.app._yaml, app.config, "config_test.yaml"),
-            ],
-        )
+        persist.assert_called_once_with(module.app._yaml, app.config, "config_test.yaml")

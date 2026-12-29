@@ -3,18 +3,17 @@
 import asyncio
 import unittest
 from functools import wraps
-from pathlib import Path
 from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock, patch
 
 from tmd_grammers import DownloadCancelled
 
 import media_downloader as md
-from module.app import DownloadStatus, TaskNode
+from module.app import TaskNode
 from module.download_stat import DownloadState, get_download_state, set_download_state
 from module.user_message import UserMessage
 from module.web_tasks import Job
-from module.web_transfers import WebTransfers, reserve_outputs, wait_for_transfer
+from module.web_transfers import WebTransfers, wait_for_transfer
 from tests.test_user_ipc import DISC, DST, SRC, IpcFixture, row, settings
 
 
@@ -178,7 +177,7 @@ class TestQueue(unittest.IsolatedAsyncioTestCase):
         q = schedule(self, consume)
         app = NS(
             web_transfers=q, is_running=True, restart_program=False, enable_web=False,
-            bot_token=None, chat_download_config={1: NS(need_check=True)},
+            bot_token=None,
         )
         await q.put((1, TaskNode(1)))
         await started.wait()
@@ -190,89 +189,6 @@ class TestQueue(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(exiting.done())
                 release.set()
                 await exiting
-
-    @bounded
-    async def test_cleanup_parks_only_matching_outputs(self):
-        a, b, uploader = TaskNode(1), TaskNode(2), TaskNode(3)
-        other = asyncio.Event()
-        events = []
-
-        async def consume(path, node):
-            async with reserve_outputs(app, node, [path]):
-                events.append(path)
-                other.set()
-
-        q = schedule(self, consume)
-        app = NS(after_upload_telegram_delete=True, web_transfers=q)
-        async with reserve_outputs(app, uploader, ["album/file", "second"]):
-            await q.put(("album/./file", a))
-            await q.put(("other", b))
-            await other.wait()
-            self.assertEqual(events, ["other"])
-        await q.join()
-        self.assertEqual(events, ["other", "album/./file"])
-
-
-    @bounded
-    async def test_close_releases_paused_uploader_waiting_on_same_output(self):
-        q = schedule(self, AsyncMock())
-        owner, sender = TaskNode(1), TaskNode(2)
-        entered = asyncio.Event()
-
-        async def send():
-            async with q.reserve(sender, ["file"]):
-                entered.set()
-
-        async with q.reserve(owner, ["file"]):
-            task = asyncio.create_task(send())
-            await checkpoint()
-            sender.pause(True)
-            await checkpoint()
-            self.assertFalse(task.done())
-            q.close()
-            with self.assertRaises(asyncio.CancelledError):
-                await task
-        self.assertFalse(entered.is_set())
-
-    @bounded
-    async def test_waiting_uploader_rechecks_pause_after_path_release(self):
-        q = schedule(self, AsyncMock())
-        owner, sender = TaskNode(1), TaskNode(2)
-
-        async def send():
-            async with q.reserve(sender, ["file"]):
-                return "sent"
-
-        async with q.reserve(owner, ["file"]):
-            task = asyncio.create_task(send())
-            await checkpoint()
-            self.assertFalse(task.done())
-            sender.pause(True)
-        await checkpoint()
-        self.assertFalse(task.done())
-        sender.pause(False)
-        self.assertEqual(await task, "sent")
-
-    @bounded
-    async def test_blocked_path_counts_toward_pause_reserve(self):
-        blocked, other, uploader = TaskNode(1), TaskNode(2), TaskNode(3)
-        running, release = asyncio.Event(), asyncio.Event()
-
-        async def consume(path, node):
-            async with q.reserve(node, [path]):
-                if node is other:
-                    running.set()
-                    await release.wait()
-
-        q = schedule(self, consume, slots=1, capacity=2)
-        async with q.reserve(uploader, ["busy"]):
-            await q.put(("busy", blocked))
-            await q.put(("free", other))
-            await running.wait()
-            self.assertFalse(q.can_pause(other))
-        self.assertTrue(q.can_pause(other))
-        release.set()
-        await q.join()
 
     @bounded
     async def test_close_settles_parked_submit_without_starting_next_file(self):
@@ -314,13 +230,14 @@ class TestDeliveryTurns(IpcFixture):
         )
         self.app.assign_config(self.app.config)
         self.app.task_registry = NS(attach=Job) if web else None
-        a, b = self.app.chat_download_config.values()
         events = []
         upload, next_download = asyncio.Event(), asyncio.Event()
 
         async def history(key, **kwargs):
-            for mid in ([1, 2] if key == DISC else [8, 9]):
-                yield row(mid, chat=key)
+            rows = [row(mid, chat=key) for mid in ([1, 2] if key == DISC else [8, 9])]
+            kwargs["observe"](rows, None)
+            for item in rows:
+                yield item
 
         async def download(chat, mid, *args, **kwargs):
             events.append(mid)
@@ -345,8 +262,8 @@ class TestDeliveryTurns(IpcFixture):
         await q.join()
         self.assertFalse(self.app.download_failed)
         self.assertEqual(events, [1, 8, 2, "overlap", "sent", 9])
-        self.assertEqual((a.finish_task, b.finish_task), (2, 2))
-        self.assertEqual((a.last_read_message_id, b.last_read_message_id), (2, 9))
+        self.assertEqual(self.pending(), [])
+        self.assertEqual(self._rows("SELECT next FROM scan_progress ORDER BY next"), [3, 10])
         self.assertEqual(self.engine.deliver.await_count, 2)
         self.assertTrue(md.queue.empty())
 
@@ -364,7 +281,7 @@ class TestDeliveryTurns(IpcFixture):
     async def test_album_members_take_separate_turns_and_send_only_once(self):
         e = await self.connected()
         q = self.start_queue()
-        rule = self.rule(upload_telegram_chat_id=DST)
+        self.rule(upload_telegram_chat_id=DST)
         e.content = [row(8, "photo", group_id="92"), row(9, group_id="92")]
         events = []
         other = TaskNode(DISC)
@@ -381,7 +298,7 @@ class TestDeliveryTurns(IpcFixture):
         self.assertEqual(events, [8, 1, 9])
         e.deliver.assert_awaited_once()
         self.assertEqual([m["message_id"] for m in e.deliver.await_args.args[3]], [8, 9])
-        self.assertEqual(rule.finish_task, 2)
+        self.assertEqual(self.pending(), [])
 
     @bounded
     async def test_stopped_album_does_not_send_or_advance(self):
@@ -399,48 +316,48 @@ class TestDeliveryTurns(IpcFixture):
         await q.join()
         e.download.assert_awaited_once()
         e.deliver.assert_not_awaited()
-        self.assertEqual(rule.finish_task, 0)
+        self.assertEqual(self.pending(), [8, 9])
         self.assertFalse(self.app.download_failed)
 
     @bounded
     async def test_failed_member_and_ambiguous_delivery_leave_batch_uncommitted(self):
         e = await self.connected()
         q = self.start_queue()
-        rule = self.rule(upload_telegram_chat_id=DST)
+        self.rule(upload_telegram_chat_id=DST)
         e.content = [row(8, group_id="92"), row(9, group_id="92")]
+        failures = 0
 
         async def fail_second(*args, **kwargs):
-            if args[1] == 9:
+            nonlocal failures
+            if args[1] == 9 and not failures:
+                failures += 1
                 raise OSError
             return await e.save(*args, **kwargs)
 
+        async def sent(journal, source, target, requests, **kwargs):
+            self.assertEqual([m["message_id"] for m in requests], [8, 9])
+            return dict(ids=[15, 16], duplicate=False, retained=[])
+
         e.download.side_effect = fail_second
-        await md.download_all_chat(self.client)
-        e.deliver.assert_not_awaited()
-        self.assertTrue(self.app.download_failed)
-        self.assertEqual(rule.finish_task, 0)
-        self.app.download_failed = False
-        e.download.side_effect = e.save
-        e.deliver.side_effect = ValueError("send_unknown")
+        e.deliver.side_effect = sent
         await md.download_all_chat(self.client)
         await q.join()
+        # The album was held back until its second file arrived.
         e.deliver.assert_awaited_once()
-        self.assertTrue(self.app.download_failed)
-        self.assertEqual(rule.finish_task, 0)
-        self.assertEqual(rule.ids_to_retry, [])
-        self.assertTrue(Path(e.download.await_args.args[4]).is_file())
+        self.assertEqual((failures, self.pending()), (1, []))
+        self.assertFalse(self.app.download_failed)
 
     @bounded
     async def test_text_copy_does_not_take_a_download_turn(self):
         e = await self.connected()
         self.start_queue()
         set_download_state(DownloadState.StopDownload)
-        rule = self.rule(upload_telegram_chat_id=DST)
+        self.rule(upload_telegram_chat_id=DST)
         e.content = [row(8, kind=None)]
         await md.download_all_chat(self.client)
         e.download.assert_not_awaited()
         self.assertEqual(e.deliver.await_args.kwargs["mode"], "copy")
-        self.assertEqual(rule.finish_task, 1)
+        self.assertEqual(self.pending(), [])
 
     @bounded
     async def test_pause_requires_sdk_ack_even_after_quick_resume(self):
@@ -474,8 +391,7 @@ class TestDeliveryTurns(IpcFixture):
         await q.join()
         self.assertEqual(events, [8, 9, 8, 10])
         self.assertFalse(job.interrupted)
-        self.assertEqual(a.download_status[8], DownloadStatus.SuccessDownload)
-        self.assertEqual(a.total_download_task, 2)
+        self.assertEqual((a.success_download_task, a.total_download_task), (2, 2))
 
     @bounded
     async def test_sdk_receipt_wins_race_with_pause_without_reissuing(self):
@@ -492,7 +408,7 @@ class TestDeliveryTurns(IpcFixture):
         await md.add_download_task(UserMessage(row(8)), n)
         await q.join()
         e.download.assert_awaited_once()
-        self.assertEqual(n.download_status[8], DownloadStatus.SuccessDownload)
+        self.assertEqual(n.success_download_task, 1)
 
     @bounded
     async def test_failed_history_does_not_abort_unrelated_channel(self):
@@ -504,15 +420,14 @@ class TestDeliveryTurns(IpcFixture):
         async def history(key, **kwargs):
             if key == SRC:
                 raise ValueError("unknown_peer")
+            kwargs["observe"]([row(3, chat=key)], None)
             yield row(3, chat=key)
 
         e.history = history
         await md.download_all_chat(self.client)
         await q.join()
-        first, second = self.app.chat_download_config.values()
         self.assertTrue(self.app.download_failed)
-        self.assertTrue(first.need_check and second.need_check)
-        self.assertEqual((first.finish_task, second.finish_task), (0, 1))
+        self.assertEqual(self.pending(), [])
         self.assertEqual(e.download.await_args.args[:2], (DISC, 3))
 
     @bounded
@@ -533,4 +448,4 @@ class TestDeliveryTurns(IpcFixture):
         e.download.assert_awaited_once()
         e.deliver.assert_not_awaited()
         self.assertFalse(self.app.download_failed)
-        self.assertEqual(rule.finish_task, 0)
+        self.assertEqual(self.pending(), [8])

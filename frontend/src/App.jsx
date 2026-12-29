@@ -25,6 +25,9 @@ import './interactions.css';
 import './live.css';
 import './language.css';
 const appRoot = document.getElementById('app');
+// The launch ticket is never a route, a query parameter or a stored password.
+let launchTicket = location.hash.match(/^#setup\/([\w-]{43})$/)?.[1];
+if (location.hash.startsWith('#setup/')) history.replaceState(null, '', location.pathname);
 const first = appRoot.dataset.start || 'login';
 const parseRoute = () => {
   const [page, child] = location.hash.slice(1).split('/');
@@ -50,6 +53,7 @@ function App() {
     [draft, change] = useState(null),
     [attempted, ask] = useState(false),
     [available, setAvailable] = useState(false),
+    [passwordMode, setPasswordMode] = useState(launchTicket ? 'setup' : 'unlock'),
     [busy, setBusy] = useState(false),
     [quick, openQuick] = useState(false),
     [wake, setWake] = useState(0),
@@ -158,17 +162,33 @@ function App() {
   }
   async function bootstrap(password, notice) {
     await perform(async () => {
-      const info = await api(
-        password === undefined ? 'session' : 'unlock',
-        password === undefined ? undefined : { password },
-      );
+      let info;
+      try {
+        if (password === undefined) {
+          info = await api('session');
+          if (launchTicket && !info.authenticated && !info.setup)
+            info = await api('setup', { ticket: launchTicket });
+          launchTicket = undefined;
+        } else {
+          info = await api(passwordMode === 'setup' ? 'setup' : 'unlock', { password });
+        }
+      } catch (e) {
+        if (e.message === 'setup_expired') {
+          launchTicket = undefined;
+          setPasswordMode('unlock');
+          setAvailable(true);
+        }
+        throw e;
+      }
       if (!info.authenticated) {
+        setPasswordMode(info.setup ? 'setup' : info.setupPending ? 'pending' : 'unlock');
         setAvailable(true);
         if (notice) showError(notice);
         return;
       }
       setAvailable(false);
       const [s, c] = await Promise.all([api('state'), api('settings')]);
+      setPasswordMode('unlock');
       setAvailable(true);
       if (password !== undefined) qr.reset();
       updateState(s);
@@ -371,7 +391,15 @@ function App() {
     if (route.page !== 'login') document.querySelector('main h1')?.focus({ preventScroll: true });
   }, [route.page, route.child, !!config]);
   if (!settings || !state)
-    return <Unlock {...{ busy, available, feedback }} retry={() => bootstrap()} unlock={bootstrap} />;
+    return (
+      <Unlock
+        key={!available && feedback ? 'reconnect' : passwordMode}
+        {...{ busy, available, feedback, passwordMode }}
+        retry={() => bootstrap()}
+        unlock={bootstrap}
+        clearError={() => showError('')}
+      />
+    );
   const prefs = route.page === 'settings';
   const navProps = {
     route: prefs ? 'settings/' + route.child : route.child,

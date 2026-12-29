@@ -62,7 +62,7 @@ docker compose stop
 docker compose start
 ```
 
-三条命令分别用于查看状态、停止和再次启动，按需选一条。首次生成的配置和进度在 `settings/`。重启会继续使用这些文件。遇到已有数据却缺少配置的提示时，请先找回原配置。
+三条命令分别用于查看状态、停止和再次启动，按需选一条。首次生成的配置在 `settings/`。3.0.2 及更早版本的进度也在这里，之后的版本保存在 `sessions` 卷的 `user-v2.db`。重启会继续使用这些文件。遇到已有数据却缺少配置的提示时，请先找回原配置。
 
 ## 可选 · 从完整源码构建
 
@@ -76,7 +76,7 @@ docker compose --project-directory . -f docker/quick.yaml logs --tail=60 telegra
 ## 已有安装 · 保留原来的数据
 
 - **先用原 Compose 命令停机并备份**。保留目录、项目名、原有 `-f` 参数、挂载和 `TMD_CONFIG_DIR`。不要为了使用快速启动而换目录或另建一份配置。不要执行 `docker compose down -v`，它会删除项目卷。只运行一个写入这些数据的实例。
-- 同时保留配置和进度、`/state` 的用户授权与恢复记录、`/keys` 中配对的密钥、`/app/sessions` 中的 Bot 会话与任务记录，以及 `downloads/` 和隐藏的 `.tdl-*` 文件。重建后若要求重新登录，先检查原卷是否仍挂在对应位置。
+- 同时保留配置和进度、`/state` 的用户授权与恢复记录、`/keys` 中配对的密钥、`/app/sessions` 中的 Bot 会话、任务记录和 3.0.2 之后版本的进度，以及 `downloads/` 和隐藏的 `.tdl-*` 文件。重建后若要求重新登录，先检查原卷是否仍挂在对应位置。
 - **从 3.0.0 升级**时，保留原 Compose 的 `network_mode: host` 和端口设置，仅将 `image:` 更新为 `tangyoha/telegram_media_downloader:3.0.2`。在原项目中执行 `docker compose pull` 和 `docker compose up -d --no-build`。2.x 用户先按[升级指南](https://github.com/tangyoha/telegram_media_downloader/wiki/Upgrade-3.0)迁移。
 - 3.0.2 源码中的 `docker-compose.yaml`（Bridge）和 `docker/host.yaml`（Host）仍使用已有的两个单文件挂载，独立的 Host 方案在项目根目录使用 `docker compose --project-directory . -f docker/host.yaml`。已有目录挂载的用户请保留原来的自定义配置。单文件写入中断后请保留 `/state` 内的恢复记录。
 - 如果下载目录既不支持禁止覆盖的原子改名，也不支持硬链接，先停机、备份并迁移已有文件及断点，再考虑对应的命名卷配置。完整源码在原基础文件后追加 `-f docker/media.yaml`。单文件安装见[恢复指南](https://github.com/tangyoha/telegram_media_downloader/wiki/Recovery)，此后每条命令都要使用相同组合。旧文件不会自动迁移到命名卷。

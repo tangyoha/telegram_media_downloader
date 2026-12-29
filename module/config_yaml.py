@@ -122,6 +122,7 @@ def chat_rules(config):
         "end_message_id",
         "limit",
         "upload_telegram_chat_id",
+        "skip_message_ids",
     )
     if peer is None:
         if any(name in config for name in scoped) or config.get("download_filter"):
@@ -147,9 +148,9 @@ def chat_rules(config):
     return [row]
 
 
-def retry_ids(value):
+def retry_ids(value: object, name: str = "ids_to_retry") -> set[int]:
     if not isinstance(value, list) or any(
         type(k) is not int or not 0 < k < 2**31 for k in value
     ):
-        raise ConfigError("ids_to_retry must list positive message IDs")
+        raise ConfigError(f"{name} must list positive message IDs")
     return set(value)

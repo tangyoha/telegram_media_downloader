@@ -31,6 +31,19 @@ export function useMedia(query) {
   return match;
 }
 export const actionIcon = { pause: Pause, resume: Play, retry: RotateCw };
+// Keep the extension and the end of the stem together while retaining the
+// complete, selectable filename. Nested spans must not introduce whitespace.
+export function FileName({ name }) {
+  const tail = name.match(/[\p{L}\p{N}_-]{0,5}\.[a-zA-Z0-9]{1,10}$/u);
+  if (!tail) return name;
+  return (
+    <span className="wrap-filename">
+      {name.slice(0, tail.index)}
+      <span>{tail[0]}</span>
+    </span>
+  );
+}
+
 export function JobName({ job: j }) {
   const {
     t,
@@ -59,6 +72,7 @@ export function Status({ job: j }) {
     jobs: { status },
   } = useI18n();
 
+  const state = j.state === 'done' && j.pendingRetry > 0 ? 'waiting' : j.state;
   const Icon = {
     active: { listen: Radio, forward: Forward, download: ArrowDown }[j.kind],
     waiting: Clock3,
@@ -66,9 +80,9 @@ export function Status({ job: j }) {
     done: Check,
     failure: CircleAlert,
     stopped: CircleStop,
-  }[j.state];
+  }[state];
   return (
-    <span className={'status ' + j.state + ' ' + j.kind}>
+    <span className={'status ' + state + ' ' + j.kind}>
       <Icon aria-hidden="true" size={14} />
       {status(j)}
     </span>

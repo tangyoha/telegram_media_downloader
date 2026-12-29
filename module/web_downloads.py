@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import sqlite3
+from collections.abc import Iterable
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -18,6 +19,7 @@ from module.config_yaml import ConfigError, peer_key
 from module.download_stat import DownloadState, get_download_state
 from module.web_login import WebError
 from module.web_settings import peer
+from module.forum_topics import archive_spec, valid_archive
 
 
 def digest(value):
@@ -38,14 +40,19 @@ def _path(name):
     return (os.path.normcase(str(path)), os.path.normcase(str(path.resolve())))
 
 
-def _policy(app):
+def _policy(app, archive=None):
+    # A Web task can already use a newly saved archive while the running
+    # process still has the previous global defaults.
+    order = archive["order"] if archive else getattr(app, "file_path_prefix", None)
     return digest(
         [
             _path(getattr(app, "save_path", ".")),
+            # Preserve pre-topic recovery digests for unchanged installations.
+            *([(archive or archive_spec(app))["mode"]] if order and "topic" in order else []),
+            order,
             *[
                 getattr(app, name, None)
                 for name in (
-                    "file_path_prefix",
                     "file_name_prefix",
                     "file_name_prefix_split",
                     "date_format",
@@ -62,7 +69,11 @@ def _valid_request(spec):
     fields = {"kind", "peer", "msg", "end"}
     return (
         isinstance(spec, dict)
-        and set(spec) in (fields, fields | {"topic"})
+        and fields <= set(spec) <= fields | {"topic", "filter", "archive"}
+        and ("archive" not in spec or valid_archive(spec["archive"]))
+        and ("filter" not in spec or (
+            isinstance(spec["filter"], str) and 0 < len(spec["filter"]) <= 2048
+        ))
         and spec["kind"] == "download"
         and peer(spec["peer"]) == spec["peer"]
         and all(type(spec[k]) is int and 0 < spec[k] < 2**31 for k in ("msg", "end"))
@@ -224,7 +235,7 @@ class WebDownloads:
                     """UPDATE web_downloads SET policy=?,tries=?,paused=0,global_pause=?,
                        source=NULL,output=NULL,blocked=NULL WHERE owner=? AND token=?""",
                     (
-                        _policy(self.app),
+                        _policy(self.app, spec.get("archive")),
                         tries,
                         int(get_download_state() == DownloadState.StopDownload),
                         self.owner,
@@ -247,7 +258,7 @@ class WebDownloads:
                     self.owner,
                     json.dumps(spec, sort_keys=True),
                     task_fingerprint(spec),
-                    _policy(self.app),
+                    _policy(self.app, spec.get("archive")),
                     tries,
                     int(paused),
                 ),
@@ -268,7 +279,9 @@ class WebDownloads:
             if changed.rowcount != 1:
                 raise WebError("task_changed", 409)
 
-    def set_pause(self, paused, snapshots, *, token=None):
+    def set_pause(
+        self, paused: bool, snapshots: Iterable[tuple[int, int, int]], *, token: int | None = None
+    ) -> None:
         """Commit the control and its display snapshot together, before pausing the worker."""
         with self._write():
             if token is None:
@@ -335,9 +348,10 @@ class WebDownloads:
                 total,
             ) in rows:
                 try:
+                    # A filter and an archive fit in this. Larger rows are not ours.
                     spec = (
                         json.loads(raw)
-                        if isinstance(raw, str) and len(raw) <= 512
+                        if isinstance(raw, str) and len(raw) <= 26000
                         else None
                     )
                     valid = (
@@ -361,8 +375,12 @@ class WebDownloads:
                     logger.warning("Ignored invalid local Web download record")
                     self._delete(token)
                     continue
+                # v3.0.2 requests have no archive. Give them the default one, so
+                # that the same request finds this task again.
+                if "archive" not in spec:
+                    spec["archive"] = archive_spec(self.app)
                 fingerprint = task_fingerprint(spec)
-                if not self.local or saved != policy:
+                if not self.local or saved not in (policy, _policy(self.app, spec["archive"])):
                     blocked = "recovery_changed"
                 # Older workers could persist several spellings of one route.
                 # Coalesce before starting producers or updating the unique index.
@@ -392,10 +410,10 @@ class WebDownloads:
                     else:
                         capacity -= 1
                 self.db.execute(
-                    """UPDATE web_downloads SET fingerprint=?,paused=?,global_pause=0,
+                    """UPDATE web_downloads SET spec=?,fingerprint=?,paused=?,global_pause=0,
                        blocked=?,tries=? WHERE owner=? AND token=?""",
-                    (fingerprint, int(pending.paused), pending.blocked, pending.tries,
-                     self.owner, pending.token),
+                    (json.dumps(pending.spec, sort_keys=True), fingerprint,
+                     int(pending.paused), pending.blocked, pending.tries, self.owner, pending.token),
                 )
             keys = self.db.execute(
                 "SELECT request_key,token FROM web_download_keys WHERE owner=? ORDER BY rowid",

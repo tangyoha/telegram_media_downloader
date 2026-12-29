@@ -50,17 +50,11 @@ class HistoryTests(IpcFixture):
         await md.download_all_chat(self.client)
         await asyncio.wait_for(queue.join(), 5)
         self.app.update_config()
-        self.assertEqual(
-            sorted(c.args[1] for c in self.engine.download.await_args_list),
-            [8, 9, 10, 11],
-        )
-        self.assertEqual(self.app.chat_download_config[SRC].ids_to_retry, [])
-        self.assertEqual(
-            config_yaml().load(config.read_text(encoding="utf8"))["chat"][0][
-                "last_read_message_id"
-            ],
-            12,
-        )
+        self.assertCountEqual(self.downloaded(), [8, 9, 10, 11])
+        self.assertEqual((self.pending(), self.position()), ([], 12))
+        row_on_disk = config_yaml().load(config.read_text(encoding="utf8"))["chat"][0]
+        self.assertEqual(row_on_disk["last_read_message_id"], 8)
+        self.assertNotIn("ids_to_retry", row_on_disk)
 
     def test_format_compatibility(self):
         for allow, name, mime, wanted in [
@@ -138,6 +132,7 @@ class HistoryTests(IpcFixture):
             if chat == SRC:
                 entered.set()
                 await go.wait()
+                kw["observe"]([row(8, chat=SRC)], None)
                 yield row(8, chat=SRC)
             else:
                 await go.wait()
@@ -214,7 +209,7 @@ class HistoryTests(IpcFixture):
             ready.put_nowait(True)
             await tick.get()
 
-        async def check(client, chat, node):
+        async def check(client, node):
             calls.append(node)
             if node is first:
                 started.set()

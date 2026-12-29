@@ -18,7 +18,9 @@ import {
 import { Combo, IconButton } from './Controls';
 import { NewTask } from './JobDialogs';
 import Details from './Details';
-import { actionFor, pendingVerification } from './jobs';
+import { HistoryButton } from './DownloadHistory';
+import { resultCount } from './historyData';
+import { actionFor, onlySkipped, pendingVerification } from './jobs';
 import { useI18n } from './I18n';
 import { useMedia, Sheet, FileArt, Track, QuickAction, JobName } from './Parts';
 import { Pocket, Speed, Snapshot, Filters, statusKeys } from './Activity';
@@ -27,7 +29,7 @@ const empty = { query: '', source: 'all', status: 'all' };
 function Info({ job: j, restored }) {
   const {
     t,
-    describe,
+    describeJob,
     jobs: { status, pair, deliveryLabel, when, bytes, speed, stateLabels, percent, remaining },
   } = useI18n();
 
@@ -52,12 +54,36 @@ function Info({ job: j, restored }) {
         <span className="progress-cell fail-info">
           <span className="inline-value">
             <CircleAlert size={14} />
-            {describe(j.error)}
+            {j.error === 'configured_peer_changed'
+              ? t('records.checkRoute')
+              : describeJob(j)}
           </span>
-          <span>{f ? pair(j) : t('tasks.forwarded', { n: j.done })}</span>
+          <span>
+            {j.pendingRetry > 0
+              ? `${t('records.pendingRetry', { n: j.pendingRetry })} · ${j.pendingIds.map((id) => '#' + id).join(', ')}`
+              : f
+                ? pair(j)
+                : t('tasks.forwarded', { n: j.done })}
+          </span>
         </span>
         <span className="pace">
           <b>{j.actions.includes('retry') ? t('tasks.retryable') : status(j)}</b>
+        </span>
+      </>
+    );
+  if (j.state === 'done' && j.pendingRetry > 0)
+    return (
+      <>
+        <span className="progress-cell">
+          <span className="inline-value">
+            <CircleAlert size={14} />
+            {status(j)}
+          </span>
+          {f && j.results && <span>{t('records.processed', { n: resultCount(j.results) })}</span>}
+          {!f && <span>{t('tasks.forwarded', { n: j.done })}</span>}
+        </span>
+        <span className="pace">
+          <b>{f ? t('records.saved') + ' · ' + (j.results?.saved ?? j.completed) : deliveryLabel(j)}</b>
         </span>
       </>
     );
@@ -74,21 +100,39 @@ function Info({ job: j, restored }) {
         </span>
       </>
     );
-  if (j.state === 'done')
+  if (j.state === 'done' && j.results && j.history)
     return (
       <>
         <span className="progress-cell">
           <span className="inline-value done-label">
             <CheckCircle2 size={14} />
-            {t('tasks.complete')}
+            {t('records.processed', { n: resultCount(j.results) })}
           </span>
-          <span>{j.total > 0 ? bytes(j.total) : pair(j)}</span>
+          <span>{t('records.saved')} · {j.results.saved}</span>
+        </span>
+        <span className="pace">
+          <b>{t('state.done')}</b>
+          <span>{t('records.filtered')} · {j.results.filtered}</span>
+        </span>
+      </>
+    );
+  if (j.state === 'done') {
+    const skipped = onlySkipped(j);
+    return (
+      <>
+        <span className="progress-cell">
+          <span className="inline-value done-label">
+            <CheckCircle2 size={14} />
+            {skipped ? pair(j) : t('tasks.complete')}
+          </span>
+          {!skipped && <span>{j.total > 0 ? bytes(j.total) : pair(j)}</span>}
         </span>
         <span className="pace">
           <b>{t('state.done')}</b>
         </span>
       </>
     );
+  }
   if (pendingVerification(j))
     return (
       <>
@@ -138,7 +182,7 @@ function Info({ job: j, restored }) {
 function TaskRow({ job: j, change, blocked, selected, choose }) {
   const {
     t,
-    describe,
+    describeJob,
     jobs: { status, pair, deliveryLabel, title, sourceLabels, speed, kindLabels, progressNote },
   } = useI18n();
 
@@ -149,7 +193,7 @@ function TaskRow({ job: j, change, blocked, selected, choose }) {
     status(j),
     origin,
     isFile ? j.channel + (j.msg ? ' #' + j.msg : '') : deliveryLabel(j),
-    isFile ? describe(j.error) || pair(j) : t('tasks.forwarded', { n: j.done }),
+    isFile ? describeJob(j) || pair(j) : t('tasks.forwarded', { n: j.done }),
     note,
     isFile && j.state === 'active' && !note ? speed(j.rate) : null,
   ]
@@ -310,7 +354,7 @@ export default function Tasks({
   } = useI18n();
 
   const [sel, select] = useState(null),
-    [create, add] = useState(false),
+    [create, add] = useState(null),
     [filter, setFilter] = useState(empty),
     [folded, fold] = useState([]),
     [expanded, reveal] = useState(false),
@@ -452,13 +496,13 @@ export default function Tasks({
     return true;
   }
   async function submit(body) {
-    if (await dispatch(body, { create: true })) add(false);
+    if (await dispatch(body, { create: true })) add(null);
   }
-  const openNew = () => {
-    if (!ready) return;
+  const openNew = (prefill) => {
+    if (!ready && !prefill) return;
     clearError();
     notify('');
-    add(true);
+    add({ prefill });
   };
   const caption = {
     all: t('tasks.title'),
@@ -480,6 +524,7 @@ export default function Tasks({
     <Details
       key={job.id}
       {...{ job, change, held, close, mobile, ready, busy, clearError }}
+      onPrefill={openNew}
       feedback={feedback || (mobile && syncMessage)}
       proxy={() => {
         close();
@@ -542,7 +587,7 @@ export default function Tasks({
             )}
             <button
               className="btn primary create-button"
-              onClick={openNew}
+              onClick={() => openNew()}
               disabled={!ready}
               aria-label={t('tasks.new')}
             >
@@ -624,7 +669,7 @@ export default function Tasks({
               <Inbox size={34} />
               <h2>{hasCriteria ? t('tasks.noMatches') : t('tasks.empty')}</h2>
               <p>{hasCriteria ? t('tasks.noMatchesHint') : t('tasks.emptyHint')}</p>
-              <button className="btn plain" onClick={hasCriteria ? clear : openNew}>
+              <button className="btn plain" onClick={hasCriteria ? clear : () => openNew()}>
                 {hasCriteria ? t('tasks.clearAll') : t('tasks.new')}
               </button>
             </div>
@@ -635,6 +680,9 @@ export default function Tasks({
             <span>{t('tasks.showing', { n: list.length })}</span>
             <span>{ready ? t('tasks.synced') : t('tasks.syncing')}</span>
           </div>
+          {downloadView && (engine.history || jobs.some((j) => j.history)) && (
+            <HistoryButton ready={ready} jobs={jobs} />
+          )}
           {compact && downloadView && <Pocket engine={engine} toggle={toggle} open={openSummary} />}
         </footer>
       </div>
@@ -682,10 +730,11 @@ export default function Tasks({
       {create && (
         <NewTask
           initial={kind}
+          prefill={create.prefill}
           settings={settings}
           close={() => {
             if (!busy) {
-              add(false);
+              add(null);
               clearError();
             }
           }}

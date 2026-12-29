@@ -52,11 +52,18 @@ function translations(language) {
   }
   function describe(code) {
     if (!code) return '';
+    if (code === 'album_incomplete') return t('error.album_incomplete_no_ids');
     if (typeof code !== 'string' || !/^[a-z_0-9]{1,48}$/.test(code)) return t('error.generic');
     const key = 'error.' + code;
     return Object.hasOwn(en, key) ? t(key) : t('error.unknown', { code });
   }
-  return { language, locale, t, describe, jobs: jobText(t, locale), settingsText: settingsText(t) };
+  function describeJob(job) {
+    const missing = job.missingAlbumIds;
+    if (job.error === 'album_incomplete' && Array.isArray(missing) && missing.length)
+      return t('error.album_incomplete', { ids: missing.map((id) => '#' + id).join(', ') });
+    return describe(job.error);
+  }
+  return { language, locale, t, describe, describeJob, jobs: jobText(t, locale), settingsText: settingsText(t) };
 }
 
 export function LanguageProvider({ children }) {

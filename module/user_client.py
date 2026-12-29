@@ -4,13 +4,14 @@ import os
 import re
 import sys
 import time
+from collections.abc import Callable, Iterable
 from pathlib import Path
 
 from loguru import logger
 
 from module.app import DownloadStatus
 from module.mounted_yaml import RecoveryError
-from module.language import DELIVERY_CONFLICT, _t
+from module.language import DELIVERY_CONFLICT, DELIVERY_REVIEW, _t
 from module.config_yaml import ConfigError, local_proxy, runtime_peer
 from module.engine_contract import ENGINE_VERSION, matches_engine
 from module.download_stat import (
@@ -20,6 +21,13 @@ from module.download_stat import (
     record_download_progress,
 )
 from module.user_message import Chat, UserMessage, SUPPORTED
+
+
+# Receives a whole verified page and the ID that history continues from.
+PageObserver = Callable[[list[UserMessage], "int | None"], None]
+
+
+_MESSAGE_ID_ERRORS = ("message_ids_empty", "message_id_invalid")
 
 
 def engine_proxy(proxy):
@@ -44,14 +52,19 @@ def operator_can_access(peer_id, caller, owner):
     )
 
 
+class Unfinished(ValueError):
+    """A task ended with messages left over. Its text is a code from user_problem()."""
+
+
 def user_problem(exc):
     """Do not format library exceptions that may contain private data."""
-    if isinstance(exc, (StartupError, ConfigError, RecoveryError)):
+    if isinstance(exc, (StartupError, ConfigError, RecoveryError, Unfinished)):
         return str(exc)
-    if (
-        type(exc).__module__.startswith("tmd_grammers.") or type(exc) is ValueError
-    ) and re.fullmatch(r"[a-z][a-z_]{1,55}", str(exc)):
-        return str(exc)
+    sdk_error = type(exc).__module__.startswith("tmd_grammers.")
+    if sdk_error or isinstance(exc, ValueError):
+        code = str(exc)
+        if (sdk_error and code == "sha256_mismatch") or re.fullmatch(r"[a-z][a-z_]{1,55}", code):
+            return code
     return type(exc).__name__
 
 
@@ -60,6 +73,8 @@ def delivery_feedback(exc):
     code = user_problem(exc)
     if code == "operation_payload_mismatch":
         return f"({code}) {_t(DELIVERY_CONFLICT)}"
+    if code == "send_review":
+        return f"({code}) {_t(DELIVERY_REVIEW)}"
     return f"({code})"
 
 
@@ -100,6 +115,7 @@ class RustUserClient:
                     "Old media_downloader.session found. Stop the old client, back up and move its user session files, then sign in with Rust."
                 )
         Journal, UserClient, UserError, _ = _sdk()
+        self._user_error = UserError
         proxy = engine_proxy(app.proxy)
         self.journal = Journal(Path(app.session_file_path) / "user-v2.db")
         try:
@@ -143,7 +159,8 @@ class RustUserClient:
             if not matches_engine(status, app.telegram_schedule):
                 raise StartupError("Unexpected Rust download engine. Check the installed wheel.")
             self.journal.bind(me.id, self.engine.binding)
-            self.me = me
+            await self.engine.recover_tickets(self.journal)
+            self.me, self.app.account_id = me, me.id
             self.is_connected = True
             count = sum(1 for _ in self.journal.unresolved())
             if count:
@@ -209,10 +226,15 @@ class RustUserClient:
             return chat_id
         return (await self.get_chat(chat_id)).id
 
-    async def configured_chat(self, key, purpose):
+    async def configured_chat(
+        self, key: int | str, purpose: str, *, topic_source: int | None = None
+    ) -> Chat:
         """A reassigned username must not inherit an operator grant or a cursor."""
         key = runtime_peer(key)
         chat = await self.get_chat(key)
+        # A stale picker must not establish the first pin for the new owner.
+        if topic_source is not None and (chat.id != topic_source or not chat.is_forum):
+            raise ValueError("topic_source_changed")
         if type(key) is not str or key.lstrip("-").isdigit():
             return chat
         selector = hashlib.sha256(
@@ -233,31 +255,82 @@ class RustUserClient:
                 raise ValueError("configured_peer_changed")
         return chat
 
-    async def get_messages(self, chat_id, message_ids):
-        single = isinstance(message_ids, int)
-        chat_id = await self._pin(chat_id)
-        identifiers = [message_ids] if single else list(message_ids)
-        result = []
-        # A large retry set must not become a single IPC frame.
-        for pos in range(0, len(identifiers), 128):
-            rows = await self.engine.messages(chat_id, identifiers[pos : pos + 128])
-            result.extend(UserMessage(row) for row in rows if row is not None)
-        if any(row.chat.id != chat_id for row in result):
+    def missing_read(self, exc: Exception, *, album: bool = False) -> bool:
+        """Recognize explicit source misses only at an idempotent read boundary."""
+        if not isinstance(exc, self._user_error):
+            return False
+        code = str(exc).lower()
+        return code in _MESSAGE_ID_ERRORS or code == "no_message" or (
+            album and code == "no_album"
+        )
+
+    async def _read_ids(self, chat_id: int, ids: list[int]) -> list[UserMessage]:
+        """Read what exists. One unusable ID must not hide the others."""
+        try:
+            rows = await self.engine.messages(chat_id, ids)
+        except self._user_error as exc:
+            if str(exc).lower() not in _MESSAGE_ID_ERRORS:
+                raise
+            if len(ids) == 1:
+                return []
+            mid = len(ids) // 2
+            return await self._read_ids(chat_id, ids[:mid]) + await self._read_ids(chat_id, ids[mid:])
+        messages = [UserMessage(row) for row in rows if row is not None]
+        if any(row.chat.id != chat_id for row in messages):
             raise ValueError("wrong_peer")
-        if single:
-            return result[0] if result else None
+        found = [row.id for row in messages]
+        if len(found) != len(set(found)) or not set(found).issubset(ids):
+            raise ValueError("source_changed")
+        return messages
+
+    async def get_messages(
+        self, chat_id: str | int, message_ids: int | Iterable[int]
+    ) -> UserMessage | list[UserMessage] | None:
+        chat_id = await self._pin(chat_id)
+        if isinstance(message_ids, int):
+            rows = await self.engine.messages(chat_id, [message_ids])
+            if not rows or rows[0] is None:
+                return None
+            message = UserMessage(rows[0])
+            if message.chat.id != chat_id:
+                raise ValueError("wrong_peer")
+            return message
+
+        identifiers = list(message_ids)
+        result = []
+        # Retain the caller's delivery boundary while admitting smaller SDK reads.
+        for pos in range(0, len(identifiers), 32):
+            result.extend(await self._read_ids(chat_id, identifiers[pos : pos + 32]))
         return result
 
-    async def history(self, chat_id, *, cursor=0, end=0, ascending=True, limit=0):
+    async def history(
+        self, chat_id, *, cursor=0, end=0, ascending=True, limit=0,
+        observe: PageObserver | None = None,
+    ):
+        """Yield rows in order. observe gets each whole page before its first row."""
         # Resolve a mutable username once, and pin subsequent pages to its id.
         peer = await self._pin(chat_id)
-        async for row in self.engine.history(
-            peer, cursor=cursor, end=end, ascending=ascending, limit=limit
-        ):
+
+        def decode(row):
             message = UserMessage(row)
             if message.chat.id != peer:
                 raise ValueError("wrong_peer")
-            yield message
+            return message
+
+        page: dict[int, UserMessage] = {}
+        options = {}
+        if observe is not None:
+            def received(rows, following):
+                page.clear()
+                page.update((row["id"], decode(row)) for row in rows)
+                observe(list(page.values()), following)
+
+            options["observe"] = received
+        async for row in self.engine.history(
+            peer, cursor=cursor, end=end, ascending=ascending, limit=limit, **options
+        ):
+            # Reuse the observed object: later steps attach a caption and receipt.
+            yield page.get(row["id"]) or decode(row)
 
     async def get_media_group(self, chat_id, message_id):
         chat_id = await self._pin(chat_id)
@@ -299,7 +372,7 @@ class RustUserClient:
             raise ValueError("invalid_user_download")
         import asyncio
         from tmd_grammers import DownloadCancelled
-        from module.web_transfers import current_gate, reserve_outputs, wait_for_transfer
+        from module.web_transfers import current_gate, wait_for_transfer
 
         gate = current_gate()
 
@@ -327,17 +400,16 @@ class RustUserClient:
             while True:
                 pausing = False
                 try:
-                    async with reserve_outputs(self.app, node, [path]):
-                        result = await self.engine.download(
-                            message.chat.id,
-                            message.id,
-                            media_id,
-                            size,
-                            path,
-                            progress=progress,
-                            cancelled=cancelled,
-                            paused=paused,
-                        )
+                    result = await self.engine.download(
+                        message.chat.id,
+                        message.id,
+                        media_id,
+                        size,
+                        path,
+                        progress=progress,
+                        cancelled=cancelled,
+                        paused=paused,
+                    )
                     break
                 except DownloadCancelled:
                     if not pausing or node.is_stop_transmission or not self.app.is_running:
