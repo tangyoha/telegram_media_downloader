@@ -110,7 +110,11 @@ export function topicSelection(expr) {
   const rest = model.rows.filter((r) => r.field !== 'topic_id');
   return {
     ids,
-    withIds: (value) => serialize(value.length ? [{ field: 'topic_id', op: '==', value }, ...rest] : rest),
+    // An unchanged choice keeps the original text.
+    withIds: (value) =>
+      value.join() === ids.join()
+        ? expr
+        : serialize(value.length ? [{ field: 'topic_id', op: '==', value }, ...rest] : rest),
   };
 }
 
