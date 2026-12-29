@@ -59,8 +59,7 @@ def folder_name(topic, title, mode):
         r"(?i)CON|PRN|AUX|NUL|(?:COM|LPT)[0-9¹²³]", base.split(".")[0].rstrip()
     ):
         base = "_" + base
-    # Earlier ID-only downloads did not leave a journal row. Keep those
-    # paths available to their own topics even when the directory is offline.
+    # A topic whose title is unknown uses this name without a journal row.
     if mode == "name" and (
         not re.fullmatch(r"topic_[1-9][0-9]{0,9}", base.casefold())
         or base.casefold() == fallback.casefold()
@@ -99,6 +98,8 @@ class ForumTopics:
             cache.popitem(last=False)
 
     def folder(self, chat, topic, title, mode, *, reserve):
+        if mode == "id":
+            return f"Topic_{topic}"
         if not self.current() or self.journal is None:
             if reserve:
                 raise ValueError("topic_folder_unavailable")
@@ -139,13 +140,6 @@ class ForumTopics:
                 ).fetchone()
                 if row:
                     preferred = row[0]
-                    if (
-                        not preferred
-                        or preferred.rstrip(". ") != preferred
-                        or validate_title(preferred) != preferred
-                        or taken(preferred)
-                    ):
-                        raise sqlite3.DatabaseError("invalid_topic_folder")
                 else:
                     marker = f" ({topic})"
                     base = preferred if preferred.endswith(marker) else preferred + marker

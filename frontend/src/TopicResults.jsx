@@ -6,7 +6,6 @@ import {
   Files,
   Filter,
   Folder,
-  FolderOpen,
   Hash,
   List,
 } from 'lucide-react';
@@ -26,7 +25,7 @@ export const resultIcons = {
 const TopicPalette = createContext(new Map());
 const colorsForHistory = createTopicColorCache();
 
-// The summary, result dialogs and archive share one job's color assignments.
+// The summary and result dialogs share one job's color assignments.
 export function TopicColors({ history, groups, children }) {
   const [colors, setColors] = useState(() => new Map());
   useLayoutEffect(() => {
@@ -37,38 +36,14 @@ export function TopicColors({ history, groups, children }) {
 
 const shown = 6;
 
-export function TopicSummary({ job, topics, open, browse, children }) {
+export function TopicSummary({ job, topics, open }) {
   const { t, locale } = useI18n();
   const colors = useContext(TopicPalette);
   const [expanded, expand] = useState(false);
   const groups = topics.data?.topics || [];
-  const grouped = job.archive?.order?.includes('topic');
   const label = t(job.range === 'one' ? 'topicDetails.topic' : 'topicDetails.distribution');
   return (
     <section className="tr-summary" aria-label={label}>
-      <div className="tr-links">
-        {children}
-        <button
-          className="tr-tree"
-          type="button"
-          aria-haspopup="dialog"
-          disabled={!!job.hideFileName}
-          onClick={browse}
-        >
-          <FolderOpen size={17} />
-          <span>{t('topicDetails.directory')}</span>
-          <small>
-            {t(
-              job.hideFileName
-                ? 'topicDetails.hidden'
-                : grouped
-                  ? 'topicDetails.grouped'
-                  : 'topicDetails.ungrouped',
-            )}
-          </small>
-          <ChevronRight size={16} />
-        </button>
-      </div>
       <div className="tr-heading">
         <h3>{label}</h3>
         <button type="button" aria-haspopup="dialog" onClick={() => open('all')}>

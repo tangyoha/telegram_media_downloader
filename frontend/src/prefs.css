@@ -153,7 +153,7 @@
 .prefs .section-stack > * + :is(.settings-section, .account-row) {
   border-top: 1px solid var(--line);
 }
-.prefs .section-stack > :is(.path-example, .note) {
+.prefs .section-stack > .note {
   margin-block: 4px 18px;
 }
 .prefs .settings-main .section-stack > .note {

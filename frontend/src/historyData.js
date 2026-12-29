@@ -140,25 +140,9 @@ export function formatTime(timestamp, locale) {
 }
 
 export function reasonLabel(reason, t) {
-  return [
-    'filter',
-    'type',
-    'format',
-    'scope',
-    'unsupported',
-    'exists',
-    'saved',
-    'failed',
-    'size',
-    'keyword',
-    'name',
-    'date',
-    'duration',
-    'topic',
-    'id',
-  ].includes(reason)
-    ? t('records.reason.' + reason)
-    : reason || '—';
+  const key = 'records.reason.' + reason;
+  const label = t(key);
+  return label === key ? reason || '—' : label;
 }
 
 export function csvLine(values) {

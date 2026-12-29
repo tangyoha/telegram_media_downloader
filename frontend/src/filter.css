@@ -16,9 +16,6 @@
 .df-top,
 .df-logic,
 .df-add,
-.df-trial summary,
-.df-tabs,
-.df-example button,
 .df-advanced label span {
   display: flex;
   align-items: center;
@@ -120,8 +117,7 @@
   display: block;
   font-weight: 550;
 }
-.df-presets small,
-.df-example small {
+.df-presets small {
   display: block;
   margin-top: 3px;
   font-size: 12px;
@@ -136,8 +132,7 @@
 .df-fields button > svg:first-child {
   color: var(--blue);
 }
-.df-presets i,
-.df-example i {
+.df-presets i {
   flex: none;
   width: 36px;
   height: 36px;
@@ -337,79 +332,6 @@
   border: 1px solid var(--field);
   border-radius: 10px;
 }
-.df-trial {
-  margin-top: 17px;
-  border-top: 1px solid var(--line);
-}
-.df-trial summary {
-  padding-top: 15px;
-  list-style: none;
-  cursor: pointer;
-  font-size: 13px;
-  font-weight: 550;
-}
-.df-trial summary::-webkit-details-marker {
-  display: none;
-}
-.df-trial summary > span {
-  margin-left: auto;
-  color: var(--green);
-  font-weight: 400;
-  text-align: right;
-}
-.df-trial[open] summary > svg,
-.df-example button[aria-expanded='true'] > svg {
-  transform: rotate(90deg);
-}
-.df-trial .note {
-  padding-top: 10px;
-}
-.df-tabs {
-  border-bottom: 1px solid var(--hair);
-  gap: 16px;
-}
-.df-tabs button {
-  font-size: 13px;
-  min-height: 40px;
-  color: var(--muted);
-  border-bottom: 2px solid transparent;
-}
-.df-tabs button[aria-pressed='true'] {
-  color: var(--blue);
-  border-color: var(--blue);
-}
-.df-example {
-  border-bottom: 1px solid var(--hair);
-}
-.df-example button {
-  width: 100%;
-  justify-content: flex-start;
-  text-align: left;
-  padding: 9px 0;
-  font-size: 14px;
-}
-.df-example button > span:last-of-type {
-  margin-left: auto;
-  color: var(--muted);
-  font-size: 12px;
-}
-.df-example .df-match {
-  color: var(--green) !important;
-}
-.df-breakdown {
-  padding: 10px 12px;
-  margin-bottom: 8px;
-  background: var(--soft);
-  font-size: 13px;
-  border-radius: 10px;
-  overflow-wrap: anywhere;
-}
-.df-breakdown p,
-.df-example button > span:last-of-type {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-}
 @media (hover: hover) and (pointer: fine) {
   .df-buttons button:hover,
   .df-template:hover,
@@ -418,8 +340,7 @@
     background: var(--wash);
     border-color: #a3c5ee;
   }
-  .df-title button:hover,
-  .df-example button:hover {
+  .df-title button:hover {
     color: var(--blue);
   }
 }
@@ -520,8 +441,7 @@
 }
 @media (max-width: 375px) {
   .df-template > svg:first-child,
-  .df-fields button > svg:first-child,
-  .df-example i {
+  .df-fields button > svg:first-child {
     display: none;
   }
   .df-template {

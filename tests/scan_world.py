@@ -136,6 +136,9 @@ class PagedEngine(Engine):
         ticket = args["ticket"]
         if op == "send_prepare":
             job = self._jobs[ticket] = args["job"]
+            # The worker rejects unknown fields.
+            fields = {"message_id", "random_id", "media_id", "size", "group_id", "edit_date", "text", "entities", "file"}
+            assert all(m.keys() == fields for m in job["members"])
             self.world.tickets[ticket] = dict(
                 ticket=ticket, operation_id=job["operation_id"], state="prepared", started=False
             )

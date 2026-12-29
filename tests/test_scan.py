@@ -20,8 +20,6 @@ from module.app import TaskNode
 from module.config_yaml import config_yaml
 from module.pipeline import Scan
 from module.progress import Progress, configured_progress
-from module.user_delivery import member
-from module.user_message import UserMessage
 from module.web_listeners import WebListeners
 from module.web_tasks import TaskRegistry
 from tests.scan_world import DST, ROUTES, SRC, Killed, ScanWorld, photo, row, settings, single
@@ -151,6 +149,30 @@ class SharedRules(ScanWorld):
         await finish(route)
         self.assertEqual(self.world.sent, [[10]])
 
+    @on("manual", rows=[photo(7, "sponsor"), photo(8, "clean"), single(9)])
+    async def test_advertisement_before_the_range_rejects_the_rest_of_its_album(self, route):
+        self.app.filter_advertisement_list = ["sponsor"]
+        await finish(route)
+        self.assertEqual(self.world.sent, [[9]])
+
+    # One album ends the first page, the other one the first round of a listener.
+    @on(*SAVED, "manual", rows=[photo(mid) if mid in (34, 35) else photo(mid, group="200") if mid in (104, 105)
+        else single(mid) for mid in range(8, 116)])
+    async def test_messages_keep_their_order_across_pages(self, route):
+        with patch.object(type(self.app.forward_limit_call), "wait", AsyncMock()):
+            await finish(route)
+        self.assertEqual(route.got(), [*range(8, 116 if route.persistent else 100)])
+
+    @on("upload", rows=[photo(8, protected=True), photo(9), row(10, None, protected=True),
+        row(11, "document", protected=True)])
+    async def test_protected_messages_are_not_downloaded_for_an_upload(self, route):
+        self.app.enable_download_txt = True
+        self.app.media_types = ["photo"]
+        await route.turn()
+        self.assertEqual((self.world.downloads, self.world.sent), ([9], [[9]]))
+        self.assertEqual(list(self.root.rglob("10.txt")), [])
+        self.assertEqual(self.pending(), [8, 10])
+
     @on(*SAVED, "manual", rows=[single(8), photo(9), photo(10), single(11)])
     async def test_failures_do_not_block_later_messages(self, route):
         def refuse(ids):
@@ -169,8 +191,9 @@ class SharedRules(ScanWorld):
         self.world.rows.append(photo(11))
         await route.turn()
         self.assertEqual(self.world.sent, [[8]])
+        self.world.rows.append(single(12))
         await route.turn()
-        self.assertEqual(self.world.sent, [[8], [9, 10, 11]])
+        self.assertEqual(self.world.sent, [[8], [9, 10, 11], [12]])
         self.assertEqual(self.pending(), [])
 
     @on(*FILTERED, rows=[photo(8, "allow", unsupported=True), photo(9), single(10, "allow")],
@@ -327,7 +350,7 @@ class ReviewProtection(ScanWorld):
         await self.assert_held(route)
         self.assertEqual(self.world.sent, [[8], [9], [10]])
 
-    @on("web", "upload", rows=[single(8), single(9)])
+    @on("web", "upload", rows=[single(8), single(9)], listener_mode="forward")
     async def test_owner_decides_after_checking_the_target(self, route):
         def command(*args):
             with (
@@ -348,6 +371,7 @@ class ReviewProtection(ScanWorld):
         command("--operation", arrived["operation"], "--confirmed", "5009")
         command("--operation", absent["operation"], "--verified-absent")
         self.world.after = lambda ids: None
+        self.world.rows = [single(8, "edited", edit_date=1700000000), single(9)]
         await route.restart()
         await finish(route, turns=2)
         self.assertEqual((self.world.sent, self.pending()), ([[8], [9], [8]], []))
@@ -366,25 +390,6 @@ class ReviewProtection(ScanWorld):
         await route.restart()
         await route.turn()
         self.assertEqual(self.world.sent, [[8], [9], [10]])
-
-    @on("web", rows=[single(8, "link", edit_date=1700000000, forward_digest="a" * 64, entities=[
-        dict(kind="text_link", offset=0, length=4, value="https://a.test")
-    ])], listener_mode="forward")
-    async def test_edited_forward_is_not_sent_again_after_an_unknown_send(self, route):
-        await self.lose_and_restart(route)
-        # Only the worker sees this edit.
-        self.world.rows = [dict(self.world.rows[0], forward_digest="b" * 64)]
-        with patch.object(self.engine, "deliver", wraps=self.engine.deliver) as send:
-            await self.assert_held(route)
-        send.assert_not_called()
-
-
-class ForwardSource(unittest.TestCase):
-    def test_worker_proof_covers_entities_missing_from_the_portable_display(self):
-        original = UserMessage(single(8, "today", entities=[], forward_digest="a" * 64))
-        self.assertEqual(member(None, None, original, DST, "forward")["source_digest"], "a" * 64)
-        self.assertEqual(original.raw_entities, [])
-
 
 
 class Interruptions(ScanWorld):

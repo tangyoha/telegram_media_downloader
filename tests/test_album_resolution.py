@@ -125,7 +125,7 @@ class AlbumResolutionTests(IpcFixture):
         await self.drain()
         self.engine.album.assert_awaited_once_with(SRC, 9)
 
-    async def test_text_receipt_keeps_utf8_size_in_history_export_and_archive(self):
+    async def test_text_receipt_keeps_utf8_size_in_history_and_export(self):
         self.app.enable_download_txt = True
         text = "你好\n🌎"
         self.engine.content = [row(8, None, text=text)]
@@ -138,5 +138,4 @@ class AlbumResolutionTests(IpcFixture):
                 history = next(reversed(self.tasks.jobs.values())).history
                 ledger = self.tasks.ledger
                 export = ledger.page(history, status)["items"][0]
-                archived = ledger.archive(history, [], "8.txt")["items"][0]
-                self.assertEqual([x["bytes"] for x in (item, export, archived)], [actual] * 3)
+                self.assertEqual([x["bytes"] for x in (item, export)], [actual] * 2)

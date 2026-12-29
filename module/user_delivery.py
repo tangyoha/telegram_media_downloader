@@ -138,7 +138,7 @@ def member(client, app, message, target, mode):
             message.chat.id, message.id, media.media_id, media.file_size, receipt.path
         )
         local = {"path": item["path"], "sha256": receipt.sha256}
-    request = dict(
+    return dict(
         message_id=message.id,
         media_id=media.media_id if media else None,
         size=media.file_size if media else None,
@@ -148,9 +148,6 @@ def member(client, app, message, target, mode):
         entities=entities,
         file=local,
     )
-    if mode == "forward":
-        request["source_digest"] = message.forward_digest
-    return request
 
 
 class RouteRefused(ValueError):
@@ -365,7 +362,7 @@ class UploadScan(DeliveryScan):
             state = result[0] if result else DownloadStatus.FailedDownload
         else:
             state = DownloadStatus.SkipDownload
-            if row.text and app.enable_download_txt:
+            if row.text and app.enable_download_txt and not row.has_protected_content:
                 await prepare_topic(client, app, node, row, reserve=True)
                 state, _ = await self.save_text(app, node.chat_id, row)
         if state not in (DownloadStatus.SuccessDownload, DownloadStatus.SkipDownload):
@@ -399,7 +396,7 @@ class UploadScan(DeliveryScan):
                 self.settle(row.id, True)
             else:
                 failed.setdefault(row.id, "download_failed")
-        if failed and ("flood_wait" in failed.values() or not self._last_try(key)):
+        if not REFUSED.issuperset(failed.values()) and ("flood_wait" in failed.values() or not self._last_try(key)):
             # Keep the album together while another attempt may complete it.
             failed.update((row.id, "download_failed") for row in ready)
             ready = []

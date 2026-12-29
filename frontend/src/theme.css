@@ -192,10 +192,6 @@ h3 {
 .locked-info dd svg {
   color: var(--muted);
 }
-.section-stack .path-example {
-  margin: 0;
-  border: 1px solid #dbeafa;
-}
 .section-stack .channel-art {
   width: 37px;
   height: 37px;

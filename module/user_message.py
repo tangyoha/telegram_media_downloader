@@ -177,8 +177,6 @@ class UserMessage:
             if sender
             else None
         )
-        # Only the worker sees all source entities, even ones this UI cannot render.
-        self.forward_digest = row.get("forward_digest")
         self.original_text = row.get("text") or ""
         self.raw_entities = row.get("entities") or []
         rendered = [entity(i) for i in self.raw_entities]

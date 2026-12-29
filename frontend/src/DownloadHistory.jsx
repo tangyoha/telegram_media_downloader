@@ -40,7 +40,6 @@ import {
   TopicSummary,
   TopicTabs,
 } from './TopicResults';
-import { ArchiveBrowser } from './ArchiveBrowser';
 import { HistorySearch, Pages, RefreshFailed, Unavailable } from './HistoryControls';
 import './downloadHistory.css';
 
@@ -61,7 +60,6 @@ export function DownloadResults({ job, onPrefill, past }) {
   const { t, locale } = useI18n();
   const [list, show] = useState(null);
   const topics = useTopicBreakdown(job);
-  const [browsing, browse] = useState(false);
   const open = (status, topic = 'all') => show({ status, topic });
   const [editing, edit] = useState(false);
   const one = job.range === 'one';
@@ -100,17 +98,11 @@ export function DownloadResults({ job, onPrefill, past }) {
           );
         })}
       </section>
-      {job.forum ? (
-        <TopicSummary job={job} topics={topics} open={open} browse={() => browse(true)}>
-          {filterButton}
-        </TopicSummary>
-      ) : (
-        filterButton
-      )}
+      {filterButton}
+      {job.forum && <TopicSummary job={job} topics={topics} open={open} />}
       {past && filter && (
         <p className="rec-rule">{summary(filter, t, { forum: job.forum, catalog: topics.data?.topics })}</p>
       )}
-      {browsing && job.forum && !job.hideFileName && <ArchiveBrowser job={job} close={() => browse(false)} />}
       {editing && (
         <FilterDialog
           value={filter}
