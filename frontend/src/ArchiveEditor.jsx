@@ -2,7 +2,7 @@ import React, { useRef, useState } from 'react';
 import { ArrowDown, ArrowUp, FolderTree, FolderOpen, Plus, Trash2 } from 'lucide-react';
 import { Combo, IconButton, Toggle } from './Controls';
 import { useI18n } from './I18n';
-import { cleanTitle, sampleParts, topicFolders } from './settingsModel';
+import { cleanTitle, sampleParts, topicFolder } from './settingsModel';
 import './topicPicker.css';
 
 export const archiveDefaults = (settings) => ({
@@ -24,14 +24,15 @@ export function archiveExample(value, settings, source, t) {
   const examples = [
     ['sunrise.mp4', 'video'],
     ['summit.jpg', 'photo'],
-    ['audio.flac', 'music'],
+    ['audio.flac', 'audio'],
   ];
   const channel = cleanTitle(source?.channel) || t('filter.demoTitle');
-  return topicFolders(items.slice(0, active ? 3 : 1), mode).map((topic, i) => {
-    const [name, icon] = examples[i];
+  return items.slice(0, active ? 3 : 1).map((item, i) => {
+    const topic = topicFolder(item, mode);
+    const [name, type] = examples[i];
     const { parts, separator } = sampleParts(
       { ...settings, dir: order },
-      { channel, msg: 321 - i, name, icon },
+      { channel, msg: 321 - i, name, type },
       topic,
     );
     return { parts, separator, topic, directory: parts.slice(0, -1).join(separator) + separator };

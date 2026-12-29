@@ -93,10 +93,6 @@ async def history_request(registry, body):
     _check(isinstance(history, str) and re.fullmatch("[0-9a-f]{32}", history))
     if action == "topics":
         return {"topics": store.topics(history)}
-    if action == "archive":
-        query = body.get("query", "")
-        _check(isinstance(query, str) and len(query) <= 512)
-        return store.archive(history, body.get("parts", []), query, offset, limit)
     if action == "page":
         reason, query = body.get("reason", ""), body.get("query", "")
         _check(isinstance(reason, str) and len(reason) <= 32)

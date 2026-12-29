@@ -23,18 +23,16 @@ import {
   File,
   FileCode2,
   RotateCcw,
-  Check,
-  MinusCircle,
 } from 'lucide-react';
 import { IconButton, Combo, Modal, Tick, ErrorLine } from './Controls';
 import { useI18n } from './I18n';
 import {
   serialize,
   parse,
-  test,
   error,
   operators,
-  presetWithTopics,
+  applyPreset,
+  keptTopics,
   hasTopicRule,
   topicIds,
   isMessageId,
@@ -232,9 +230,9 @@ export function FilterField({
           <Modal title={t('filter.templates')} kind="df-selector" onClose={() => show('')}>
             <Templates
               pick={(rows) => {
-                const next = serialize(presetWithTopics(parse(value), rows));
-                if (!next || filterLength(next) > maxFilterLength) show('long');
-                else replace(next);
+                const { draft } = applyPreset(parse(value) || keptTopics(value), rows);
+                if (!draft || filterLength(draft) > maxFilterLength) show('long');
+                else replace(draft);
               }}
             />
           </Modal>
@@ -424,97 +422,6 @@ function Condition({ n, r, join, patch, remove, topics, choices }) {
   );
 }
 
-// Local examples only. No Telegram data or arbitrary regular expressions are evaluated in the browser.
-function Samples({ model }) {
-  const { t } = useI18n();
-  const [expanded, expand] = useState(-1),
-    [selection, select] = useState('all');
-  const examples = [
-    ['sunrise.mp4', 'video', 86, t('filter.demoTitle'), 123, 42],
-    ['summit.jpg', 'photo', 4.2, '', null, 42],
-    ['drone.mov', 'video', 236, '4K', 370, 18],
-    ['trail.txt', 'document', 0.03125, t('filter.demo2'), null, 18],
-    ['lake.mp4', 'video', 100, '', 64, 42],
-    ['flyer.jpg', 'photo', 2.6, t('filter.adWord'), null, 7],
-  ].map(([file_name, media_type, size, caption, media_duration, topic_id], i) => ({
-    file_name,
-    media_type,
-    size,
-    caption,
-    media_duration,
-    topic_id,
-    id: 321 - i,
-    file_extension: file_name.split('.').pop(),
-    file_size: Math.round(size * 1024 ** 2),
-    message_date: '2026-12-' + (22 - i),
-  }));
-  const files = examples.map((file) => {
-    const results = model.rows.map((r) => test(r, file));
-    const hit = results[model.join === 'and' ? 'every' : 'some'](Boolean);
-    return { file, results, hit };
-  });
-  const count = files.filter((x) => x.hit).length;
-  const shown = files.filter((x) => selection === 'all' || x.hit === (selection === 'hit'));
-  return (
-    <details className="df-trial">
-      <summary>
-        <ChevronRight size={16} />
-        {t('filter.preview')}
-        <span>{t('filter.sampleCount', { n: count, total: files.length })}</span>
-      </summary>
-      <div className="df-tabs">
-        {['all', 'hit', 'skip'].map((key) => (
-          <button key={key} aria-pressed={selection === key} onClick={() => select(key)}>
-            {t('filter.' + key)} {key === 'all' ? '' : key === 'hit' ? count : files.length - count}
-          </button>
-        ))}
-      </div>
-      {shown.map(({ file: f, results, hit }) => {
-        const open = expanded === f.id;
-        const Icon = { video: Video, photo: Image, document: FileText }[f.media_type];
-        return (
-          <div key={f.id} className="df-example">
-            <button aria-expanded={open} onClick={() => expand(open ? -1 : f.id)}>
-              <i>
-                <Icon size={18} />
-              </i>
-              <span>
-                {f.file_name}
-                <small>
-                  {f.size < 1 ? f.size * 1024 + ' KB' : f.size + ' MB'}
-                  {f.media_duration ? ' · ' + f.media_duration + ' ' + t('filter.seconds') : ''}
-                </small>
-              </span>
-              <span className={hit ? 'df-match' : ''}>
-                {hit ? <CheckCircle2 size={15} /> : <MinusCircle size={15} />}
-                {hit ? t('filter.hit') : t('filter.skip')}
-              </span>
-              <ChevronRight size={14} />
-            </button>
-            {open && (
-              <div className="df-breakdown">
-                <p>
-                  {f.message_date} · #{f.id} · {t('filter.topic_id')} {f.topic_id}
-                </p>
-                <p>
-                  {t('filter.caption')} · {f.caption || '—'}
-                </p>
-                {model.rows.map((r, i) => (
-                  <p key={i} className={results[i] ? 'df-match' : ''}>
-                    {results[i] ? <Check size={14} /> : <X size={14} />} {describe(r, t)}
-                  </p>
-                ))}
-              </div>
-            )}
-          </div>
-        );
-      })}
-      {!shown.length && <p className="note">{t('filter.empty')}</p>}
-      <p className="note">{t('filter.examples')}</p>
-    </details>
-  );
-}
-
 export function FilterDialog({
   value = '',
   apply,
@@ -572,6 +479,7 @@ export function FilterDialog({
   const review = sourceChanged && !invalid && hasTopicRule(draft, model);
   const canApply = !invalid && !long && (!review || reviewed === editor);
   function change(text) {
+    save(null);
     setEditor({ draft: text, model: parse(text) });
   }
   function update(rows, join = model.join, undo = false) {
@@ -602,6 +510,7 @@ export function FilterDialog({
       className="df-undo"
       onClick={() => {
         setEditor(backup);
+        setVisual(!!backup.model);
         save(null);
         show('');
       }}
@@ -654,10 +563,12 @@ export function FilterDialog({
             <ChevronDown size={14} />
           </button>
         ) : (
-          <button className="df-undo" onClick={() => change(value)}>
-            <RotateCcw size={15} />
-            {t('filter.reset')}
-          </button>
+          undo || (
+            <button className="df-undo" onClick={() => change(value)}>
+              <RotateCcw size={15} />
+              {t('filter.reset')}
+            </button>
+          )
         )}
       </div>
       {menu === 'pick' && (
@@ -670,7 +581,11 @@ export function FilterDialog({
       {templates ? (
         <Templates
           pick={(rows) => {
-            update(presetWithTopics(model, rows), 'and', true);
+            const next = applyPreset(model, rows);
+            save(editor);
+            setEditor(next);
+            setVisual(!!next.model);
+            show('');
             templateButton.current?.focus();
           }}
         />
@@ -765,7 +680,6 @@ export function FilterDialog({
         />
       )}
       {long && <ErrorLine>{t('filter.length')}</ErrorLine>}
-      {!templates && !!model?.rows.length && canApply && <Samples model={model} />}
     </Modal>
   );
 }
