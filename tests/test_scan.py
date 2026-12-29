@@ -325,7 +325,7 @@ class ReviewProtection(ScanWorld):
         await self.assert_held(route)
         self.assertEqual(self.world.sent, [[8], [9], [10]])
 
-    @on("web", "upload", rows=[single(8), single(9)])
+    @on("web", "upload", rows=[single(8), single(9)], listener_mode="forward")
     async def test_owner_decides_after_checking_the_target(self, route):
         def command(*args):
             with (

@@ -172,7 +172,7 @@ python -m tmd_grammers.reconcile sessions/user-v2.db
 - If **all of them arrived**, add `--operation OP --confirmed 5008 5009` with the destination message IDs in the order of `messages`. `OP` is the `operation` of that line.
 - If **none of them arrived**, add `--operation OP --verified-absent`. The next run sends the messages again, with any edits made since then.
 - If only some arrived, or the command answers `receipt_conflict`, keep the record. Use `skip_message_ids` below to give the messages up.
-- A line with `active: true` needs a normal start of the app first, so that the engine can check it. If it stays `active`, the engine cannot read its own record. Skip the message as described below.
+- A line with `active: true` needs a normal start of the app first, so that the engine can check it. If it stays `active`, the engine cannot read its own record. Skip all of its `messages` as described below.
 
 To give up messages, add `skip_message_ids: [message_id, message_id]` to the chat entry in `config.yaml`. Every scan, forward and listener that reads this chat skips them, and so do single-link downloads. Their unfinished records are cleared, and other members of the same album are handled as usual. To handle one again, remove it from the list and move the start back before it.
 
