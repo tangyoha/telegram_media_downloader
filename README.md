@@ -23,7 +23,7 @@ Paste a Telegram message link into the web app to save photos, videos and files.
 
 **[Windows](#windows) · [Docker](#docker) · [Linux and macOS](#linux-and-macos) · [Source](#from-source) · [First download](#first-download) · [Upgrade to 3.0](https://github.com/tangyoha/telegram_media_downloader/wiki/Upgrade-3.0-EN) · [Guides](https://github.com/tangyoha/telegram_media_downloader/wiki/Home)**
 
-> [Download 3.0.2](https://github.com/tangyoha/telegram_media_downloader/releases/tag/v3.0.2) for Windows, Linux and macOS or [install with Docker](#docker). New installations create their own configuration on first launch.
+> [Download 3.0.3](https://github.com/tangyoha/telegram_media_downloader/releases/tag/v3.0.3) for Windows, Linux and macOS or [install with Docker](#docker). New installations create their own configuration on first launch.
 
 <table>
   <tr>
@@ -49,21 +49,21 @@ Pick one option for a fresh install. Access is local by default. The Windows des
 
 ### Windows
 
-Download the [Windows x64 ZIP](https://github.com/tangyoha/telegram_media_downloader/releases/download/v3.0.2/telegram-media-downloader-3.0.2-windows-x64.zip), verify it and extract the entire archive to a writable folder. Double-click **`tdl.exe`** and keep its console open.
+Download the [Windows x64 ZIP](https://github.com/tangyoha/telegram_media_downloader/releases/download/v3.0.3/telegram-media-downloader-3.0.3-windows-x64.zip), verify it and extract the entire archive to a writable folder. Double-click **`tdl.exe`** and keep its console open.
 
-- **Fresh 3.0.3 development builds** open a setup page in your browser. Enter a web password of at least 8 characters twice. Choose **Save and continue** to go straight to Telegram setup. Use a separate password for Telegram two-step verification.
+- **Fresh installs** open a setup page in your browser. Enter a web password of at least 8 characters twice. Choose **Save and continue** to go straight to Telegram setup. Use a separate password for Telegram two-step verification.
 - **Interrupted setup** can be resumed by restarting `tdl.exe`. The setup link expires after 10 minutes. If the browser cannot open automatically, use the address and configuration path printed in the console to unlock with the temporary password. You can change it in Settings and restart to apply the change.
-- **Version 3.0.2, existing installs or forgotten passwords** use the password already in `config.yaml`. Open the file beside `tdl.exe` in Notepad or use the exact path printed in the console. Copy the value of `web_login_secret` without the surrounding quotes. Keep the file private.
+- **Existing installs or forgotten passwords** use the password already in `config.yaml`. Open the file beside `tdl.exe` in Notepad or use the exact path printed in the console. Copy the value of `web_login_secret` without the surrounding quotes. Keep the file private.
 
 [Download and verify the Windows bundle](https://github.com/tangyoha/telegram_media_downloader/wiki/Windows-EN) · [Sign in and download](#first-download)
 
 <details>
 <summary>Verify the ZIP with SHA256SUMS in PowerShell</summary>
 
-Save [SHA256SUMS](https://github.com/tangyoha/telegram_media_downloader/releases/download/v3.0.2/SHA256SUMS) beside the ZIP and run this before extracting.
+Save [SHA256SUMS](https://github.com/tangyoha/telegram_media_downloader/releases/download/v3.0.3/SHA256SUMS) beside the ZIP and run this before extracting.
 
 ```powershell
-$zip = 'telegram-media-downloader-3.0.2-windows-x64.zip'
+$zip = 'telegram-media-downloader-3.0.3-windows-x64.zip'
 $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash
 $entry = @(Get-Content -LiteralPath .\SHA256SUMS | Where-Object { $_.EndsWith("  $zip") })
 if ($entry.Count -eq 1 -and $entry[0] -eq "$hash  $zip") { 'SHA-256 OK' } else { throw 'SHA-256 mismatch' }
@@ -73,17 +73,17 @@ if ($entry.Count -eq 1 -and $entry[0] -eq "$hash  $zip") { 'SHA-256 OK' } else {
 
 ### Linux and macOS
 
-The archives include Python and the Rust worker. Choose your package below and download [SHA256SUMS](https://github.com/tangyoha/telegram_media_downloader/releases/download/v3.0.2/SHA256SUMS). [Check your architecture and installation steps](https://github.com/tangyoha/telegram_media_downloader/wiki/Native-Packages-EN)
+The archives include Python and the Rust worker. Choose your package below and download [SHA256SUMS](https://github.com/tangyoha/telegram_media_downloader/releases/download/v3.0.3/SHA256SUMS). [Check your architecture and installation steps](https://github.com/tangyoha/telegram_media_downloader/wiki/Native-Packages-EN)
 
 | System | x64 (Intel or AMD) | ARM64 |
 | --- | --- | --- |
-| Linux, glibc 2.28+ | [linux-x64.tar.gz](https://github.com/tangyoha/telegram_media_downloader/releases/download/v3.0.2/telegram-media-downloader-3.0.2-linux-x64.tar.gz) | [linux-arm64.tar.gz](https://github.com/tangyoha/telegram_media_downloader/releases/download/v3.0.2/telegram-media-downloader-3.0.2-linux-arm64.tar.gz) |
-| macOS | [macos-x64.tar.gz](https://github.com/tangyoha/telegram_media_downloader/releases/download/v3.0.2/telegram-media-downloader-3.0.2-macos-x64.tar.gz) | [macos-arm64.tar.gz](https://github.com/tangyoha/telegram_media_downloader/releases/download/v3.0.2/telegram-media-downloader-3.0.2-macos-arm64.tar.gz) (Apple Silicon) |
+| Linux, glibc 2.28+ | [linux-x64.tar.gz](https://github.com/tangyoha/telegram_media_downloader/releases/download/v3.0.3/telegram-media-downloader-3.0.3-linux-x64.tar.gz) | [linux-arm64.tar.gz](https://github.com/tangyoha/telegram_media_downloader/releases/download/v3.0.3/telegram-media-downloader-3.0.3-linux-arm64.tar.gz) |
+| macOS | [macos-x64.tar.gz](https://github.com/tangyoha/telegram_media_downloader/releases/download/v3.0.3/telegram-media-downloader-3.0.3-macos-x64.tar.gz) | [macos-arm64.tar.gz](https://github.com/tangyoha/telegram_media_downloader/releases/download/v3.0.3/telegram-media-downloader-3.0.3-macos-arm64.tar.gz) (Apple Silicon) |
 
 macOS archives have no Apple Developer ID signature or notarization. In a new writable directory, set `archive` to the actual filename.
 
 ```sh
-archive='telegram-media-downloader-3.0.2-linux-x64.tar.gz'
+archive='telegram-media-downloader-3.0.3-linux-x64.tar.gz'
 if command -v sha256sum >/dev/null; then
   sha256sum "$archive"
 else
@@ -101,7 +101,7 @@ Open the URL printed in the terminal. Find `web_login_secret` in `tdl/config.yam
 
 ### Docker
 
-For a new installation, save the [quick setup file](https://raw.githubusercontent.com/tangyoha/telegram_media_downloader/v3.0.2/docker/quick.yaml) as `docker-compose.yaml` in an **empty directory**. Use Docker Compose v2 to pull the 3.0.2 image. For an existing deployment, [follow the upgrade guide](https://github.com/tangyoha/telegram_media_downloader/wiki/Upgrade-3.0-EN#docker).
+For a new installation, save the [quick setup file](https://raw.githubusercontent.com/tangyoha/telegram_media_downloader/v3.0.3/docker/quick.yaml) as `docker-compose.yaml` in an **empty directory**. Use Docker Compose v2 to pull the 3.0.3 image. For an existing deployment, [follow the upgrade guide](https://github.com/tangyoha/telegram_media_downloader/wiki/Upgrade-3.0-EN#docker).
 
 ```sh
 docker compose pull
@@ -148,7 +148,7 @@ In **New task**, choose a single message or an entire channel. Open **Download f
 
 Open **Filtered out** in task details to search by reason, filename or message ID, view the original, export CSV or download up to 20 selected messages. Global media and format restrictions still apply. Editing a filter in task details prepares a new task for confirmation.
 
-With web management enabled, `sessions/user-v2.db` stores download history per account. Results include the message ID, date, topic, filename, relative path, size, outcome and filter conditions. With `hide_file_name` enabled, new entries omit filenames and paths. The UI hides both fields in prior results and disables archive browsing. Original text is fetched from Telegram on demand and may become unavailable. History expires 30 days after the last update. Clearing an inactive task in download history leaves files and progress intact.
+With web management enabled, `sessions/user-v2.db` stores download history per account. Results include the message ID, date, topic, filename, relative path, size, outcome and filter conditions. With `hide_file_name` enabled, new entries omit filenames and paths. The UI hides both fields in prior results. Original text is fetched from Telegram on demand and may become unavailable. History expires 30 days after the last update. Clearing an inactive task in download history leaves files and progress intact.
 
 With the v3.0.3 engine, keep the hidden `.tdl-meta/` directory at the download root when backing up files. It stores new `.sha256` receipts. Existing `.owner` files are left untouched. Leave older receipts and partial downloads beside the media. Older engines cannot read `.tdl-meta/`. Before downgrading, stop the app and copy each matching receipt back beside its media file under the original name.
 

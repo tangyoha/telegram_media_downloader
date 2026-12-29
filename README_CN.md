@@ -23,7 +23,7 @@
 
 **[Windows](#windows) · [Docker](#docker) · [Linux 和 macOS](#linux-和-macos) · [源码](#源码运行) · [第一次下载](#第一次下载) · [升级到 3.0](https://github.com/tangyoha/telegram_media_downloader/wiki/Upgrade-3.0) · [中文教程](https://github.com/tangyoha/telegram_media_downloader/wiki/Home)**
 
-> [下载 3.0.2](https://github.com/tangyoha/telegram_media_downloader/releases/tag/v3.0.2)（Windows、Linux、macOS）或[使用 Docker 部署](#docker)。全新安装首次启动会自动生成配置。
+> [下载 3.0.3](https://github.com/tangyoha/telegram_media_downloader/releases/tag/v3.0.3)（Windows、Linux、macOS）或[使用 Docker 部署](#docker)。全新安装首次启动会自动生成配置。
 
 <table>
   <tr>
@@ -49,21 +49,21 @@
 
 ### Windows
 
-下载 [Windows x64 ZIP](https://github.com/tangyoha/telegram_media_downloader/releases/download/v3.0.2/telegram-media-downloader-3.0.2-windows-x64.zip)，校验后完整解压到可写目录，双击 **`tdl.exe`**，保持终端窗口开启。
+下载 [Windows x64 ZIP](https://github.com/tangyoha/telegram_media_downloader/releases/download/v3.0.3/telegram-media-downloader-3.0.3-windows-x64.zip)，校验后完整解压到可写目录，双击 **`tdl.exe`**，保持终端窗口开启。
 
-- **3.0.3 开发版全新安装**：在自动打开的页面输入两遍管理密码（至少 8 个字符），点击「保存并继续」进入 Telegram 配置。请单独设置管理密码，避免使用 Telegram 两步验证密码。
+- **全新安装**：在自动打开的页面输入两遍管理密码（至少 8 个字符），点击「保存并继续」进入 Telegram 配置。请单独设置管理密码，避免使用 Telegram 两步验证密码。
 - **中途关闭或链接失效**：首次设置链接有效期为 10 分钟。未完成设置时，关闭下载器并重新启动 `tdl.exe` 即可继续。若浏览器无法自动打开，可按终端显示的地址和配置文件路径，用临时密码解锁。解锁后可在设置中更改密码，重启生效。
-- **3.0.2、已有配置或忘记密码**：原密码仍然有效。用记事本打开 `tdl.exe` 旁的 `config.yaml`（自定义目录以终端显示的路径为准），复制 `web_login_secret` 的值，不含两侧引号。请勿分享该文件。
+- **已有配置或忘记密码**：原密码仍然有效。用记事本打开 `tdl.exe` 旁的 `config.yaml`（自定义目录以终端显示的路径为准），复制 `web_login_secret` 的值，不含两侧引号。请勿分享该文件。
 
 [Windows 下载与校验](https://github.com/tangyoha/telegram_media_downloader/wiki/Windows) · [下一步，登录并下载](#第一次下载)
 
 <details>
 <summary>用 PowerShell 和 SHA256SUMS 校验 ZIP</summary>
 
-将 [SHA256SUMS](https://github.com/tangyoha/telegram_media_downloader/releases/download/v3.0.2/SHA256SUMS) 与 ZIP 放在同一目录，运行以下命令。校验通过后再解压。
+将 [SHA256SUMS](https://github.com/tangyoha/telegram_media_downloader/releases/download/v3.0.3/SHA256SUMS) 与 ZIP 放在同一目录，运行以下命令。校验通过后再解压。
 
 ```powershell
-$zip = 'telegram-media-downloader-3.0.2-windows-x64.zip'
+$zip = 'telegram-media-downloader-3.0.3-windows-x64.zip'
 $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash
 $entry = @(Get-Content -LiteralPath .\SHA256SUMS | Where-Object { $_.EndsWith("  $zip") })
 if ($entry.Count -eq 1 -and $entry[0] -eq "$hash  $zip") { 'SHA-256 OK' } else { throw 'SHA-256 mismatch' }
@@ -73,17 +73,17 @@ if ($entry.Count -eq 1 -and $entry[0] -eq "$hash  $zip") { 'SHA-256 OK' } else {
 
 ### Linux 和 macOS
 
-独立包已内置 Python 和 Rust 引擎。选择下表中的安装包，同时下载 [SHA256SUMS](https://github.com/tangyoha/telegram_media_downloader/releases/download/v3.0.2/SHA256SUMS)。[查看架构和安装说明](https://github.com/tangyoha/telegram_media_downloader/wiki/Native-Packages)
+独立包已内置 Python 和 Rust 引擎。选择下表中的安装包，同时下载 [SHA256SUMS](https://github.com/tangyoha/telegram_media_downloader/releases/download/v3.0.3/SHA256SUMS)。[查看架构和安装说明](https://github.com/tangyoha/telegram_media_downloader/wiki/Native-Packages)
 
 | 系统 | x64（Intel 或 AMD） | ARM64 |
 | --- | --- | --- |
-| Linux，glibc 2.28 及以上 | [linux-x64.tar.gz](https://github.com/tangyoha/telegram_media_downloader/releases/download/v3.0.2/telegram-media-downloader-3.0.2-linux-x64.tar.gz) | [linux-arm64.tar.gz](https://github.com/tangyoha/telegram_media_downloader/releases/download/v3.0.2/telegram-media-downloader-3.0.2-linux-arm64.tar.gz) |
-| macOS | [macos-x64.tar.gz](https://github.com/tangyoha/telegram_media_downloader/releases/download/v3.0.2/telegram-media-downloader-3.0.2-macos-x64.tar.gz) | [macos-arm64.tar.gz](https://github.com/tangyoha/telegram_media_downloader/releases/download/v3.0.2/telegram-media-downloader-3.0.2-macos-arm64.tar.gz)（Apple Silicon） |
+| Linux，glibc 2.28 及以上 | [linux-x64.tar.gz](https://github.com/tangyoha/telegram_media_downloader/releases/download/v3.0.3/telegram-media-downloader-3.0.3-linux-x64.tar.gz) | [linux-arm64.tar.gz](https://github.com/tangyoha/telegram_media_downloader/releases/download/v3.0.3/telegram-media-downloader-3.0.3-linux-arm64.tar.gz) |
+| macOS | [macos-x64.tar.gz](https://github.com/tangyoha/telegram_media_downloader/releases/download/v3.0.3/telegram-media-downloader-3.0.3-macos-x64.tar.gz) | [macos-arm64.tar.gz](https://github.com/tangyoha/telegram_media_downloader/releases/download/v3.0.3/telegram-media-downloader-3.0.3-macos-arm64.tar.gz)（Apple Silicon） |
 
 macOS 包未经 Apple Developer ID 签名或公证。将两个文件放在新建的可写目录，把 `archive` 改成实际文件名。
 
 ```sh
-archive='telegram-media-downloader-3.0.2-linux-x64.tar.gz'
+archive='telegram-media-downloader-3.0.3-linux-x64.tar.gz'
 if command -v sha256sum >/dev/null; then
   sha256sum "$archive"
 else
@@ -101,7 +101,7 @@ tar -xzf "$archive" && cd tdl && ./tdl --check-runtime && ./tdl
 
 ### Docker
 
-新安装使用 Docker Compose v2。在**空目录**中将 [快速启动配置](https://raw.githubusercontent.com/tangyoha/telegram_media_downloader/v3.0.2/docker/quick.yaml) 另存为 `docker-compose.yaml`，再拉取 3.0.2 镜像。已有安装请先看[升级指南](https://github.com/tangyoha/telegram_media_downloader/wiki/Upgrade-3.0#docker)。
+新安装使用 Docker Compose v2。在**空目录**中将 [快速启动配置](https://raw.githubusercontent.com/tangyoha/telegram_media_downloader/v3.0.3/docker/quick.yaml) 另存为 `docker-compose.yaml`，再拉取 3.0.3 镜像。已有安装请先看[升级指南](https://github.com/tangyoha/telegram_media_downloader/wiki/Upgrade-3.0#docker)。
 
 ```sh
 docker compose pull
@@ -148,7 +148,7 @@ python3 -m venv .venv
 
 点击任务详情中的「已过滤」可按原因、文件名或消息 ID 查找记录，查看原文、导出 CSV，或选中最多 20 条消息单独下载。补下仍遵守全局媒体类型和格式限制。在详情中修改过滤器会预填一份新任务，确认后才开始。
 
-启用 Web 管理页后，下载历史按账号保存在 `sessions/user-v2.db`。明细包含消息 ID、时间、话题、文件名、相对路径、大小、结果和过滤条件。开启 `hide_file_name` 后，新记录不保存文件名和相对路径，旧记录也会隐藏这些字段，并关闭归档浏览。原文按需从 Telegram 读取，已删除或无权访问的消息可能无法查看。任务最后更新 30 天后自动清理，也可以在「下载历史」中手动清除已结束任务的明细。清除记录不影响文件和下载进度。
+启用 Web 管理页后，下载历史按账号保存在 `sessions/user-v2.db`。明细包含消息 ID、时间、话题、文件名、相对路径、大小、结果和过滤条件。开启 `hide_file_name` 后，新记录不保存文件名和相对路径，旧记录也会隐藏这些字段。原文按需从 Telegram 读取，已删除或无权访问的消息可能无法查看。任务最后更新 30 天后自动清理，也可以在「下载历史」中手动清除已结束任务的明细。清除记录不影响文件和下载进度。
 
 v3.0.3 的引擎只把新的 `.sha256` 校验回执写入下载根目录的 `.tdl-meta/`，已有的 `.owner` 文件原样保留。备份时请保留这个隐藏目录，媒体旁的旧回执和未完成的下载也请保留在原处。旧引擎无法读取 `.tdl-meta/`。降级前请先停机，再把匹配的回执按原名复制回各自的媒体文件旁。
 
