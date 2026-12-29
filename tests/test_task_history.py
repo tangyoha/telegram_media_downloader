@@ -145,7 +145,7 @@ class TaskHistoryTests(unittest.TestCase):
         self.app.hide_file_name = False
         self.assertEqual(self.history.lookup("job", 4)["name"], "")
 
-    def test_archive_path_scope_and_privacy(self):
+    def test_path_scope_and_privacy(self):
         self.start()
         self.history.record(
             "job",
@@ -163,18 +163,8 @@ class TaskHistoryTests(unittest.TestCase):
         ):
             self.history.record("job", mid, "saved", "saved", path=path)
             self.assertEqual(self.history.lookup("job", mid)["path"], "")
-        self.assertEqual(self.history.archive("job", [])["items"][0]["count"], 1)
-        self.assertEqual(
-            self.history.archive("job", ["A"], "one")["items"][0]["topicName"],
-            "Science",
-        )
-        self.assertEqual(self.history.archive("job", ["A"], "two")["total"], 0)
-        for parts in ([".."], ["A/Science"], ["C:"], [None], "", True, [""]):
-            with self.assertRaises(WebError):
-                self.history.archive("job", parts)
         self.app.hide_file_name = True
         self.assertEqual(self.history.lookup("job", 1)["path"], "")
-        self.assertEqual(self.history.archive("job", [], "one")["total"], 0)
         self.history.record("job", 10, "existing", "exists", "hidden", path="A/hidden")
         self.app.hide_file_name = False
         self.assertEqual(self.history.lookup("job", 10)["path"], "")

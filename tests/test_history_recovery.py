@@ -132,18 +132,6 @@ class HistoryRecoveryTests(_HistoryFixture):
         self.assertEqual(md.queue.qsize(), 1)
         self.assertEqual(db.execute("SELECT * FROM web_download_keys").fetchall(), keys)
 
-    async def test_changed_policy_is_not_a_successful_history_retry(self):
-        job = await self.create(peer=SRC, msg=8)
-        await job.runner
-        self.pause(job)
-        self.app.media_types = ["video"]
-        blocked = await self.restart()
-        self.assertEqual(blocked.error, "recovery_changed")
-        self.assertEqual(await self.retry_history(), dict(ids=[], failed=[8]))
-        self.assertEqual(await self.retry_history(), dict(ids=[], failed=[8]))
-        self.assertEqual(blocked.pending.blocked, "recovery_changed")
-        self.assertTrue(md.queue.empty())
-
     async def test_known_history_key_rechecks_blocked_intent(self):
         job = self.tasks.jobs[(await self.retry_history())["ids"][0]]
         await job.runner

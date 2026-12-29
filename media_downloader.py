@@ -527,6 +527,10 @@ async def download_media(
                 if not _can_download(_type, file_formats, media_format(_media, _type), _media):
                     message.filter_reason = "format"
                     return DownloadStatus.SkipDownload, None
+                reading_for_upload = bool(node.upload_telegram_chat_id)
+                if reading_for_upload and message.has_protected_content:
+                    # It may not be sent, so do not download it either.
+                    raise ValueError("content_protected")
                 await prepare_topic(client, app, node, message, reserve=True)
             file_name, temp_file_name, file_format = await _get_media_meta(
                 node.chat_id, message, _media, _type
@@ -545,7 +549,6 @@ async def download_media(
                     # Never start a second download after a Rust error.
                     if node.web_job:
                         node.web_job.pin_output(file_name)
-                    reading_for_upload = bool(node.upload_telegram_chat_id)
                     return await rust.download(
                         message,
                         media_id,

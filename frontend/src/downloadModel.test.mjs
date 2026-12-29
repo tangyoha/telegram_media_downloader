@@ -16,20 +16,8 @@ test('switching from a message link to the full channel keeps the Telegram peer'
 
 test('archive examples reserve ID folders, including IDs of unselected topics', () => {
   for (const [id, name, mode, expected] of folders) {
-    assert.deepEqual(model.topicFolders([{ id, name }], mode), [expected], name);
+    assert.equal(model.topicFolder({ id, name }, mode), expected, name);
   }
-});
-
-test('archive examples disambiguate sanitized names and truncate on UTF-8 boundaries', () => {
-  const names = ['A/B', 'a_b (2)', 'a:b', '风'.repeat(54)];
-  const items = names.map((name, i) => ({ id: [1, 3, 2, 4][i], name }));
-  assert.deepEqual(model.topicFolders(items, 'name'), ['A_B', 'a_b (2)', 'a_b (2)_2', '风'.repeat(53)]);
-});
-
-test('archive collisions fold sharp s and final sigma while keeping dotless i distinct', () => {
-  const names = ['Straße', 'STRASSE', 'ΟΣ', 'οσ', 'ı', 'I'];
-  const items = names.map((name, i) => ({ id: i + 1, name }));
-  assert.deepEqual(model.topicFolders(items, 'name'), ['Straße', 'STRASSE (2)', 'ΟΣ', 'οσ (4)', 'ı', 'I']);
 });
 
 test('finished downloads without history report skipped files even without a file count', () => {

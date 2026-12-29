@@ -149,6 +149,30 @@ class SharedRules(ScanWorld):
         await finish(route)
         self.assertEqual(self.world.sent, [[10]])
 
+    @on("manual", rows=[photo(7, "sponsor"), photo(8, "clean"), single(9)])
+    async def test_advertisement_before_the_range_rejects_the_rest_of_its_album(self, route):
+        self.app.filter_advertisement_list = ["sponsor"]
+        await finish(route)
+        self.assertEqual(self.world.sent, [[9]])
+
+    # One album ends the first page, the other one the first round of a listener.
+    @on(*SAVED, "manual", rows=[photo(mid) if mid in (34, 35) else photo(mid, group="200") if mid in (104, 105)
+        else single(mid) for mid in range(8, 116)])
+    async def test_messages_keep_their_order_across_pages(self, route):
+        with patch.object(type(self.app.forward_limit_call), "wait", AsyncMock()):
+            await finish(route)
+        self.assertEqual(route.got(), [*range(8, 116 if route.persistent else 100)])
+
+    @on("upload", rows=[photo(8, protected=True), photo(9), row(10, None, protected=True),
+        row(11, "document", protected=True)])
+    async def test_protected_messages_are_not_downloaded_for_an_upload(self, route):
+        self.app.enable_download_txt = True
+        self.app.media_types = ["photo"]
+        await route.turn()
+        self.assertEqual((self.world.downloads, self.world.sent), ([9], [[9]]))
+        self.assertEqual(list(self.root.rglob("10.txt")), [])
+        self.assertEqual(self.pending(), [8, 10])
+
     @on(*SAVED, "manual", rows=[single(8), photo(9), photo(10), single(11)])
     async def test_failures_do_not_block_later_messages(self, route):
         def refuse(ids):
@@ -167,8 +191,9 @@ class SharedRules(ScanWorld):
         self.world.rows.append(photo(11))
         await route.turn()
         self.assertEqual(self.world.sent, [[8]])
+        self.world.rows.append(single(12))
         await route.turn()
-        self.assertEqual(self.world.sent, [[8], [9, 10, 11]])
+        self.assertEqual(self.world.sent, [[8], [9, 10, 11], [12]])
         self.assertEqual(self.pending(), [])
 
     @on(*FILTERED, rows=[photo(8, "allow", unsupported=True), photo(9), single(10, "allow")],

@@ -857,12 +857,6 @@ async function test() {
     const topicColor = await topicRow.locator('.tr-dot').evaluate((el) => getComputedStyle(el).backgroundColor);
     assert.deepEqual(await dotColors('.rec-row .tr-dot'), [topicColor]);
     await page.keyboard.press('Escape');
-    await page.locator('.details .tr-tree').click();
-    await page.locator('.arc-entry').filter({ hasText: '自然影像馆' }).click();
-    await page.locator('.arc-entry').filter({ hasText: '风光摄影 (42)' }).click();
-    await page.locator('.arc-entry').first().click();
-    await page.locator('[data-archive-file="301"]').waitFor();
-    await snap('20-archive-files');
     assert.equal(read(), beforeFilter);
     await page.reload();
     await title('任务队列');

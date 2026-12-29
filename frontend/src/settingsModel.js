@@ -60,64 +60,34 @@ export function cleanTitle(text) {
   return /^(CON|PRN|AUX|NUL|(?:COM|LPT)[0-9¹²³])$/i.test(base.split('.')[0].trimEnd()) ? '_' + base : base;
 }
 
-// Compare like Python casefold(): expand sharp s, unify sigma forms and preserve dotless i.
-const folderKey = (name) => name.toLowerCase().replace(/[^\u0131]/gu, (c) => c.toUpperCase());
-
-// Simulate assignments in example order. Only the server knows previous folder reservations.
-export function topicFolders(items, mode) {
-  const taken = new Set();
-  return items.map(({ id, name }) => {
-    const fallback = 'Topic_' + id;
-    const title = cleanTitle(name);
-    const marker = ' (' + id + ')';
-    const reserved = /^topic_[1-9]\d{0,9}$/i.test(title) && title.toLowerCase() !== fallback.toLowerCase();
-    let folder = fallback;
-    if (mode !== 'id' && title && name !== fallback) {
-      folder = mode === 'name' && !reserved ? title : title + marker;
-    }
-    const base = folder.endsWith(marker) ? folder : folder + marker;
-    let suffix = folder === base ? 1 : 0;
-    while (taken.has(folderKey(folder))) folder = ++suffix === 1 ? base : base + '_' + suffix;
-    taken.add(folderKey(folder));
-    return folder;
-  });
+// Only the server knows which names are taken already.
+export function topicFolder({ id, name }, mode) {
+  const fallback = 'Topic_' + id;
+  const title = cleanTitle(name);
+  if (mode === 'id' || !title || name === fallback) return fallback;
+  const reserved = /^topic_[1-9]\d{0,9}$/i.test(title) && title.toLowerCase() !== fallback.toLowerCase();
+  return mode === 'name' && !reserved ? title : title + ' (' + id + ')';
 }
 
-export function sampleParts(s, job, topic) {
-  const split = job?.name?.lastIndexOf('.') ?? -1;
-  const ext = split > 0 ? job.name.slice(split) : '.iso';
+export function sampleParts(s, { channel, msg, name, type }, topic) {
+  const split = name.lastIndexOf('.');
   const today = new Date();
   const values = {
     topic,
-    chat_title: 'MiniOS News',
+    chat_title: channel,
     media_datetime: s.date
       .replaceAll('%Y', String(today.getFullYear()))
       .replaceAll('%m', String(today.getMonth() + 1).padStart(2, '0'))
       .replaceAll('%d', String(today.getDate()).padStart(2, '0')),
-    media_type: 'document',
-    message_id: '354',
-    file_name: 'minios-noble-xfce',
-    caption: 'MiniOS 5.0',
+    media_type: type,
+    message_id: String(msg),
+    file_name: name.slice(0, split),
+    caption: channel,
   };
-  if (job)
-    Object.assign(values, {
-      chat_title: job.channel,
-      media_type:
-        job.icon === 'video'
-          ? 'video'
-          : job.icon === 'music'
-            ? 'audio'
-            : job.icon === 'photo'
-              ? 'photo'
-              : 'document',
-      message_id: String(job.msg),
-      file_name: split > 0 ? job.name.slice(0, split) : job.name,
-      caption: job.channel,
-    });
   const basePath = s.save.trim().replace(/[\\/]+$/, '');
-  const d = basePath.includes('\\') ? '\\' : '/';
-  const parts = [basePath, ...s.dir.map((k) => values[k]), s.name.map((k) => values[k]).join(s.sep) + ext];
-  return { parts, separator: d };
+  const separator = basePath.includes('\\') ? '\\' : '/';
+  const file = s.name.map((k) => values[k]).join(s.sep) + name.slice(split);
+  return { parts: [basePath, ...s.dir.map((k) => values[k]), file], separator };
 }
 
 export function settingsText(t) {

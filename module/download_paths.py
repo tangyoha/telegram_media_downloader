@@ -10,13 +10,14 @@ from module.user_message import UserMessage
 from utils.format import truncate_filename, validate_title
 
 
-def text_path(app, chat_id, message):
-    dirname = validate_title(
-        message.chat.title if message.chat and message.chat.title else str(chat_id)
-    )
-    dirname = dirname.rstrip(". ") or str(chat_id)
-    datetime_dir_name = message.date.strftime(app.date_format) if message.date else "0"
+def _folders(app, chat_id, message):
+    title = message.chat.title if message.chat else None
+    dirname = validate_title(title or str(chat_id)).rstrip(". ") or str(chat_id)
+    return dirname, message.date.strftime(app.date_format) if message.date else "0"
 
+
+def text_path(app, chat_id, message):
+    dirname, datetime_dir_name = _folders(app, chat_id, message)
     options = {"message": message} if getattr(message, "archive", None) else {}
     file_save_path = app.get_file_save_path(
         "msg", dirname, datetime_dir_name, **options
@@ -39,15 +40,7 @@ def media_paths(
 
     file_name = None
     temp_file_name = None
-    dirname = validate_title(f"{chat_id}")
-    if message.chat and message.chat.title:
-        dirname = validate_title(f"{message.chat.title}")
-    dirname = dirname.rstrip(". ") or str(chat_id)
-
-    if message.date:
-        datetime_dir_name = message.date.strftime(app.date_format)
-    else:
-        datetime_dir_name = "0"
+    dirname, datetime_dir_name = _folders(app, chat_id, message)
 
     if _type in ["voice", "video_note"]:
         # pylint: disable = C0209
@@ -68,26 +61,18 @@ def media_paths(
         file_name = getattr(media_obj, "file_name", None)
         caption = getattr(message, "caption", None)
 
-        file_name_suffix = ".unknown"
-        ipc_extension = getattr(media_obj, "extension", None)
-        if not file_name:
+        file_name_suffix = ""
+        if file_name:
+            file_name, file_name_suffix = os.path.splitext(
+                os.path.basename(os.path.normpath(file_name))
+            )
+        if not file_name_suffix:
+            ipc_extension = getattr(media_obj, "extension", None)
             file_name_suffix = (
                 f".{ipc_extension}"
                 if ipc_extension
                 else extension(media_obj.file_id, getattr(media_obj, "mime_type", ""))
             )
-        else:
-            # file_name = file_name.split(".")[0]
-            _, file_name_without_suffix = os.path.split(os.path.normpath(file_name))
-            file_name, file_name_suffix = os.path.splitext(file_name_without_suffix)
-            if not file_name_suffix:
-                file_name_suffix = (
-                    f".{ipc_extension}"
-                    if ipc_extension
-                    else extension(
-                        media_obj.file_id, getattr(media_obj, "mime_type", "")
-                    )
-                )
 
         cache = caption_key(chat_id, message)
         if caption:
