@@ -55,7 +55,8 @@ async function open(page, hash, { lang = 'zh', state = 'connected', size } = {})
 async function capture(page, name, ready) {
   await expect(page.locator(ready).first()).toBeVisible();
   await page.mouse.move(1, 1);
-  await expect(page).toHaveScreenshot(name + '.png');
+  // Soft, so one run reports every changed picture and not only the first in each test.
+  await expect.soft(page).toHaveScreenshot(name + '.png');
 }
 
 test('management lock and language menu', async ({ page }) => {
@@ -134,6 +135,11 @@ test('pointer feedback, focus return and reduced motion', async ({ page }) => {
   await page.mouse.up();
   await expect(page.getByRole('dialog')).toBeVisible();
   await page.keyboard.press('Escape');
+  await expect(create).toBeFocused();
+  // Only Tab draws the focus ring. A click followed by Escape must not.
+  await expect(create).toHaveCSS('outline-style', 'none');
+  await page.keyboard.press('Shift+Tab');
+  await page.keyboard.press('Tab');
   await expect(create).toBeFocused();
   await expect(create).toHaveCSS('outline-style', 'solid');
   await expect(create).toHaveCSS('transition-duration', '0s');

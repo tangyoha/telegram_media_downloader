@@ -1,0 +1,501 @@
+/* Settings open over the queue. The dim is light and never blurred, so progress stays readable. */
+.prefs {
+  --rail: 222px;
+  width: min(940px, calc(100vw - 48px));
+  height: min(704px, calc(100dvh - 56px));
+}
+.prefs::backdrop {
+  background: #0f1d3338;
+}
+.prefs-wrap {
+  height: 100%;
+  display: grid;
+  grid-template-columns: var(--rail) minmax(0, 1fr);
+  overflow: hidden;
+  border-radius: inherit;
+}
+.prefs-rail {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  padding: 0 10px 12px;
+  background: #f6f7f9;
+  border-right: 1px solid var(--hair);
+}
+.modal .prefs-name {
+  display: flex;
+  align-items: center;
+  min-height: 60px;
+  padding-left: 12px;
+  font-size: 17px;
+}
+.prefs-rail nav {
+  position: relative;
+  display: grid;
+  gap: 2px;
+  min-height: 0;
+  overflow-y: auto;
+}
+.prefs-rail nav button {
+  position: relative;
+  justify-content: start;
+  gap: 11px;
+  min-height: 38px;
+  padding: 0 11px;
+  border-radius: 9px;
+  font-size: 14px;
+  color: #454c57;
+  text-align: left;
+  /* Inside the item, because the list clips what reaches past its edge. */
+  outline-offset: -1.5px;
+  /* The highlight is simply there. Nothing slides or fades between items. */
+  transition: none;
+}
+.prefs-rail nav button > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.prefs-rail nav button > svg:first-child {
+  color: var(--muted);
+}
+.prefs-rail nav button[aria-current] {
+  color: var(--blue);
+  background: #e6f0ff;
+  font-weight: 600;
+}
+.prefs-rail nav button[aria-current] > svg:first-child {
+  color: inherit;
+}
+.prefs-dot {
+  width: 7px;
+  height: 7px;
+  margin-left: auto;
+  border-radius: 50%;
+  background: var(--bright);
+  flex: none;
+}
+.prefs-rail .prefs-bad {
+  margin-left: auto;
+  color: var(--danger);
+}
+.prefs-live {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-top: auto;
+  padding: 12px 12px 4px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--muted);
+}
+.prefs-live svg {
+  color: var(--primary);
+}
+.prefs-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.prefs-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 60px;
+  padding: 0 14px 0 28px;
+}
+.prefs-head h1 {
+  flex: 1;
+  min-width: 0;
+  font-size: 18px;
+}
+.prefs-yaml {
+  font-size: 13px;
+  gap: 6px;
+  color: var(--muted);
+}
+.prefs-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border-top: 1px solid var(--hair);
+  outline: none;
+}
+.prefs-scroll.settings-space {
+  padding: 0 28px;
+}
+.prefs .settings-main {
+  width: 100%;
+  min-height: 0;
+  margin: 0;
+  padding: 0 0 12px;
+  display: block;
+}
+.prefs .change-notice {
+  margin: 16px 0 4px;
+}
+/* The window is already a surface. Sections need a rule between them, not another card. */
+.prefs .section-stack {
+  display: block;
+}
+.prefs .section-stack > :is(.settings-section, .account-row),
+.prefs .locked-info-wrap {
+  padding: 22px 0 24px;
+  border-radius: 0;
+  box-shadow: none;
+  background: none;
+}
+.prefs .section-stack > .account-row {
+  padding-block: 18px;
+}
+.prefs .section-stack > * + :is(.settings-section, .account-row) {
+  border-top: 1px solid var(--line);
+}
+.prefs .section-stack > .note {
+  margin-block: 4px 18px;
+}
+.prefs .settings-main .section-stack > .note {
+  padding: 0;
+}
+.prefs-foot {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  min-height: 64px;
+  padding: 11px 20px 11px 28px;
+  border-top: 1px solid var(--line);
+  background: #fff;
+  border-bottom-right-radius: inherit;
+  transition: background-color var(--fade-duration) ease;
+}
+.prefs-foot.asking {
+  background: #fff9ec;
+}
+.prefs-foot.failed {
+  background: #fff5f4;
+}
+.prefs-note {
+  flex: 1 1 150px;
+  min-width: 0;
+  font-size: 13.5px;
+}
+.prefs-note .error-msg {
+  line-height: 1.45;
+}
+.prefs-ask {
+  font-size: 14px;
+}
+.prefs-saved {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--green);
+  font-weight: 550;
+}
+.prefs-foot .actions {
+  margin-left: auto;
+  gap: 8px;
+}
+.prefs-foot .plain.abandon {
+  color: var(--danger);
+}
+@media (hover: hover) and (pointer: fine) {
+  .prefs-rail nav button:not([aria-current]):hover {
+    background: #eceef1;
+    color: var(--ink);
+  }
+}
+
+/* Proxy test */
+.proxy-test {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  min-height: 62px;
+  padding: 10px 12px 10px 14px;
+  border-radius: 11px;
+  background: var(--soft);
+  transition: background-color var(--fade-duration) ease;
+}
+.proxy-test.passed {
+  background: #eef8f4;
+}
+.proxy-test.failed {
+  background: #fff3f2;
+}
+.quick-proxy .proxy-test {
+  margin-top: 17px;
+}
+.proxy-answer {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-width: 0;
+}
+.proxy-answer > span:last-child {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+}
+.proxy-answer b {
+  font-size: 14px;
+  font-weight: 560;
+  color: var(--text);
+}
+.proxy-answer small {
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+.proxy-answer > svg,
+.failed .proxy-answer b {
+  color: var(--danger);
+}
+.proxy-test .btn {
+  min-width: 82px;
+}
+.proxy-test .btn.secondary {
+  background: #fff;
+  box-shadow: var(--lip);
+}
+.passed .meter-four .used {
+  background: #17a37d;
+}
+.passed .meter-four i {
+  height: 14px;
+  animation: meter-in 260ms var(--out) backwards;
+}
+.passed .meter-four i:nth-child(1) {
+  height: 5px;
+}
+.passed .meter-four i:nth-child(2) {
+  height: 8px;
+  animation-delay: 40ms;
+}
+.passed .meter-four i:nth-child(3) {
+  height: 11px;
+  animation-delay: 80ms;
+}
+.passed .meter-four i:nth-child(4) {
+  animation-delay: 120ms;
+}
+@keyframes meter-in {
+  from {
+    transform: scaleY(0.2);
+    transform-origin: bottom;
+    opacity: 0;
+  }
+}
+@media (max-width: 879px) {
+  .prefs {
+    --rail: 186px;
+    width: calc(100vw - 32px);
+    height: min(704px, calc(100dvh - 32px));
+  }
+  .prefs-head {
+    padding-left: 22px;
+  }
+  .prefs-scroll.settings-space {
+    padding-inline: 22px;
+  }
+  .prefs-foot {
+    padding-inline: 22px 16px;
+  }
+}
+
+/* Phones get a bottom sheet with two levels: categories with their current value, then one page. */
+@media (max-width: 670px) {
+  .prefs {
+    --leave: translateY(100%);
+    width: 100vw;
+    height: calc(100dvh - max(28px, env(safe-area-inset-top)));
+    margin: auto 0 0;
+    border-radius: 20px 20px 0 0;
+    /* Pulled up past its top, the sheet still reaches the bottom of the screen. */
+    box-shadow:
+      0 -10px 60px #0b152820,
+      0 60px 0 var(--floor, #fff);
+  }
+  .prefs[open] {
+    transition: transform var(--sheet-duration) var(--drawer);
+  }
+  .prefs:has(.prefs-foot.asking) {
+    --floor: #fff9ec;
+  }
+  .prefs:has(.prefs-foot.failed) {
+    --floor: #fff5f4;
+  }
+  /* The dim follows the sheet. sheetDrag.js sets how much of it is still in view. */
+  .prefs[open]::backdrop {
+    opacity: var(--seen, 1);
+    transition: opacity var(--sheet-duration) var(--drawer);
+  }
+  .prefs[data-held],
+  .prefs[data-held]::backdrop {
+    transition: none;
+  }
+  @starting-style {
+    .prefs[open] {
+      opacity: 1;
+      transform: translateY(100%);
+    }
+    .prefs[open]::backdrop {
+      opacity: 0;
+    }
+  }
+  .prefs-wrap {
+    display: flex;
+    flex-direction: column;
+  }
+  .prefs-main {
+    display: contents;
+  }
+  .prefs-grip {
+    flex: none;
+    display: grid;
+    place-items: center;
+    height: 20px;
+    touch-action: none;
+    cursor: grab;
+  }
+  .prefs-grip i {
+    width: 36px;
+    height: 5px;
+    border-radius: 5px;
+    background: #d7dbe0;
+  }
+  .prefs-head {
+    order: 1;
+    min-height: 48px;
+    padding: 0 10px 6px 20px;
+    touch-action: none;
+  }
+  .prefs[data-level='page'] .prefs-head {
+    padding-left: 10px;
+  }
+  .prefs-yaml span {
+    display: none;
+  }
+  .prefs-rail,
+  .prefs-scroll {
+    order: 2;
+    flex: 1;
+    min-height: 0;
+  }
+  .prefs-foot {
+    order: 3;
+    padding: 10px 16px max(10px, env(safe-area-inset-bottom));
+    border-radius: 0;
+  }
+  .prefs-rail {
+    padding: 0 0 max(10px, env(safe-area-inset-bottom));
+    background: #fff;
+    border: 0;
+    border-top: 1px solid var(--hair);
+  }
+  .prefs-rail nav {
+    margin: 0;
+    padding: 4px 12px;
+    gap: 0;
+  }
+  .prefs-rail nav button {
+    min-height: 52px;
+    padding: 0 8px;
+    font-size: 15px;
+    color: var(--text);
+  }
+  .prefs-rail nav button + button::before {
+    content: '';
+    position: absolute;
+    inset: 0 8px auto 38px;
+    height: 1px;
+    background: var(--hair);
+  }
+  .prefs-rail nav button > span {
+    flex: none;
+    max-width: 60%;
+  }
+  .prefs-rail nav button > small {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    text-align: right;
+    font-size: 13px;
+  }
+  .prefs-rail nav button > svg:last-child {
+    color: #a3abb6;
+    margin-inline: -4px;
+  }
+  .prefs-rail :is(.prefs-dot, .prefs-bad) {
+    margin-left: 0;
+  }
+  .prefs-live {
+    padding-inline: 20px;
+  }
+  .prefs-scroll.settings-space {
+    padding-inline: 20px;
+  }
+  .prefs-scroll .settings-main {
+    width: 100%;
+  }
+  .prefs-foot .actions {
+    flex: 1 1 auto;
+    justify-content: flex-end;
+  }
+  .prefs-foot.asking .prefs-note {
+    flex-basis: 100%;
+  }
+  .prefs-foot.asking .btn {
+    flex: 1 1 auto;
+    padding-inline: 10px;
+    font-size: 14px;
+  }
+  .prefs[data-settled] :is(.prefs-rail, .prefs-scroll) {
+    transition:
+      transform var(--move-duration) var(--drawer),
+      opacity var(--fade-duration) ease;
+  }
+  @starting-style {
+    .prefs[data-settled] .prefs-rail {
+      opacity: 0;
+      transform: translateX(-24px);
+    }
+    .prefs[data-settled] .prefs-scroll {
+      opacity: 0;
+      transform: translateX(24px);
+    }
+  }
+}
+@media (max-width: 420px) {
+  .prefs-foot.asking .actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(max-content, 1fr));
+    width: 100%;
+  }
+  .prefs-foot.asking .btn {
+    padding-inline: 6px;
+    font-size: 13.5px;
+  }
+  .prefs-foot.asking .btn.primary {
+    grid-column: 1 / -1;
+    grid-row: 1;
+  }
+}
+@media (max-width: 670px) and (prefers-reduced-motion: reduce) {
+  .prefs[open],
+  .prefs[open]::backdrop {
+    transition: opacity var(--fade-duration) ease;
+  }
+  @starting-style {
+    .prefs[open] {
+      opacity: 0;
+    }
+  }
+}

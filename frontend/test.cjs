@@ -29,6 +29,11 @@ async function test() {
   const urlReport = process.env.TMD_UI_REPORT;
   const snap = async (name) => {
     await page.evaluate(() => document.fonts.ready);
+    // Look at the settled page. Text that is still fading in would count as low contrast.
+    await page.evaluate(() => new Promise((next) => requestAnimationFrame(() => requestAnimationFrame(next))));
+    await page.waitForFunction(() =>
+      document.getAnimations().every((a) => a.playState !== 'running' || a.effect.getComputedTiming().endTime === Infinity),
+    );
     if (urlReport) {
       fs.mkdirSync(urlReport, { recursive: true });
       await page.screenshot({
@@ -96,6 +101,11 @@ async function test() {
     const title = (name) => get('heading', name).first().waitFor();
     const desktop = () => page.setViewportSize({ width: 1400, height: 900 });
     const mobile = () => page.setViewportSize({ width: 390, height: 844 });
+    const prefs = page.locator('dialog.prefs[open]');
+    const closeSettings = async () => {
+      await prefs.locator('.prefs-head').getByRole('button', { name: '关闭', exact: true }).click();
+      await prefs.waitFor({ state: 'detached' });
+    };
     const unlock = async (password = 'local-only-secret') => {
       await field('Web 管理密码').fill(password);
       await btn('解锁');
@@ -199,8 +209,8 @@ async function test() {
     assert.match(read(), /port: 12345/);
     await btn('设置应用凭证');
     await title('账号与通用');
-    await btn('账号菜单');
-    await get('menuitem', '锁定管理页').click();
+    await closeSettings();
+    await btn('锁定管理页');
     await btn('锁定');
     await title('解锁下载器');
     assert.equal(await page.locator('.settings-main,.account-menu').count(), 0);
@@ -218,6 +228,8 @@ async function test() {
     const shown = await page.locator('dialog pre').textContent();
     assert.ok(!shown.includes('local-only-secret') && !shown.includes('a'.repeat(32)));
     await page.keyboard.press('Escape');
+    await page.locator('dialog pre').waitFor({ state: 'detached' });
+    assert.ok(await prefs.isVisible(), 'Escape closes only the YAML window');
     let starts = 0, phones = 0, resends = 0, cancels = 0;
     context.on('request', (request) => {
       if (!request.url().endsWith('/api/login') || request.method() !== 'POST') return;
@@ -235,7 +247,8 @@ async function test() {
       Object.defineProperty(document, 'hidden', { configurable: true, value: !show });
       document.dispatchEvent(new Event('visibilitychange'));
     }, value);
-    await btn('返回登录');
+    await btn('去登录');
+    await prefs.waitFor({ state: 'detached' });
     await title('通过二维码登录 Telegram');
     await qr.waitFor();
     assert.equal(starts, 1);
@@ -273,7 +286,7 @@ async function test() {
     await sibling.close();
     await desktop();
     await btn('设置');
-    await btn('返回登录');
+    await closeSettings();
     await get('button', '重新获取二维码').waitFor();
     await btn(/^代理设置/);
     await page.getByRole('dialog').waitFor();
@@ -423,7 +436,7 @@ async function test() {
     assert.equal(starts, accepted, 'no QR while entering SMS, password or connected');
     assert.deepEqual([phones, resends], [1, 1], 'phone and resend require explicit actions');
     await desktop();
-    await page.locator('.byline').filter({ hasText: /channel_archive.*#30/ }).waitFor();
+    await page.getByRole('button', { name: '任务详情 · channel_archive' }).waitFor();
     const submissions = [];
     await page.route('**/api/tasks', (route) => {
       const req = route.request();
@@ -477,6 +490,8 @@ async function test() {
     await field('目标频道').fill('archive');
     await btn('核对转发');
     await btn('开启监听');
+    // The question stays, with its progress, until the server has answered.
+    await page.locator('dialog.confirm').waitFor({ state: 'detached' });
     await page.getByRole('dialog').waitFor({ state: 'hidden' });
     await text('等待新消息');
     await snap('08-tasks');
@@ -490,9 +505,17 @@ async function test() {
     await snap('10-mobile-tasks');
     await languages.compact();
     await btn('设置');
-    await title('账号与通用');
+    await title('设置');
     await snap('11-mobile-settings');
+    await prefs.getByRole('button', { name: /^账号与通用/ }).click();
+    await title('账号与通用');
+    await snap('11a-mobile-settings-page');
+    await btn('返回');
+    await title('设置');
+    await closeSettings();
     await desktop();
+    await btn('设置');
+    await title('账号与通用');
     for (const name of [
       '账号与通用',
       '网络代理',
@@ -503,7 +526,7 @@ async function test() {
       '网盘上传',
       'Web 管理',
     ]) {
-      await btn(name);
+      await prefs.getByRole('navigation').getByRole('button', { name, exact: true }).click();
       await title(name);
       if (name === '网盘上传') {
         await text('未安装 Aligo。安装 aligo 后重启，或使用 Rclone。');
@@ -511,15 +534,9 @@ async function test() {
       }
       if (name === 'Bot 与转发') {
         await text('同一条消息发往同一目标时，改用另一种方式可能触发防重复投递保护。请先核对目标中的消息。');
-        for (const locale of ['en', 'ru', 'uk', 'auto']) {
-          await languages.select(locale);
-          const messages = require('./src/locales/' + (locale === 'auto' ? 'zh' : locale) + '.json');
-          await text(messages['bot.kept']);
-          const forwarding = page.locator('.settings-section').filter({ hasText: messages['bot.kept'] });
-          assert.equal(await forwarding.getByRole('switch').count(), 0);
-        }
+        await languages.forwarding();
       }
-      assert.ok(await page.locator('.settings-main').isVisible());
+      assert.ok(await prefs.locator('.settings-main').isVisible());
     }
     await btn('下载与筛选');
     await snap('12-settings');
@@ -537,6 +554,24 @@ async function test() {
     await text('已与 config.yaml 同步');
     assert.match(read(), /# updated/);
     assert.doesNotMatch(read(), /avi/);
+    // Unsaved edits are kept until the user decides.
+    await field('视频格式').fill('mkv');
+    await page.keyboard.press('Escape');
+    await text('保存本次更改？');
+    await btn('继续编辑');
+    assert.equal(await field('视频格式').inputValue(), 'mkv');
+    await page.goBack();
+    await text('保存本次更改？');
+    await btn('放弃并关闭');
+    await prefs.waitFor({ state: 'detached' });
+    assert.doesNotMatch(read(), /mkv/);
+    await btn('设置');
+    await title('下载与筛选');
+    await field('视频格式').fill('mov');
+    await page.keyboard.press('Escape');
+    await btn('保存并关闭');
+    await prefs.waitFor({ state: 'detached' });
+    assert.match(read(), /mov/);
     await btn('账号菜单');
     await get('menuitem', '锁定管理页').click();
     await btn('锁定');
@@ -544,12 +579,13 @@ async function test() {
     await unlock();
     await title('任务队列');
     await btn('设置');
+    await btn('账号与通用');
     await title('账号与通用');
-    await btn('网络代理');
+    await prefs.getByRole('navigation').getByRole('button', { name: '网络代理', exact: true }).click();
     await title('网络代理');
+    // Categories are not separate pages, so one step back returns to the queue.
     await page.goBack();
-    await title('账号与通用');
-    await page.goBack();
+    await prefs.waitFor({ state: 'detached' });
     await title('任务队列');
     await languages.legacyLimits();
     await page.route('**/api/tasks', (route) =>
@@ -559,14 +595,17 @@ async function test() {
     await title('任务队列');
     await page.unroute('**/api/tasks');
     await page.locator('.network-notice').waitFor({ state: 'hidden' });
-    const oldHash = new URL(page.url()).hash;
     await badResponse('settings', { revision: '1', settings: {} });
     const failedRefresh = page.waitForResponse((r) => r.url().endsWith('/api/settings'));
     await page.evaluate(() => {
       location.hash = '#settings/account';
     });
     await failedRefresh;
-    await page.waitForFunction((hash) => location.hash === hash, oldHash);
+    // The window opens from the settings already loaded. An unusable refresh must not replace them.
+    await title('账号与通用');
+    await btn('下载与筛选');
+    assert.match(await field('视频格式').inputValue(), /mov/);
+    await closeSettings();
     await title('任务队列');
     await btn('新建任务');
     await context.clearCookies();
@@ -611,14 +650,14 @@ async function test() {
     // Leaving a field without an edit keeps the undo entry and the text.
     const written = "id>=2 and file_extension=='mp3'";
     await btn('表达式');
-    await page.locator('.df-advanced textarea').fill(written);
+    await page.locator('dialog.df-dialog .df-advanced textarea').fill(written);
     await btn('可视化');
     await btn('添加条件');
     await btn('扩展名');
     await btn('撤销');
     await field('第 2 条的值').press('Tab');
     await btn('表达式');
-    assert.equal(await page.locator('.df-advanced textarea').inputValue(), written);
+    assert.equal(await page.locator('dialog.df-dialog .df-advanced textarea').inputValue(), written);
     await btn('可视化');
     await page.getByRole('dialog').last().getByRole('button', { name: '常用模板' }).click();
     await btn(/图片和视频/);
@@ -688,9 +727,9 @@ async function test() {
     await page.locator('.df-logic').getByRole('button', { name: '清空', exact: true }).click();
     await btn('表达式');
     await btn('恢复原文');
-    const resetApply = page.locator('.df-dialog .modal-foot .primary');
+    const resetApply = page.locator('dialog.df-dialog .modal-foot .primary');
     assert.ok(await resetApply.isDisabled());
-    await page.locator('.df-dialog .tick').filter({ hasText: '-1003344' }).click();
+    await page.locator('dialog.df-dialog .tick').filter({ hasText: '-1003344' }).click();
     assert.ok(await resetApply.isEnabled());
     await page.keyboard.press('Escape');
     await page.getByText('下载话题', { exact: true }).click();
@@ -705,7 +744,7 @@ async function test() {
     await btn('编辑条件');
     await btn('表达式');
     const nestedRule = 'topic_id == 42 && (id == 101 || id == 102)';
-    const rawRule = page.locator('.df-advanced textarea');
+    const rawRule = page.locator('dialog.df-dialog .df-advanced textarea');
     await rawRule.fill(nestedRule);
     await applyDialog();
     await page.route('**/api/tasks/topics', (route) =>
@@ -713,8 +752,8 @@ async function test() {
       { times: 1 });
     await sourceInput.fill('@another_forum');
     await page.getByText('下载话题', { exact: true }).click();
-    const reviewRule = page.locator('.df-dialog .tick').filter({ hasText: '-1008888' });
-    const applyRule = page.locator('.df-dialog .modal-foot .primary');
+    const reviewRule = page.locator('dialog.df-dialog .tick').filter({ hasText: '-1008888' });
+    const applyRule = page.locator('dialog.df-dialog .modal-foot .primary');
     await reviewRule.waitFor();
     assert.equal(await rawRule.inputValue(), nestedRule);
     assert.ok(await applyRule.isDisabled());

@@ -10,8 +10,6 @@ import {
   PanelTop,
   Plus,
   Trash2,
-  FileCode2,
-  Check,
   ArrowRight,
   FilePenLine,
   LogOut,
@@ -25,7 +23,7 @@ import { TextField, Secret, Combo, Modal, Toggle, Tick, Confirm, IconButton, Err
 import { ArchiveEditor, Order, archiveDefaults } from './ArchiveEditor';
 import { newChannel } from './settingsModel';
 import { useI18n, languages } from './I18n';
-import { ProxyForm } from './Proxy';
+import { ProxyForm, ProxyTest } from './Proxy';
 import { FilterField } from './DownloadFilter';
 export const pages = [
   ['account', 'page.account', UserRound],
@@ -189,6 +187,7 @@ function Channels({ list, apply }) {
         <Confirm
           title={t('channel.remove')}
           danger
+          icon={Trash2}
           label={t('common.remove')}
           close={() => remove(null)}
           confirm={() => {
@@ -202,7 +201,7 @@ function Channels({ list, apply }) {
     </>
   );
 }
-function SettingsBody({ page, s, update, hasError, signed, login, logout, identity }) {
+export function SettingsBody({ page, s, update, hasError, signed, login, logout, identity }) {
   const {
     t,
     settingsText: { mediaNames },
@@ -280,6 +279,7 @@ function SettingsBody({ page, s, update, hasError, signed, login, logout, identi
       <>
         <Section title={t('account.connection')} info={t('account.proxyHint')}>
           <ProxyForm value={s.proxy} change={(proxy) => update({ proxy })} attempted={hasError} />
+          {s.proxyTest && <ProxyTest proxy={s.proxy} />}
         </Section>
         <small className="note">{t('proxy.changed')}</small>
       </>
@@ -488,99 +488,4 @@ function SettingsBody({ page, s, update, hasError, signed, login, logout, identi
         </Section>
       </>
     );
-}
-export function SettingsContent({
-  page,
-  s,
-  update,
-  signed,
-  login,
-  logout,
-  save,
-  dirty,
-  cancel,
-  pageChange,
-  issue,
-  serverYaml,
-  restart,
-  feedback,
-  reload,
-  busy,
-  identity,
-}) {
-  const { t } = useI18n();
-
-  const [yaml, showYaml] = useState(false);
-  const title = t(pages.find(([key]) => key === page)[1]);
-  return (
-    <div className="settings-main">
-      <div className="settings-title">
-        <div className="settings-lead">
-          <h1 tabIndex="-1">{title}</h1>
-          <Combo
-            compact
-            label={t('settings.section')}
-            value={page}
-            options={pages.map(([value, label]) => ({ value, label: t(label) }))}
-            onChange={pageChange}
-          />
-        </div>
-        <button
-          className="btn secondary small yaml-btn"
-          aria-label={t('settings.yaml')}
-          title={t('settings.yaml')}
-          onClick={() => {
-            showYaml(true);
-          }}
-        >
-          <FileCode2 size={17} />
-          <span>{t('settings.yaml')}</span>
-        </button>
-      </div>
-      {restart && (
-        <p className="change-notice" role="status">
-          {t('settings.restart')}
-        </p>
-      )}
-      <div key={page} className="section-stack">
-        <SettingsBody {...{ page, s, update, signed, login, logout, identity }} hasError={!!issue} />
-      </div>
-      <div className={'settings-foot' + (dirty ? ' changed' : '')}>
-        {feedback ? (
-          <div>
-            <ErrorLine>{feedback}</ErrorLine>
-            <button type="button" className="btn link small" disabled={busy} onClick={reload}>
-              {t('common.reload')}
-            </button>
-          </div>
-        ) : issue ? (
-          <ErrorLine>{issue[1]}</ErrorLine>
-        ) : (
-          <span className="note">{dirty ? t('settings.dirty') : t('settings.synced')}</span>
-        )}
-        <div className="actions">
-          {dirty && (
-            <button className="btn plain" onClick={cancel}>
-              {t('common.discard')}
-            </button>
-          )}
-          <button className="btn primary" disabled={!dirty || busy} onClick={save}>
-            <Check size={17} />
-            {t('settings.save')}
-          </button>
-        </div>
-      </div>
-      {yaml && (
-        <Modal title="config.yaml" kind="yaml-modal" onClose={() => showYaml(false)}>
-          <p className="note">
-            {dirty && <>{t('settings.unsaved')} </>}
-            {t('settings.redacted')}
-          </p>
-          <pre className="code-block" tabIndex="0">
-            {serverYaml}
-          </pre>
-        </Modal>
-      )}
-    </div>
-  );
 }

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useLayoutEffect } from 'react';
+import React, { memo, useCallback, useState, useEffect, useMemo, useRef, useLayoutEffect } from 'react';
 import {
   Plus,
   Search,
@@ -14,23 +14,31 @@ import {
   Pause,
   Filter,
   CheckCircle2,
+  Download,
+  Forward,
+  Radio,
+  RefreshCw,
 } from 'lucide-react';
 import { Combo, IconButton } from './Controls';
 import { NewTask } from './JobDialogs';
 import Details from './Details';
 import { HistoryButton } from './DownloadHistory';
 import { resultCount } from './historyData';
-import { actionFor, onlySkipped, pendingVerification } from './jobs';
+import { actionFor, idle, isScan, noData, onlySkipped, openTotal, pendingVerification } from './jobs';
 import { useI18n } from './I18n';
-import { useMedia, Sheet, FileArt, Track, QuickAction, JobName } from './Parts';
+import { useMedia, Sheet, FileArt, Track, QuickAction, JobName, Mark } from './Parts';
 import { Pocket, Speed, Snapshot, Filters, statusKeys } from './Activity';
+import { RowSkeleton, Spin, shake, useDelayed, useLinger } from './Waiting';
+import { useListMotion } from './listMotion';
+import { edges, useEdges } from './motion';
 const origins = { all: Filter, web: Globe2, bot: Bot, config: FileCog2 };
 const empty = { query: '', source: 'all', status: 'all' };
-function Info({ job: j, restored }) {
+function Info({ job: j, restored, held }) {
   const {
     t,
+    describe,
     describeJob,
-    jobs: { status, pair, deliveryLabel, when, bytes, speed, stateLabels, percent, remaining },
+    jobs: { actions, status, pair, deliveryLabel, when, bytes, pace, extra, stateLabels, percent, remaining },
   } = useI18n();
 
   function routeLine(j) {
@@ -48,6 +56,54 @@ function Info({ job: j, restored }) {
     return t('tasks.message', { id: j.msg }) + (j.end && j.end !== j.msg ? ' – #' + j.end : '');
   }
   const f = j.kind === 'download';
+  // The narrow column has room for the count. The size goes below the speed.
+  const brief = pair(j, true);
+  const still = restored || idle(j, held);
+  if (j.issue)
+    return (
+      <span className="progress-cell fail-info undone">
+        <span className="inline-value">
+          <CircleAlert size={14} />
+          {t('tasks.undone', { action: actions[j.issue.action] })}
+        </span>
+        <span>{describe(j.issue.error)}</span>
+      </span>
+    );
+  // The bar fills, turns green and confirms before the row joins the finished group.
+  if (f && j.landed && j.state === 'done')
+    return (
+      <>
+        <span className="progress-cell file-meter">
+          <span className="track-line">
+            <Track job={{ ...j, done: j.total }} />
+            <b>100%</b>
+          </span>
+          <span>{pair({ ...j, done: j.total })}</span>
+        </span>
+        <span className="pace">
+          <b className="landed">
+            <CheckCircle2 size={15} />
+            {t('tasks.complete')}
+          </b>
+        </span>
+      </>
+    );
+  if (f && j.state === 'active' && !j.total && !j.error)
+    return (
+      <>
+        <span className="progress-cell file-meter">
+          {!still && (
+            <span className="track-line">
+              <Track job={j} open />
+            </span>
+          )}
+          <span>{j.files > 1 ? brief : t('tasks.reading')}</span>
+        </span>
+        <span className="pace">
+          <b>{status(j)}</b>
+        </span>
+      </>
+    );
   if (j.error)
     return (
       <>
@@ -62,7 +118,7 @@ function Info({ job: j, restored }) {
             {j.pendingRetry > 0
               ? `${t('records.pendingRetry', { n: j.pendingRetry })} · ${j.pendingIds.map((id) => '#' + id).join(', ')}`
               : f
-                ? pair(j)
+                ? brief
                 : t('tasks.forwarded', { n: j.done })}
           </span>
         </span>
@@ -149,11 +205,28 @@ function Info({ job: j, restored }) {
     return (
       <>
         <span className="progress-cell">
-          <span className="inline-value">{j.total > 0 ? bytes(j.total) : pair(j)}</span>
-          {j.total > 0 && <span>{t('tasks.waiting')}</span>}
+          <span className="inline-value">{j.total > 0 && !openTotal(j) ? bytes(j.total) : brief}</span>
+          {j.total > 0 && !openTotal(j) && <span>{t('tasks.waiting')}</span>}
         </span>
         <span className="pace">
-          <b>{j.state === 'active' ? speed(j.rate) : stateLabels[j.state]}</b>
+          <b>{j.state === 'active' ? pace(j, held) : stateLabels[j.state]}</b>
+        </span>
+      </>
+    );
+  if (openTotal(j))
+    return (
+      <>
+        <span className="progress-cell file-meter">
+          {j.state === 'active' && !still && (
+            <span className="track-line">
+              <Track job={j} open />
+            </span>
+          )}
+          <span>{brief}</span>
+        </span>
+        <span className="pace">
+          <b>{j.state === 'active' && !restored ? pace(j, held) : stateLabels[j.state]}</b>
+          {extra(j) && <span>{extra(j)}</span>}
         </span>
       </>
     );
@@ -161,15 +234,18 @@ function Info({ job: j, restored }) {
     <>
       <span className="progress-cell file-meter">
         <span className="track-line">
-          <Track job={j} />
+          <Track job={idle(j, held) ? { ...j, state: 'paused' } : j} open={noData(j) && !still} />
           <b>{percent(j)}</b>
         </span>
-        <span>{pair(j)}</span>
+        <span>
+          {pair(j)}
+          {j.files > 1 && ' · ' + t('tasks.files', { done: j.completed, total: j.files })}
+        </span>
       </span>
       <span className="pace">
         {j.state === 'active' && !restored ? (
           <>
-            <b>{speed(j.rate)}</b>
+            <b>{pace(j, held)}</b>
             {j.rate > 0 && j.total > j.done && <span>{t('eta.left', { time: remaining(j) })}</span>}
           </>
         ) : (
@@ -179,31 +255,48 @@ function Info({ job: j, restored }) {
     </>
   );
 }
-function TaskRow({ job: j, change, blocked, selected, choose }) {
+const scanFile = (j) => (j.state === 'active' ? j.name : '');
+const shaken = new WeakSet();
+// The queue refreshes every second. Only rows whose own data changed are drawn again.
+const TaskRow = memo(function TaskRow({ job: j, change, blocked, held, selected, choose, find, arrived }) {
   const {
     t,
     describeJob,
-    jobs: { status, pair, deliveryLabel, title, sourceLabels, speed, kindLabels, progressNote },
+    jobs: { status, pair, deliveryLabel, title, sourceLabels, pace, kindLabels, progressNote },
   } = useI18n();
 
   const isFile = j.kind === 'download',
+    scan = isScan(j),
     note = progressNote(j),
     origin = sourceLabels[j.from];
   const description = [
     status(j),
     origin,
-    isFile ? j.channel + (j.msg ? ' #' + j.msg : '') : deliveryLabel(j),
+    scan ? t('tasks.channel') : isFile ? j.channel + (j.msg ? ' #' + j.msg : '') : deliveryLabel(j),
     isFile ? describeJob(j) || pair(j) : t('tasks.forwarded', { n: j.done }),
     note,
-    isFile && j.state === 'active' && !note ? speed(j.rate) : null,
+    isFile && j.state === 'active' && !note ? pace(j, held) : null,
   ]
     .filter(Boolean)
     .join(', ');
+  const row = useRef(null);
+  useEffect(() => {
+    // A row is built anew when it moves or the list changes. The same failure shakes it only once.
+    if (!j.issue || shaken.has(j.issue)) return;
+    shaken.add(j.issue);
+    shake(row.current);
+  }, [j.issue]);
+  useEffect(() => {
+    if (j.landed && j.state === 'failure') shake(row.current);
+  }, [j.landed, j.state]);
   return (
     <li
+      ref={row}
       data-row-id={j.id}
-      className={'transfer ' + j.kind + ' ' + j.state + (selected ? ' selected' : '')}
+      data-flip={j.id}
+      className={'transfer ' + j.kind + ' ' + j.state + (selected ? ' selected' : '') + (arrived ? ' arrived' : '')}
     >
+      {arrived && <i className="arrival" aria-hidden="true" />}
       <button
         className="transfer-body"
         aria-label={t('tasks.inspect', { name: title(j) })}
@@ -215,21 +308,24 @@ function TaskRow({ job: j, change, blocked, selected, choose }) {
           <FileArt job={j} />
           <span className="file-lines">
             <strong>
-              <JobName job={j} />
+              <JobName job={j} find={find} />
             </strong>
             <span className="byline">
-              <span>{isFile ? j.channel : kindLabels[j.kind]}</span>
-              {isFile && j.msg > 0 && <span>#{j.msg}</span>}
+              {/* The title names the channel. While it runs, this line names the file being saved. */}
+              <span>
+                {isFile ? <Mark text={scan ? scanFile(j) || t('tasks.channel') : j.channel} find={find} /> : kindLabels[j.kind]}
+              </span>
+              {isFile && !scan && j.msg > 0 && <span>#{j.msg}</span>}
               <i aria-hidden="true" />
               <span>{origin}</span>
             </span>
           </span>
         </span>
-        <Info job={j} restored={!!note} />
+        <Info job={j} restored={!!note} held={held} />
         {note && <span className="progress-note">{note}</span>}
       </button>
       <div className="one-action">
-        {!actionFor(j) ? (
+        {!actionFor(j) && !j.issue ? (
           <button
             className="end-open"
             aria-label={t('tasks.inspectBrief', { name: title(j) })}
@@ -243,8 +339,8 @@ function TaskRow({ job: j, change, blocked, selected, choose }) {
       </div>
     </li>
   );
-}
-function Group({ state, rows, closed, collapse, ...props }) {
+});
+function Group({ state, rows, closed, collapse, sel, arrived, ...props }) {
   const {
     jobs: { stateLabels },
   } = useI18n();
@@ -252,7 +348,7 @@ function Group({ state, rows, closed, collapse, ...props }) {
   if (!rows.length) return null;
   return (
     <section className={'batch ' + state} aria-label={stateLabels[state]}>
-      <h2>
+      <h2 data-flip={'group:' + state}>
         <button className="fold" aria-expanded={!closed} onClick={collapse}>
           <ChevronDown size={15} className="fold-icon" />
           {stateLabels[state]}
@@ -262,7 +358,13 @@ function Group({ state, rows, closed, collapse, ...props }) {
       {!closed && (
         <ul>
           {rows.map((j) => (
-            <TaskRow key={j.id} job={j} {...props} selected={props.sel === j.id} />
+            <TaskRow
+              key={j.id}
+              job={j}
+              {...props}
+              selected={sel === j.id}
+              arrived={arrived === j.id}
+            />
           ))}
         </ul>
       )}
@@ -333,38 +435,62 @@ function SearchLine({ filter, patch, expanded, reveal, input }) {
     </div>
   );
 }
-export default function Tasks({
-  kind,
-  engine,
-  dispatch,
-  busy,
-  ready,
-  feedback,
-  clearError,
-  syncMessage,
-  noticeText,
-  settings,
-  goSettings,
-  notify,
-  selection,
-}) {
+// Starting points for an empty queue. Each opens the form with its type already chosen.
+const starters = [
+  ['download', 'kind.newDownload', 'tasks.startDownload', Download],
+  ['forward', 'kind.newForward', 'tasks.startForward', Forward],
+  ['listen', 'kind.newListen', 'tasks.startListen', Radio],
+];
+function Starters({ kind, open, disabled }) {
+  const { t } = useI18n();
+  const offered = starters.filter(([key]) => kind === 'all' || key === kind);
+  return (
+    <div className="empty-state first-use">
+      <h2>{t('tasks.empty')}</h2>
+      <p>{t('tasks.emptyHint')}</p>
+      <div className="starters">
+        {offered.map(([key, name, hint, Icon]) => (
+          <button key={key} type="button" disabled={disabled} onClick={() => open({ kind: key })}>
+            <span className={'art ' + (key === 'download' ? '' : key)}>
+              <Icon size={20} strokeWidth={1.9} />
+            </span>
+            <span>
+              <strong>{t(name)}</strong>
+              <small>{t(hint)}</small>
+            </span>
+            <ChevronRight size={16} />
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+export default function Tasks({ kind, queue, covered, syncMessage, noticeText, settings, goSettings, notify }) {
   const {
     t,
-    jobs: { kindLabels, sourceLabels, stateLabels },
+    describe,
+    jobs: { kindLabels, sourceLabels, stateLabels, actions, title },
   } = useI18n();
+  const { engine, ready, loaded, selection, creating } = queue;
 
   const [sel, select] = useState(null),
     [create, add] = useState(null),
     [filter, setFilter] = useState(empty),
     [folded, fold] = useState([]),
     [expanded, reveal] = useState(false),
-    [mobilePanel, setPanel] = useState(false);
+    [mobilePanel, setPanel] = useState(false),
+    [arrived, arrive] = useState(null),
+    [refreshing, setRefreshing] = useState(false);
   const mobile = useMedia('(max-width:879px)'),
     compact = useMedia('(max-width:670px)');
   const listRef = useRef(null),
+    ghosts = useRef(null),
+    messages = useRef(null),
     input = useRef(null),
     restore = useRef(null),
     meterButton = useRef(null);
+  const loading = useDelayed(!loaded);
+  const shown = loaded && !loading;
   const { jobs, paused: held } = engine,
     job = jobs.find((j) => j.id === sel);
   const area = jobs.filter((j) => kind === 'all' || j.kind === kind);
@@ -372,30 +498,82 @@ export default function Tasks({
   const pre = area.filter(
     (j) =>
       (filter.source === 'all' || filter.source === j.from) &&
-      [j.channel, j.name, j.peer, j.dest, j.msg || null, kindLabels[j.kind], sourceLabels[j.from]]
+      [j.channel, isScan(j) ? scanFile(j) : j.name, j.peer, j.dest, j.msg || null, kindLabels[j.kind], sourceLabels[j.from]]
         .join(' ')
         .toLowerCase()
         .includes(search),
   );
-  const list = pre.filter((j) => filter.status === 'all' || filter.status === j.state);
+  // `group` lags behind `state` for a moment, so a row settles before it moves.
+  const list = pre.filter((j) => filter.status === 'all' || filter.status === j.group);
   const counts = Object.fromEntries(
     statusKeys.map((k) => [k, k === 'all' ? pre.length : pre.filter((j) => j.state === k).length]),
   );
+  const groups = statusKeys.slice(1).map((k) => [k, list.filter((j) => j.group === k)]);
   const hasCriteria = filter.query || filter.source !== 'all' || filter.status !== 'all';
   // The open mobile search already shows the query and its clear button.
   const showCriteria =
     hasCriteria && (!compact || !expanded || filter.status !== 'all' || filter.source !== 'all');
   const downloadView = kind === 'all' || kind === 'download',
-    toggle = ready ? () => dispatch({ action: held ? 'resume_downloads' : 'pause_downloads' }) : null;
-  const close = () => {
-    clearError();
-    select(null);
-  };
+    toggle = ready ? queue.toggleAll : null;
+  // A row that changes groups is built anew, and so is the panel of a retried task.
+  // Hand the focus over, so the keyboard keeps its place.
+  const focused = document.activeElement;
+  const focusedRow = focused?.closest('[data-row-id]');
+  const focusedPanel = focused?.closest('.details');
+  useLayoutEffect(() => {
+    // A closing panel turns inert before it leaves.
+    const lost = (el) => !el?.isConnected || !!el.closest('.inspector[inert]');
+    if ((!focusedRow && !focusedPanel) || !lost(focused)) return;
+    // The replacement of a retried task is selected right after this commit.
+    if (focusedPanel && sel && !job) return;
+    if (document.activeElement !== document.body && document.activeElement !== focused) return;
+    const keys = document.documentElement.dataset.keys;
+    const part = focused.matches('.transfer-body') ? '.transfer-body' : '.quick, .end-open';
+    const action = document.querySelector('.details .detail-actions .primary');
+    const next = focusedPanel
+      ? lost(action)
+        ? returnRow()
+        : action
+      : row(focusedRow.dataset.rowId)?.querySelector(part) || (keys && resting());
+    next?.focus({ preventScroll: true });
+    if (keys) next?.scrollIntoView({ block: 'nearest' });
+  });
+  const listArea = useEdges(listRef);
+  useListMotion(listRef, ghosts, {
+    order: groups.map(([k, rows]) => k + (folded.includes(k) ? '-' : ':') + rows.map((j) => j.id)).join('|'),
+    filter: [kind, filter.query, filter.source, filter.status].join('|'),
+    ready: shown,
+  });
+
+  // Each task type remembers its own filter and scroll position.
+  const places = useRef(new Map());
+  const seen = useRef({ kind, filter, top: 0 });
+  useLayoutEffect(() => {
+    const last = seen.current;
+    if (last.kind !== kind) {
+      places.current.set(last.kind, { filter: last.filter, top: last.top });
+      const place = places.current.get(kind) || { filter: empty, top: 0 };
+      if (last.filter === filter) setFilter(place.filter);
+      fold([]);
+      select((id) => {
+        const current = jobs.find((j) => j.id === id);
+        return current && (kind === 'all' || current.kind === kind) ? id : null;
+      });
+      const top = () => listRef.current?.scrollTo({ top: place.top, behavior: 'instant' });
+      top();
+      requestAnimationFrame(top);
+      seen.current = { kind, filter: place.filter, top: place.top };
+    } else seen.current.filter = filter;
+  });
+
+  const close = useCallback(() => select(null), []);
+  const lastId = useRef(null);
   const remember = (j, el) => {
     restore.current = el;
     lastId.current = j.id;
   };
-  const lastId = useRef(null);
+  const row = (id) => document.querySelector('[data-row-id="' + CSS.escape(id) + '"]');
+  const resting = () => document.querySelector('.clear-all') || document.querySelector('.create-button');
   const returnRow = () =>
     (lastId.current && row(lastId.current)?.querySelector('.transfer-body')) ||
     (restore.current?.isConnected ? restore.current : document.querySelector('.create-button'));
@@ -405,19 +583,13 @@ export default function Tasks({
     close();
     fold([]);
   };
-  const closeSummary = () => {
-    setPanel(false);
-    clearError();
-  };
+  const closeSummary = () => setPanel(false);
   const openSummary = (e) => {
-    clearError();
     meterButton.current = e.currentTarget;
     notify('');
     setPanel(true);
   };
   const choose = (j, el) => {
-    if (busy) return;
-    clearError();
     remember(j, el);
     setPanel(false);
     notify('');
@@ -462,33 +634,74 @@ export default function Tasks({
   }, [compact]);
   const heldHint = held && downloadView;
   const handled = useRef(null);
-  const row = (id) => document.querySelector('[data-row-id="' + CSS.escape(id) + '"]');
   useLayoutEffect(() => {
     if (!selection || handled.current === selection) return;
     handled.current = selection;
+    if (selection.replaces) {
+      if (lastId.current === selection.replaces) lastId.current = selection.id;
+      select((id) => (id === selection.replaces ? selection.id : id));
+      return;
+    }
     clear();
     lastId.current = selection.id;
     if (selection.open) select(selection.id);
-    const frame = requestAnimationFrame(
-      () => selection.id && row(selection.id)?.scrollIntoView({ block: 'nearest' }),
-    );
+    if (selection.created) arrive(selection.id);
+    const frame = requestAnimationFrame(() => row(selection.id)?.scrollIntoView({ block: 'nearest' }));
     return () => cancelAnimationFrame(frame);
   }, [selection]);
   useEffect(() => {
-    if (sel && !job) select((current) => (current === sel ? null : current));
-  }, [sel, job]);
+    if (!arrived) return;
+    const timer = setTimeout(() => arrive(null), 2400);
+    return () => clearTimeout(timer);
+  }, [arrived]);
+  // A retried task leaves the queue under its old id. Keep the panel until the new one is known.
+  const replacing = !!sel && !!queue.waitingFor(sel);
+  useEffect(() => {
+    if (sel && !job && loaded && !replacing) select((current) => (current === sel ? null : current));
+  }, [sel, job, loaded, replacing]);
+  useEffect(() => {
+    if (engine.issue) shake(messages.current);
+  }, [engine.issue]);
+
+  // A finished download normally confirms itself in its row. Speak up only when that row is
+  // out of sight, and keep a failure on screen until someone deals with it.
+  const reported = useRef(null);
+  useEffect(() => {
+    // Behind a window the row cannot be seen. Report it once the queue is in view again.
+    if (!queue.events || reported.current === queue.events || covered || create) return;
+    reported.current = queue.events;
+    const box = listRef.current?.getBoundingClientRect();
+    const hidden = queue.events.items.filter(({ id }) => {
+      const r = row(id)?.getBoundingClientRect();
+      return !r || !box || r.bottom < box.top + 8 || r.top > box.bottom - 8;
+    });
+    if (!hidden.length) return;
+    const first = jobs.find((j) => j.id === hidden[0].id);
+    const failure = hidden.some((e) => e.state === 'failure');
+    notify({
+      key: hidden.length > 1 ? 'notice.finishedMany' : failure ? 'notice.failed' : 'notice.finished',
+      n: hidden.length,
+      name: first ? (first.name ? title(first) : first.channel) : '',
+      alert: failure,
+      view: first && (() => {
+        setFilter(empty);
+        select(first.id);
+        lastId.current = first.id;
+        requestAnimationFrame(() => row(first.id)?.scrollIntoView({ block: 'nearest' }));
+      }),
+    });
+  }, [queue.events, covered, !create]);
+
   async function change(j, action, quick = false) {
     if (!ready) return false;
     const keyboard = quick && document.documentElement.dataset.keys;
-    const ok = await dispatch({ action, id: j.id, version: j.version }, { quick });
+    // A row that leaves the filtered list takes its button along, so offer the way back in a notice.
+    const ok = await queue.change(j, action, { announce: filter.status !== 'all' });
     if (!ok) return false;
-    fold([]);
     if (keyboard) {
       requestAnimationFrame(() => {
-        const focus =
-          row(j.id)?.querySelector('.quick') ||
-          document.querySelector('.clear-all') ||
-          document.querySelector('.create-button');
+        const next = handled.current?.replaces === j.id ? handled.current.id : j.id;
+        const focus = row(next)?.querySelector('.quick') || resting();
         focus?.focus({ preventScroll: true });
         focus?.scrollIntoView({ block: 'nearest' });
       });
@@ -496,11 +709,31 @@ export default function Tasks({
     return true;
   }
   async function submit(body) {
-    if (await dispatch(body, { create: true })) add(null);
+    if (await queue.create(body)) add(null);
   }
+  async function refresh() {
+    if (refreshing) return;
+    setRefreshing(true);
+    try {
+      await queue.refresh();
+    } catch {
+      // The connection notice already explains an interrupted refresh.
+    } finally {
+      setRefreshing(false);
+    }
+  }
+  const latest = useRef();
+  latest.current = { choose, change };
+  const handlers = useMemo(
+    () => ({
+      choose: (...args) => latest.current.choose(...args),
+      change: (...args) => latest.current.change(...args),
+    }),
+    [],
+  );
   const openNew = (prefill) => {
     if (!ready && !prefill) return;
-    clearError();
+    queue.clearProblem();
     notify('');
     add({ prefill });
   };
@@ -510,7 +743,7 @@ export default function Tasks({
     forward: t('tasks.forwards'),
     listen: t('kind.listen'),
   }[kind];
-  const sheetStatus = feedback || syncMessage;
+  const sheetStatus = syncMessage;
   const sheetBanner = sheetStatus ? (
     <div role="alert" className="sheet-message warning">
       {sheetStatus}
@@ -520,24 +753,40 @@ export default function Tasks({
       {noticeText}
     </div>
   ) : null;
-  const details = job ? (
+  // The phone overview covers the list, so a failure started there is explained there.
+  const queueError = engine.issue && (
+    <div className="task-error" role="alert">
+      <CircleAlert size={16} />
+      <span>
+        {t(engine.issue.action === 'pause_downloads' ? 'activity.pauseAll' : 'activity.resumeAll')}
+        {' · '}
+        {describe(engine.issue.error)}
+      </span>
+      <button type="button" className="link-btn" onClick={queue.retryAll} disabled={!ready}>
+        {t('common.retry')}
+      </button>
+      <IconButton label={t('tasks.dismiss')} icon={X} onClick={() => queue.dismiss('queue')} />
+    </div>
+  );
+  const inspected = useLinger(job, 240);
+  const details = inspected ? (
     <Details
-      key={job.id}
-      {...{ job, change, held, close, mobile, ready, busy, clearError }}
+      key={inspected.id}
+      {...{ job: inspected, change, held, close, mobile, ready }}
+      clearError={() => queue.dismiss(inspected.id)}
       onPrefill={openNew}
-      feedback={feedback || (mobile && syncMessage)}
-      proxy={() => {
-        close();
-        goSettings('proxy');
-      }}
+      feedback=""
+      proxy={() => goSettings('proxy')}
     />
   ) : null;
   const overview = downloadView ? (
-    <Speed {...{ engine, toggle }} />
+    <Speed {...{ engine, toggle }} loading={!shown} />
   ) : (
     <Snapshot {...{ area, kind, choose }} />
   );
-  const filters = <Filters counts={counts} selected={filter.status} filter={changeStatus} />;
+  const filters = (
+    <Filters counts={counts} selected={filter.status} filter={changeStatus} loading={!shown} />
+  );
   const sidebar = (
     <>
       {overview}
@@ -566,11 +815,11 @@ export default function Tasks({
                 aria-haspopup="dialog"
               >
                 {filter.status === 'all' ? t('activity.all') : stateLabels[filter.status]}
-                <span>{list.length}</span>
+                <span>{shown ? list.length : '·'}</span>
                 <ChevronDown size={15} />
               </button>
             ) : (
-              <span aria-label={t('tasks.count', { n: list.length })}>{list.length}</span>
+              <span aria-label={t('tasks.count', { n: list.length })}>{shown ? list.length : '·'}</span>
             )}
           </div>
           <div className="list-tools">
@@ -611,7 +860,7 @@ export default function Tasks({
             )}
           </div>
         )}
-        <div className="queue-messages">
+        <div className="queue-messages" ref={messages}>
           {showCriteria && (
             <div className="applied">
               <span>
@@ -629,12 +878,7 @@ export default function Tasks({
               </button>
             </div>
           )}
-          {feedback && !create && !job && !mobilePanel && (
-            <div className="task-error" role="alert">
-              {feedback}
-              <IconButton label={t('tasks.dismiss')} icon={X} onClick={clearError} />
-            </div>
-          )}
+          {!mobilePanel && queueError}
           {heldHint && (
             <div className="paused-alert">
               <Pause size={15} />
@@ -645,40 +889,69 @@ export default function Tasks({
             </div>
           )}
         </div>
-        <div className="all-batches" ref={listRef} role="region" aria-label={caption} tabIndex={0}>
-          {statusKeys.slice(1).map((k) => (
-            <Group
-              key={k}
-              state={k}
-              rows={list.filter((j) => j.state === k)}
-              closed={folded.includes(k)}
-              collapse={() =>
-                fold((prev) => (prev.includes(k) ? prev.filter((a) => a !== k) : [...prev, k]))
-              }
-              {...{ choose, change, sel }}
-              blocked={!ready}
-            />
-          ))}
-          {!list.length && !ready && (
-            <p className="queue-sync" role="status">
+        <div
+          className="all-batches"
+          ref={listArea}
+          role="region"
+          aria-label={caption}
+          aria-busy={!shown}
+          tabIndex={0}
+          onScroll={(e) => (seen.current.top = e.currentTarget.scrollTop)}
+        >
+          {shown &&
+            groups.map(([k, rows]) => (
+              <Group
+                key={k}
+                state={k}
+                rows={rows}
+                closed={folded.includes(k)}
+                collapse={() =>
+                  fold((prev) => (prev.includes(k) ? prev.filter((a) => a !== k) : [...prev, k]))
+                }
+                {...{ sel, arrived }}
+                {...handlers}
+                find={search}
+                blocked={!ready}
+                held={held}
+              />
+            ))}
+          <div className="row-ghosts" ref={ghosts} aria-hidden="true" inert />
+          {loading && <RowSkeleton rows={7} />}
+          {!shown && (
+            <p className="screen-only" role="status">
               {t('tasks.sync')}
             </p>
           )}
-          {!list.length && ready && (
-            <div className="empty-state">
-              <Inbox size={34} />
-              <h2>{hasCriteria ? t('tasks.noMatches') : t('tasks.empty')}</h2>
-              <p>{hasCriteria ? t('tasks.noMatchesHint') : t('tasks.emptyHint')}</p>
-              <button className="btn plain" onClick={hasCriteria ? clear : () => openNew()}>
-                {hasCriteria ? t('tasks.clearAll') : t('tasks.new')}
-              </button>
-            </div>
-          )}
+          {shown &&
+            !list.length &&
+            (hasCriteria ? (
+              <div className="empty-state">
+                <Inbox size={34} />
+                <h2>{t('tasks.noMatches')}</h2>
+                <p>{t('tasks.noMatchesHint')}</p>
+                <button className="btn plain" onClick={clear}>
+                  {t('tasks.clearAll')}
+                </button>
+              </div>
+            ) : (
+              <Starters kind={kind} open={openNew} disabled={!ready} />
+            ))}
         </div>
         <footer className="queue-foot">
           <div className="queue-summary">
-            <span>{t('tasks.showing', { n: list.length })}</span>
-            <span>{ready ? t('tasks.synced') : t('tasks.syncing')}</span>
+            <span>{shown && t('tasks.showing', { n: list.length })}</span>
+            <button
+              type="button"
+              className="refresh"
+              aria-label={t('tasks.refresh')}
+              title={t('tasks.refresh')}
+              aria-busy={refreshing || undefined}
+              disabled={!ready && !refreshing}
+              onClick={refresh}
+            >
+              <Spin active={refreshing} icon={RefreshCw} size={13} />
+              <span>{ready ? t('tasks.synced') : t('tasks.syncing')}</span>
+            </button>
           </div>
           {downloadView && (engine.history || jobs.some((j) => j.history)) && (
             <HistoryButton ready={ready} jobs={jobs} />
@@ -700,7 +973,7 @@ export default function Tasks({
           </Sheet>
           <Sheet
             group="info-sheet"
-            message={sheetBanner}
+            message={(!sheetStatus && queueError) || sheetBanner}
             label={t('tasks.overview')}
             open={mobilePanel}
             exit={closeSummary}
@@ -711,7 +984,7 @@ export default function Tasks({
                 <h2>{t('tasks.overview')}</h2>
                 <IconButton label={t('tasks.closeOverview')} icon={X} onClick={closeSummary} />
               </header>
-              <div className="mobile-card-content" data-base-ui-swipe-ignore="">
+              <div className="mobile-card-content" ref={edges} data-base-ui-swipe-ignore="">
                 {overview}
                 {filters}
               </div>
@@ -720,10 +993,13 @@ export default function Tasks({
         </>
       ) : (
         <aside className="inspect-rail" aria-label={job ? t('details.title') : t('tasks.overview')}>
-          {job ? (
-            <div className="inspector">{details}</div>
-          ) : (
-            <div className="rail-inner">{sidebar}</div>
+          <div className="rail-inner" ref={edges} inert={!!job}>
+            {sidebar}
+          </div>
+          {details && (
+            <div className="inspector" data-shown={job ? '' : undefined} inert={!job}>
+              {details}
+            </div>
           )}
         </aside>
       )}
@@ -733,16 +1009,16 @@ export default function Tasks({
           prefill={create.prefill}
           settings={settings}
           close={() => {
-            if (!busy) {
+            if (!creating) {
               add(null);
-              clearError();
+              queue.clearProblem();
             }
           }}
           create={submit}
-          submitting={busy}
-          busy={!ready}
-          feedback={feedback || syncMessage}
-          clearError={clearError}
+          submitting={creating}
+          busy={!ready || creating}
+          feedback={describe(queue.problem) || syncMessage}
+          clearError={queue.clearProblem}
         />
       )}
     </main>

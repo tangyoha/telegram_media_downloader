@@ -56,7 +56,14 @@ export function useHistory(action, args, delay = 0) {
         const data = action === 'message' || action === 'topics' ? result : checkPage(result);
         if (!abort.signal.aborted) setResponse({ key, version, data });
       } catch (e) {
-        if (!abort.signal.aborted) setResponse({ key, version, error: e.message });
+        // A failed refresh keeps what the same query showed before, next to the reason.
+        if (!abort.signal.aborted)
+          setResponse((last) => ({
+            key,
+            version,
+            error: e.message,
+            data: last?.key === key ? last.data : undefined,
+          }));
       }
     }, delay);
     return () => {
@@ -65,8 +72,16 @@ export function useHistory(action, args, delay = 0) {
     };
   }, [action, key, version, delay]);
   const current = response?.key === key && response.version === version ? response : null;
+  // Refreshing or paging through the same history keeps the rows already on screen.
+  const kept =
+    (action === 'topics' && response?.key === key) ||
+    (['page', 'list'].includes(action) &&
+      !current &&
+      response?.data &&
+      JSON.parse(response.key).history === args.history &&
+      JSON.parse(response.key).status === args.status);
   return {
-    data: action === 'topics' && response?.key === key ? response.data : current?.data,
+    data: kept ? response.data : current?.data,
     error: current?.error,
     loading: !!action && !current,
     reload: () => bump((n) => n + 1),

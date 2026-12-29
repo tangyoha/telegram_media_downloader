@@ -14,9 +14,10 @@ import {
   Forward,
   CircleStop,
 } from 'lucide-react';
-import { actionFor, pc } from './jobs';
+import { actionFor, isScan, pc } from './jobs';
 import { useI18n } from './I18n';
 import { Tip } from './Chrome';
+import { Spin } from './Waiting';
 export { FileArt } from './Artwork';
 
 export function useMedia(query) {
@@ -44,7 +45,18 @@ export function FileName({ name }) {
   );
 }
 
-export function JobName({ job: j }) {
+export function Mark({ text, find }) {
+  const at = find ? text.toLowerCase().indexOf(find) : -1;
+  if (at < 0) return text;
+  return (
+    <>
+      {text.slice(0, at)}
+      <mark>{text.slice(at, at + find.length)}</mark>
+      {text.slice(at + find.length)}
+    </>
+  );
+}
+export function JobName({ job: j, find }) {
   const {
     t,
     jobs: { title },
@@ -54,15 +66,21 @@ export function JobName({ job: j }) {
   if (j.kind !== 'download')
     return (
       <span className="route-title">
-        <span>{j.channel || j.peer}</span>
+        <span>
+          <Mark text={j.channel || j.peer} find={find} />
+        </span>
         <ArrowRight size={14} aria-hidden="true" />
-        <span>{j.dest || t('tasks.pending')}</span>
+        <span>
+          <Mark text={j.dest || t('tasks.pending')} find={find} />
+        </span>
       </span>
     );
-  const ext = name.match(/\.[A-Za-z0-9]{1,8}$/)?.[0] || '';
+  const ext = isScan(j) ? '' : name.match(/\.[A-Za-z0-9]{1,8}$/)?.[0] || '';
   return (
     <span className="name-cut">
-      <span>{name.slice(0, name.length - ext.length)}</span>
+      <span>
+        <Mark text={name.slice(0, name.length - ext.length)} find={find} />
+      </span>
       {ext && <span>{ext}</span>}
     </span>
   );
@@ -88,31 +106,52 @@ export function Status({ job: j }) {
     </span>
   );
 }
-export function Track({ job: j }) {
+export function Track({ job: j, open = false }) {
   const { t } = useI18n();
 
   const value = pc(j);
+  // The size is still unknown. Show movement and the real stage, never a made-up figure.
+  if (open) return <span className="bar-track active unknown" role="progressbar" aria-label={t('tasks.progress')}><span /></span>;
   return (
     <span
-      className={'bar-track ' + j.state}
+      className={'bar-track ' + j.state + (j.landed ? ' landed' : '')}
       role="progressbar"
       aria-label={t('tasks.progress')}
       aria-valuemin="0"
       aria-valuemax="100"
       aria-valuenow={+value.toFixed(1)}
     >
-      <span style={{ transform: 'scaleX(' + Math.min(1, value / 100) + ')' }} />
+      <span style={{ '--p': value / 100 }} />
     </span>
   );
 }
 export function QuickAction({ job: j, change, blocked }) {
   const {
+    t,
     jobs: { actions, title },
   } = useI18n();
 
-  const cmd = actionFor(j);
+  // After a failure the same button repeats the action that did not go through.
+  const again = j.issue?.action;
+  const cmd = again || actionFor(j);
   if (!cmd) return null;
-  const caption = actions[cmd];
+  const caption = again ? t('tasks.again', { action: actions[again] }) : actions[cmd];
+  const waiting = j.waitingFor === 'retry';
+  if (again || cmd === 'retry')
+    return (
+      <Tip label={caption}>
+        <button
+          type="button"
+          disabled={blocked}
+          className="quick retry"
+          aria-label={caption + ' · ' + title(j)}
+          aria-busy={waiting || undefined}
+          onClick={() => !j.waitingFor && change(j, cmd, true)}
+        >
+          <Spin active={waiting} icon={RotateCw} size={16} />
+        </button>
+      </Tip>
+    );
   return (
     <Tip label={caption}>
       <button
@@ -123,13 +162,13 @@ export function QuickAction({ job: j, change, blocked }) {
         onClick={() => change(j, cmd, true)}
       >
         <span className="switch-glyph" aria-hidden="true">
-          {Object.entries(actionIcon).map(([k, Icon]) => (
+          {['pause', 'resume'].map((k) => [k, actionIcon[k]]).map(([k, Icon]) => (
             <Icon
               key={k}
               className={cmd === k ? 'current' : ''}
-              size={k === 'retry' ? 16 : 14}
-              fill={k === 'retry' ? 'none' : 'currentColor'}
-              strokeWidth={k === 'retry' ? 2 : 1.25}
+              size={14}
+              fill="currentColor"
+              strokeWidth={1.25}
             />
           ))}
         </span>

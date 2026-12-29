@@ -9,10 +9,15 @@
   font-size: 12px;
   color: var(--muted);
 }
-.language-switch .combo-open[aria-expanded='true'],
-.language-switch .combo-open:hover {
+.language-switch .combo-open[aria-expanded='true'] {
   background: var(--wash);
   color: var(--blue);
+}
+@media (hover: hover) {
+  .language-switch .combo-open:hover {
+    background: var(--wash);
+    color: var(--blue);
+  }
 }
 .language-switch .combo-open svg {
   color: inherit;

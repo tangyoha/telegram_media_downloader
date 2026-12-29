@@ -247,7 +247,7 @@
   box-shadow: none;
 }
 .df-row .field-in .combo-open:focus-visible {
-  outline: 2px solid var(--blue);
+  outline: 1.5px solid var(--bright);
 }
 .df-condition small {
   display: block;

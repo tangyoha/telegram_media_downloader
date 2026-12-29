@@ -20,10 +20,9 @@ kbd,
   -webkit-user-select: none;
   -webkit-tap-highlight-color: transparent;
 }
-button:focus-visible,
-summary:focus-visible,
-[tabindex]:focus-visible {
-  outline: 2px solid var(--primary);
+/* Every element, so the browser's own ring never shows. Its colour comes from the system. */
+:focus-visible {
+  outline: 1.5px solid var(--bright);
   outline-offset: 2px;
 }
 ::selection {

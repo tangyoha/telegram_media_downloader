@@ -255,7 +255,7 @@
     color: var(--blue);
   }
   .settings-title .settings-lead .combo-open:focus-visible {
-    outline: 2px solid var(--bright);
+    outline: 1.5px solid var(--bright);
   }
   .settings-main {
     min-height: calc(100dvh - 60px);

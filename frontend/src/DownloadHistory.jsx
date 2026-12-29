@@ -17,6 +17,8 @@ import { FileArt } from './Parts';
 import { FilterDialog, summary } from './DownloadFilter';
 import { useI18n } from './I18n';
 import { requestKey } from './api';
+import { useEdges } from './motion';
+import { Spin } from './Waiting';
 import {
   exportHistory,
   formatSize,
@@ -38,7 +40,7 @@ import {
   TopicSummary,
   TopicTabs,
 } from './TopicResults';
-import { HistorySearch, Pages, Unavailable } from './HistoryControls';
+import { HistorySearch, Pages, RefreshFailed, Unavailable } from './HistoryControls';
 import './downloadHistory.css';
 
 const MAX_RETRIES = 20;
@@ -202,14 +204,15 @@ function HistoryList({ close, jobs }) {
         ) : (
           <>
             <Pages {...{ offset, limit, total }} jump={setOffset} disabled={loading} />
-            <IconButton icon={RefreshCw} label={t('records.refresh')} onClick={reload} disabled={loading} />
+            <RefreshButton loading={loading} onClick={reload} />
           </>
         )
       }
     >
       <div hidden={!!selected}>
         <p className="rec-retention">{t('records.retention')}</p>
-        {!rows.length && <Unavailable error={error} retry={reload} empty={data && t('records.noHistory')} />}
+        {!rows.length && <Unavailable error={error} retry={reload} empty={data && t('records.noHistory')} lines={3} />}
+        {rows.length > 0 && <RefreshFailed error={error} retry={reload} />}
         {rows.map((r) => (
           <div key={r.history} className="rec-history-row">
             <button
@@ -257,9 +260,10 @@ function HistoryList({ close, jobs }) {
           title={t('records.clear')}
           label={t('common.remove')}
           danger
+          icon={Trash2}
           close={() => !busy && ask(null)}
           confirm={clear}
-          disabled={busy}
+          busy={busy}
         >
           <p>
             {confirm.channel || confirm.peer} · {formatTime(confirm.created, locale)}
@@ -269,6 +273,23 @@ function HistoryList({ close, jobs }) {
         </Confirm>
       )}
     </Modal>
+  );
+}
+
+function RefreshButton({ loading, onClick, disabled }) {
+  const { t } = useI18n();
+  return (
+    <button
+      type="button"
+      className="icon-btn"
+      aria-label={t('records.refresh')}
+      title={t('records.refresh')}
+      aria-busy={loading || undefined}
+      disabled={disabled}
+      onClick={() => !loading && onClick()}
+    >
+      <Spin active={loading} icon={RefreshCw} size={19} />
+    </button>
   );
 }
 
@@ -362,6 +383,7 @@ function ResultList({ job, initial, topics, close }) {
   const exportController = useRef(null);
   const focus = useRef(null);
   const scroll = useRef(null);
+  const area = useEdges(scroll);
   const params = {
     history,
     status,
@@ -556,10 +578,9 @@ function ResultList({ job, initial, topics, close }) {
               compact
             />
           )}
-          <IconButton
-            icon={RefreshCw}
-            label={t('records.refresh')}
-            disabled={loading || exporting}
+          <RefreshButton
+            loading={loading}
+            disabled={exporting}
             onClick={() => {
               pick(new Map());
               reload();
@@ -604,7 +625,7 @@ function ResultList({ job, initial, topics, close }) {
               {t('records.actions')}
             </div>
           </div>
-          <div role="rowgroup" ref={scroll} className="rec-rows" tabIndex={rows.length ? 0 : -1}>
+          <div role="rowgroup" ref={area} className="rec-rows" tabIndex={rows.length ? 0 : -1}>
             {rows.map((row) => {
               const seen = queued.has(row.id);
               const open = (e) => view(row, e.currentTarget);
@@ -664,8 +685,9 @@ function ResultList({ job, initial, topics, close }) {
             })}
           </div>
         </div>
+        {rows.length > 0 && <RefreshFailed error={error} retry={reload} />}
         {!rows.length && (
-          <Unavailable error={error} retry={reload} empty={data && t('common.noMatches')}>
+          <Unavailable error={error} retry={reload} empty={data && t('common.noMatches')} lines={limit}>
             {(query || reason || topic !== 'all') && (
               <button
                 className="link-btn"
@@ -693,7 +715,7 @@ function ResultList({ job, initial, topics, close }) {
           close={() => !busy && ask(null)}
           label={t('common.confirm')}
           confirm={enqueue}
-          disabled={busy}
+          busy={busy}
         >
           <p>
             {confirm.items.length === 1
