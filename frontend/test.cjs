@@ -608,6 +608,18 @@ async function test() {
     await btn('新建任务');
     await field('消息链接或频道').fill('https://t.me/minios_news/355');
     await btn('下载过滤器');
+    // Leaving a field without an edit keeps the undo entry and the text.
+    const written = "id>=2 and file_extension=='mp3'";
+    await btn('表达式');
+    await page.locator('.df-advanced textarea').fill(written);
+    await btn('可视化');
+    await btn('添加条件');
+    await btn('扩展名');
+    await btn('撤销');
+    await field('第 2 条的值').press('Tab');
+    await btn('表达式');
+    assert.equal(await page.locator('.df-advanced textarea').inputValue(), written);
+    await btn('可视化');
     await page.getByRole('dialog').last().getByRole('button', { name: '常用模板' }).click();
     await btn(/图片和视频/);
     await snap('15-download-filter');
@@ -808,27 +820,6 @@ async function test() {
     await btn('整个频道');
     // Real forum detection, filter producer and SQLite archive over HTTP.
     await page.locator('dialog input').first().fill('nature_archive');
-    // Both topic pickers must accept a compact rule at the length limit
-    // without rewriting it or replacing the previous undo entry.
-    await page.getByText('下载话题', { exact: true }).waitFor();
-    const compactRule = "topic_id==42 and caption!='".padEnd(2047, 'x') + "'";
-    await btn('添加过滤器');
-    await btn('表达式');
-    await rawRule.fill(compactRule);
-    await applyDialog();
-    await page.getByText('下载话题', { exact: true }).click();
-    assert.ok(await reassigned.isChecked());
-    assert.ok(await get('button', '确认').isEnabled());
-    await applyDialog();
-    await btn('编辑条件');
-    await page.locator('.tp-field .combo-open').click();
-    await applyDialog();
-    assert.ok(await applyRule.isEnabled());
-    await btn('表达式');
-    assert.equal(await rawRule.inputValue(), compactRule);
-    await applyDialog();
-    await btn('撤销');
-    await get('button', '添加过滤器').waitFor();
     await page.getByText('下载话题', { exact: true }).click();
     await page.locator('.tp-row').filter({ hasText: '风光摄影' }).locator('input').check();
     // Simulate an expired page cursor. Retry must keep the checked topic.

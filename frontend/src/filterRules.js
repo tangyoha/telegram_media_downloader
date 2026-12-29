@@ -11,8 +11,6 @@ const factors = new Map([
 const numbers = ['==', '!=', '>', '>=', '<', '<='];
 const lists = ['==', '!='];
 export const topicIds = (value) => (Array.isArray(value) ? value : value ? [value] : []).map(String);
-export const sameTopicIds = (ids, next) =>
-  ids.length === next.length && ids.every((id, i) => id === next[i]);
 export const isMessageId = (value) => /^[1-9]\d{0,9}$/.test(value) && +value <= 2147483647;
 const texts = ['contains', 'excludes', '==', '!='];
 export const operators = new Map([
@@ -112,9 +110,9 @@ export function topicSelection(expr) {
   const rest = model.rows.filter((r) => r.field !== 'topic_id');
   return {
     ids,
-    // Keep compact syntax for unchanged IDs. The picker still confirms the current source.
+    // An unchanged choice keeps the original text.
     withIds: (value) =>
-      sameTopicIds(ids, value)
+      value.join() === ids.join()
         ? expr
         : serialize(value.length ? [{ field: 'topic_id', op: '==', value }, ...rest] : rest),
   };

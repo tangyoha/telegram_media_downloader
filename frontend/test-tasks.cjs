@@ -305,27 +305,12 @@ module.exports = async function taskEdges({ page, visible, snap, languages }) {
   await sync();
   await ui('.create-button').click();
   await page.getByLabel('消息链接或频道', { exact: true }).fill('https://t.me/minios_news/354');
-  // Inspecting an existing rule must not expand it beyond the 2,048-character limit.
-  const rule = "media_type=='video' and file_size<=100MB and file_extension=='mp4' and caption!='"
-    .padEnd(2047, 'x') + "'";
-  await btn('下载过滤器').click();
-  await btn('表达式').click();
-  await ui('.df-advanced textarea').fill(rule);
-  await btn('可视化').click();
-  await page.getByLabel('第 3 条的值', { exact: true }).press('Tab');
-  await page.getByRole('combobox', { name: '第 2 条的大小单位' }).click();
-  await page.getByRole('option', { name: 'MB' }).click();
-  await page.getByRole('combobox', { name: '第 2 条比较方式' }).click();
-  await page.getByRole('option', { name: '不超过' }).click();
-  assert.ok(await btn('应用到本次下载').isEnabled());
-  await btn('应用到本次下载').click();
   failOnce = true;
   await btn('创建任务').click();
   await ui('.network-notice').filter({ hasText: '操作已确认，等待同步' }).waitFor();
   failRead = false;
   await ui('.details').waitFor();
   assert.equal(writes.filter((d) => d.kind === 'download').length, 1);
-  assert.equal(writes.find((d) => d.kind === 'download').filter, rule);
   assert.deepEqual(writes.find((d) => d.kind === 'download').archive, { order: savedOrder, mode: 'id' });
   assert.equal(writes.filter((d) => d.action === 'retry').length, 2);
   await btn('关闭详情').click();

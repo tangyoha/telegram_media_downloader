@@ -333,7 +333,7 @@ function Value({ r, patch, n }) {
               ],
             })
           }
-          onBlur={() => r.raw !== undefined && patch({ raw: undefined })}
+          onBlur={() => patch({ raw: undefined })}
         />
       </div>
     );
@@ -355,7 +355,7 @@ function Value({ r, patch, n }) {
           label={t('filter.unit', { n })}
           value={unit}
           options={['KB', 'MB', 'GB']}
-          onChange={(unit) => unit !== r.unit && patch({ unit })}
+          onChange={(unit) => patch({ unit })}
         />
       ) : (
         field === 'media_duration' && <span>{t('filter.seconds')}</span>
@@ -400,7 +400,7 @@ function Condition({ n, r, join, patch, remove, topics, choices }) {
             value,
             label: multi ? t(value === '==' ? 'filter.in' : 'filter.notin') : opLabel(r.field, value, t),
           }))}
-          onChange={(op) => op !== r.op && patch({ op })}
+          onChange={(op) => patch({ op })}
         />
         <div className={'df-value' + (failure ? ' bad' : '')}>
           {multi ? (
@@ -483,8 +483,14 @@ export function FilterDialog({
     setEditor({ draft: text, model: parse(text) });
   }
   function update(rows, join = model.join, undo = false) {
-    save(undo ? editor : null);
-    setEditor({ model: { rows, join }, draft: serialize(rows, join) });
+    const text = serialize(rows, join);
+    // Keep the original text and the undo entry until a rule really changes.
+    // An unfinished rule has no text yet, so compare its fields.
+    const same = text
+      ? text === serialize(model.rows, model.join)
+      : JSON.stringify(rows) === JSON.stringify(model.rows);
+    if (!same) save(undo ? editor : null);
+    setEditor({ model: { rows, join }, draft: same ? draft : text });
     show('');
   }
   function toggle(next) {
