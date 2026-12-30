@@ -1,5 +1,6 @@
 import React from 'react';
-import { Radio, Forward, Music2, Film, FolderUp, FileText, Image } from 'lucide-react';
+import { Radio, Forward, Music2, Film, FolderUp, FileText, Image, RadioTower } from 'lucide-react';
+import { isScan } from './jobs';
 
 function Archive() {
   return (
@@ -43,9 +44,11 @@ export function FileArt({ job: j }) {
         ? j.mode === 'upload' || (!j.mode && j.from === 'config')
           ? 'upload'
           : 'forward'
-        : getType(j.name);
+        : isScan(j)
+          ? 'channel'
+          : getType(j.name);
   const Icon =
-    { listen: Radio, forward: Forward, upload: FolderUp, flac: Music2, pdf: FileText, image: Image }[
+    { listen: Radio, forward: Forward, upload: FolderUp, flac: Music2, pdf: FileText, image: Image, channel: RadioTower }[
       role
     ] || Film;
   return (

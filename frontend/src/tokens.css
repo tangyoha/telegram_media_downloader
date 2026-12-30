@@ -28,10 +28,14 @@
 
   --out: cubic-bezier(0.23, 1, 0.32, 1);
   --drawer: cubic-bezier(0.32, 0.72, 0, 1);
+  /* Colour and fades. */
   --press-duration: 90ms;
   --feedback-duration: 125ms;
-  --tab-duration: 270ms;
-  --sheet-duration: 460ms;
+  --fade-duration: 160ms;
+  /* Anything that travels, turns or grows: a control, a row or panel, a bottom sheet. */
+  --pop-duration: 180ms;
+  --move-duration: 260ms;
+  --sheet-duration: 400ms;
 
   font-family:
     'Segoe UI Variable Text', 'Segoe UI', 'PingFang SC', 'Microsoft YaHei UI', 'Microsoft YaHei',
@@ -46,4 +50,12 @@
   text-size-adjust: 100%;
   text-rendering: optimizeLegibility;
   color-scheme: light;
+}
+/* Reduced motion stops the movement and keeps the fades, so a change still reads as one. */
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --pop-duration: 0s;
+    --move-duration: 0s;
+    --sheet-duration: 0s;
+  }
 }

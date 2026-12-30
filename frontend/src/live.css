@@ -79,9 +79,6 @@
   display: grid;
   place-items: center;
 }
-.auth-unlock .offline {
-  margin-top: 28px;
-}
 .network-notice,
 .change-notice {
   border-radius: 12px;
@@ -103,9 +100,6 @@
 .auth-fields input,
 .auth .combo-open {
   font-size: 1rem;
-}
-.settings-foot .btn.link {
-  padding-inline: 0;
 }
 @media (max-width: 520px) {
   .login-head .proxy-caption {
@@ -166,8 +160,7 @@
 }
 
 .task-error,
-.empty-chart,
-.queue-sync {
+.empty-chart {
   font-size: 0.9rem;
   display: flex;
   align-items: center;

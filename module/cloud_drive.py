@@ -1,6 +1,7 @@
 """provide upload cloud drive"""
 
 import asyncio
+from enum import Enum, auto
 import hashlib
 import importlib
 import importlib.util
@@ -16,6 +17,15 @@ from loguru import logger
 
 from utils import platform
 from utils.format import format_byte
+
+
+class _UploadResult(Enum):
+    FAILED = auto()
+    # The target already had this file. It might be the original itself, seen
+    # through an alias, a mount or a share, so this never allows a deletion.
+    VERIFIED = auto()
+    # A separate copy now exists.
+    INDEPENDENT = auto()
 
 
 def aligo_available():
@@ -73,28 +83,62 @@ def _compress(source: Path, folder: str):
     return target
 
 
-def _matches(source, metadata):
-    if metadata.get("Size") != source.stat().st_size or metadata.get("IsDir"):
+def _digest(path: Path, name: str = "sha256") -> str:
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, name).hexdigest()
+
+
+def _matches(source: Path, metadata: dict, *, allow_size_only: bool = False) -> bool:
+    size = metadata.get("Size")
+    if type(size) is not int or size != source.stat().st_size or metadata.get("IsDir"):
         return False
     hashes = metadata.get("Hashes") or {}
     for name in ("sha256", "sha1"):
         if hashes.get(name):
-            with source.open("rb") as stream:
-                return (
-                    hashlib.file_digest(stream, name).hexdigest()
-                    == hashes[name].lower()
-                )
-    return False
+            return _digest(source, name) == hashes[name].lower()
+    return allow_size_only
 
 
-async def _rclone(config, path, folder, callback, args):
-    # This is a single source file. rclone creates the remote directory.
-    # File names and destination arguments must never go through a shell.
-    target = folder.rstrip("/") + "/" + path.name
+async def _stat(config: CloudDriveConfig, target: str) -> dict:
+    query = await asyncio.create_subprocess_exec(
+        config.rclone_path,
+        "lsjson",
+        "--stat",
+        "--hash",
+        "--hash-type",
+        "sha256",
+        "--hash-type",
+        "sha1",
+        "--",
+        target,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL,
+    )
+    try:
+        result, _ = await query.communicate()
+    finally:
+        if query.returncode is None:
+            try:
+                query.kill()
+            except ProcessLookupError:
+                pass
+            await query.communicate()
+    return json.loads(result) or {} if query.returncode == 0 else {}
+
+
+async def _copyto(
+    config: CloudDriveConfig,
+    path: Path,
+    target: str,
+    callback: Callable | None,
+    args: tuple,
+) -> dict:
+    """Return final transfer statistics only after a successful rclone exit."""
     process = await asyncio.create_subprocess_exec(
         config.rclone_path,
         "copyto",
         "--ignore-existing",
+        "--no-check-dest=false",
         "--use-json-log",
         "--stats=1s",
         "--stats-log-level",
@@ -137,57 +181,67 @@ async def _rclone(config, path, folder, callback, args):
                 pass
             await process.communicate()
     if code != 0 or stats.get("errors") != 0 or stats.get("fatalError"):
-        return False
-    if stats.get("transfers") == 1:
-        return stats.get("bytes") == path.stat().st_size
-    if stats.get("transfers") != 0 or not stats.get("checks"):
-        return False
-    # A skipped destination may be a different file with the same size.
-    query = await asyncio.create_subprocess_exec(
-        config.rclone_path,
-        "lsjson",
-        "--stat",
-        "--hash",
-        "--hash-type",
-        "sha256",
-        "--hash-type",
-        "sha1",
-        "--",
-        target,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.DEVNULL,
-    )
-    try:
-        result, _ = await query.communicate()
-    finally:
-        if query.returncode is None:
-            try:
-                query.kill()
-            except ProcessLookupError:
-                pass
-            await query.communicate()
-    return query.returncode == 0 and await asyncio.to_thread(
-        _matches, path, json.loads(result)
-    )
+        return {}
+    return stats
 
 
-def _aligo(config, path, folder):
+async def _rclone(
+    config: CloudDriveConfig,
+    path: Path,
+    folder: str,
+    callback: Callable | None,
+    args: tuple,
+    *,
+    source: Path,
+    cleanup: bool,
+) -> _UploadResult:
+    target = folder.rstrip("/") + "/" + path.name
+    if os.getenv("RCLONE_DRY_RUN", "").strip().lower() not in ("", "0", "false", "f"):
+        return _UploadResult.FAILED
+    # A Windows drive letter is not an rclone remote. samefile also catches
+    # hard links and different mount paths referring to the same local file.
+    local = bool(Path(target).drive) or ":" not in target.partition("/")[0]
+    if local and Path(target).exists() and Path(target).samefile(source):
+        return _UploadResult.FAILED
+    stats = await _copyto(config, path, target, callback, args)
+    count, done = stats.get("transfers"), stats.get("bytes")
+    if type(count) is not int or count not in (0, 1):
+        return _UploadResult.FAILED
+    copied = count == 1
+    # Retries and chunked remotes can count more bytes than the file has.
+    if copied and (type(done) is not int or done < path.stat().st_size):
+        return _UploadResult.FAILED
+    if copied and not cleanup:
+        return _UploadResult.INDEPENDENT
+    # Many remotes have no SHA hash. The size is enough for a file that rclone
+    # has just written and checked, but not for one that was already there.
+    metadata = await _stat(config, target)
+    if not await asyncio.to_thread(_matches, path, metadata, allow_size_only=copied):
+        return _UploadResult.FAILED
+    # --ignore-existing skips every target that shows the original. A new file
+    # is therefore a separate copy, whatever the type of the remote.
+    return _UploadResult.INDEPENDENT if copied else _UploadResult.VERIFIED
+
+
+def _aligo(config: CloudDriveConfig, path: Path, folder: str) -> _UploadResult:
     if not config.aligo:
-        return False
+        return _UploadResult.FAILED
     if folder not in config.dir_cache:
         directory = config.aligo.get_folder_by_path(folder)
         if not directory:
             config.aligo.create_folder(folder, check_name_mode="refuse")
             directory = config.aligo.get_folder_by_path(folder)
         if not directory:
-            return False
+            return _UploadResult.FAILED
         config.dir_cache[folder] = directory.file_id
     uploaded = config.aligo.upload_files(
         file_paths=[str(path)],
         parent_file_id=config.dir_cache[folder],
         check_name_mode="refuse",
     )
-    return len(uploaded) == 1 and bool(getattr(uploaded[0], "file_id", None))
+    if len(uploaded) == 1 and getattr(uploaded[0], "file_id", None):
+        return _UploadResult.INDEPENDENT
+    return _UploadResult.FAILED
 
 
 class CloudDrive:
@@ -198,12 +252,17 @@ class CloudDrive:
         local_file_path: str,
         progress_callback: Callable = None,
         progress_args: tuple = (),
+        *,
+        cancelled: Callable[[], bool] | None = None,
     ) -> bool:
+        """Allow in-flight adapters to drain, but never clean up a stopped upload."""
         if not drive_config.enable_upload_file or not drive_config.remote_dir:
             return False
         if drive_config.upload_adapter == "aligo" and drive_config.aligo is None:
             return False
         try:
+            if cancelled and cancelled():
+                return False
             source = Path(local_file_path)
             if source.is_symlink() or not source.is_file():
                 return False
@@ -211,6 +270,7 @@ class CloudDrive:
             root = Path(save_path).resolve(strict=True)
             relative = source.relative_to(root)
             original = _identity(source)
+            cleanup = drive_config.after_upload_file_delete is True
             folder = (
                 "/".join([drive_config.remote_dir.rstrip("/"), *relative.parent.parts])
                 + "/"
@@ -219,18 +279,36 @@ class CloudDrive:
                 path = source
                 if drive_config.before_upload_file_zip:
                     path = await asyncio.to_thread(_compress, source, temp)
+                    if cancelled and cancelled():
+                        return False
                 if drive_config.upload_adapter == "rclone":
-                    ok = await _rclone(
-                        drive_config, path, folder, progress_callback, progress_args
+                    result = await _rclone(
+                        drive_config,
+                        path,
+                        folder,
+                        progress_callback,
+                        progress_args,
+                        source=source,
+                        cleanup=cleanup,
                     )
                 elif drive_config.upload_adapter == "aligo":
-                    ok = await asyncio.to_thread(_aligo, drive_config, path, folder)
+                    result = await asyncio.to_thread(_aligo, drive_config, path, folder)
                 else:
                     return False
-            if not ok or _identity(source) != original:
+            if result is _UploadResult.FAILED or _identity(source) != original:
+                logger.warning(
+                    "Could not verify the cloud copy or source. Original kept."
+                )
                 return False
-            if drive_config.after_upload_file_delete is True:
-                source.unlink()
+            # Stop and shutdown run on this loop. Keep this check, unlink and
+            # success accounting together without an intervening await.
+            if cancelled and cancelled():
+                return False
+            if cleanup and drive_config.after_upload_file_delete is True:
+                if result is _UploadResult.INDEPENDENT:
+                    source.unlink()
+                else:
+                    logger.warning("The cloud already had this file. Original kept.")
             drive_config.total_upload_success_file_count += 1
             return True
         except Exception as exc:

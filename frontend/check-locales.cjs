@@ -48,5 +48,5 @@ for (const kind of ['all', 'download', 'forward', 'listen']) {
 }
 for (const state of ['all', 'active', 'waiting', 'paused', 'failure', 'done', 'stopped'])
   check('state.' + state);
-for (const action of ['pause', 'resume', 'retry', 'stop', 'remove']) check('common.' + action);
+for (const action of ['pause', 'resume', 'retry', 'stop', 'remove', 'check']) check('common.' + action);
 console.log('Validated four Web locales with ' + keys.length + ' messages each.');

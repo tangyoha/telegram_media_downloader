@@ -181,6 +181,7 @@ class UserMessage:
         self.raw_entities = row.get("entities") or []
         rendered = [entity(i) for i in self.raw_entities]
         self.media_info = Media(row["media"]) if row.get("media") else None
+        self.more_files = row.get("more_files", 0)
         self.media = None
         if self.media_info is not None:
             self.media = enums.MessageMediaType(self.media_info.kind)
@@ -191,3 +192,4 @@ class UserMessage:
         self.caption_entities = rendered if is_caption else []
         self.entities = [] if is_caption else rendered
         self.receipt = None
+        self.filter_reason = None

@@ -8,8 +8,8 @@ import {
   Forward,
   LockKeyhole,
   ChevronDown,
-  ArrowLeft,
   CheckCircle2,
+  CircleAlert,
   X,
   UserRound,
   Cable,
@@ -18,7 +18,6 @@ import {
 import { Brand, IconButton } from './Controls';
 import { LanguageMenu } from './LanguageMenu';
 import { useI18n } from './I18n';
-import { pages } from './Settings';
 
 export function useInputMode() {
   useEffect(() => {
@@ -26,15 +25,25 @@ export function useInputMode() {
     const keyboard = (e) => {
       if (!['Control', 'Meta', 'Shift', 'Alt'].includes(e.key)) root.dataset.keys = 'true';
     };
+    // Browsers show the focus ring after any key press, even Shift on a button that was clicked.
+    // Only Tab says the keyboard is moving the focus. Its keyup also covers arriving from outside.
+    const tab = (e) => {
+      if (e.key === 'Tab') root.dataset.tabbing = 'true';
+    };
     const pointer = (e) => {
+      if (e.type === 'pointerdown') delete root.dataset.tabbing;
       if (root.dataset.keys && (e.type === 'pointerdown' || e.movementX || e.movementY))
         delete root.dataset.keys;
     };
     document.addEventListener('keydown', keyboard, true);
+    document.addEventListener('keydown', tab, true);
+    document.addEventListener('keyup', tab, true);
     document.addEventListener('pointerdown', pointer, true);
     document.addEventListener('pointermove', pointer, true);
     return () => {
       document.removeEventListener('keydown', keyboard, true);
+      document.removeEventListener('keydown', tab, true);
+      document.removeEventListener('keyup', tab, true);
       document.removeEventListener('pointerdown', pointer, true);
       document.removeEventListener('pointermove', pointer, true);
     };
@@ -93,18 +102,14 @@ function TaskTabs({ route, go }) {
     </nav>
   );
 }
-function Account({ go, fromLogin, identity, logout }) {
+function Account({ openSettings, identity, logout }) {
   const { t } = useI18n();
 
   return (
     <Menu.Root modal={false}>
       <Menu.Trigger aria-label={t('nav.account')} className="profile-open">
         <span className="user-picture">
-          {fromLogin ? (
-            <UserRound size={16} />
-          ) : (
-            Array.from(identity?.name?.trim() || '')[0] || <UserRound size={16} />
-          )}
+          {Array.from(identity?.name?.trim() || '')[0] || <UserRound size={16} />}
         </span>
         <ChevronDown size={14} />
       </Menu.Trigger>
@@ -112,14 +117,14 @@ function Account({ go, fromLogin, identity, logout }) {
         <Menu.Positioner className="account-float" sideOffset={8} align="end" collisionPadding={12}>
           <Menu.Popup className="account-menu">
             <div className="menu-name">
-              <b>{fromLogin ? t('nav.offline') : identity?.name || 'Telegram'}</b>
-              <span>{fromLogin ? t('nav.waiting') : t('nav.connected')}</span>
+              <b>{identity?.name || 'Telegram'}</b>
+              <span>{t('nav.connected')}</span>
             </div>
-            <Menu.Item onClick={() => go('settings/account')}>
+            <Menu.Item onClick={() => openSettings('account')}>
               <UserRound size={16} />
               {t('page.account')}
             </Menu.Item>
-            <Menu.Item onClick={() => go('settings/proxy')}>
+            <Menu.Item onClick={() => openSettings('proxy')}>
               <Cable size={16} />
               {t('page.proxy')}
             </Menu.Item>
@@ -134,95 +139,55 @@ function Account({ go, fromLogin, identity, logout }) {
     </Menu.Root>
   );
 }
-export function Mast({ go, route, settings, fromLogin, back, identity, logout }) {
+export function Mast({ go, route, settings, identity, logout, openSettings }) {
   const {
     t,
     settingsText: { labelProxy },
   } = useI18n();
 
-  const prefs = route.startsWith('settings/');
   return (
-    <header className={'masthead' + (prefs ? ' is-prefs' : '')}>
+    <header className="masthead">
       <div className="mast-inner">
-        <button
-          className="brand-home"
-          aria-label={prefs ? t('nav.home') : t('nav.all')}
-          onClick={prefs ? back : () => go('all')}
-        >
+        <button className="brand-home" aria-label={t('nav.all')} onClick={() => go('all')}>
           <Brand />
         </button>
-        {prefs ? (
-          <button className="back-link" onClick={back}>
-            <ArrowLeft size={16} />
-            {fromLogin ? t('nav.toLogin') : t('nav.toTasks')}
-          </button>
-        ) : (
-          <TaskTabs {...{ route, go }} />
-        )}
+        <TaskTabs {...{ route, go }} />
         <div className="mast-actions">
           <LanguageMenu />
-          {!prefs && (
-            <>
-              <button
-                className="net-link"
-                aria-label={t('page.proxy')}
-                onClick={() => go('settings/proxy')}
-              >
-                <Cable size={14} aria-hidden="true" />
-                {labelProxy(settings.proxy)}
-                <span className="port">
-                  {settings.proxy.scheme !== 'direct' ? ' · ' + settings.proxy.port : ''}
-                </span>
-              </button>
-              <span className="mast-divider" />
-              <Tip label={t('nav.settings')}>
-                <button
-                  className="mast-settings"
-                  aria-label={t('nav.settings')}
-                  onClick={() => go('settings/account')}
-                >
-                  <Settings size={19} />
-                </button>
-              </Tip>
-            </>
-          )}
-          <Account {...{ go, fromLogin, identity, logout }} />
+          <button className="net-link" aria-label={t('page.proxy')} onClick={() => openSettings('proxy')}>
+            <Cable size={14} aria-hidden="true" />
+            {labelProxy(settings.proxy)}
+            <span className="port">
+              {settings.proxy.scheme !== 'direct' ? ' · ' + settings.proxy.port : ''}
+            </span>
+          </button>
+          <span className="mast-divider" />
+          <Tip label={t('nav.settings')}>
+            <button className="mast-settings" aria-label={t('nav.settings')} onClick={() => openSettings()}>
+              <Settings size={19} />
+            </button>
+          </Tip>
+          <Account {...{ openSettings, identity, logout }} />
         </div>
       </div>
     </header>
-  );
-}
-export function PreferencesNav({ route, go }) {
-  const { t } = useI18n();
-
-  return (
-    <aside className="pref-rail">
-      <h2>{t('nav.settings')}</h2>
-      <nav aria-label={t('nav.menu')}>
-        {pages.map(([key, label, Icon]) => (
-          <button
-            key={key}
-            onClick={() => go('settings/' + key)}
-            aria-current={route === 'settings/' + key ? 'page' : undefined}
-          >
-            <Icon size={17} />
-            {t(label)}
-          </button>
-        ))}
-      </nav>
-    </aside>
   );
 }
 export function Feedback({ notice, text, notify, resume }) {
   const { t } = useI18n();
 
   const [hover, set] = useState(false);
+  // The change is already visible where it happened. Tell screen readers only.
+  const shown = notice && !notice.quiet;
+  // Hold the wording while the notice slides away.
+  const [last, keep] = useState('');
+  if (shown && text !== last) keep(text);
   useEffect(() => {
     if (!notice) set(false);
   }, [notice]);
   useEffect(() => {
     if (!notice || hover) return;
-    let remaining = notice?.jobId ? 5200 : 3000,
+    let remaining = notice.jobId ? 5200 : 3000,
       clock,
       start;
     function onTab() {
@@ -244,21 +209,22 @@ export function Feedback({ notice, text, notify, resume }) {
   }, [notice, hover, notify]);
   return (
     <div className="notice-wrap">
+      <span className="screen-only" role="status" aria-live="polite" aria-atomic="true">
+        {text}
+      </span>
       <div
-        className={'notice' + (notice ? ' shown' : '')}
+        className={'notice' + (shown ? ' shown' : '') + (notice?.alert ? ' alert' : '')}
         onPointerEnter={(e) => {
           if (e.pointerType === 'mouse') set(true);
         }}
         onPointerLeave={() => set(false)}
         onFocus={() => set(true)}
         onBlur={() => set(false)}
-        inert={!notice}
+        inert={!shown}
       >
-        <CheckCircle2 size={17} />
-        <span role="status" aria-live="polite" aria-atomic="true">
-          {text}
-        </span>
-        {resume && (
+        {notice?.alert ? <CircleAlert size={17} /> : <CheckCircle2 size={17} />}
+        <span>{last}</span>
+        {shown && resume && (
           <button
             className="recover"
             aria-label={t('nav.resume')}
@@ -268,6 +234,18 @@ export function Feedback({ notice, text, notify, resume }) {
             }}
           >
             {t('common.resume')}
+          </button>
+        )}
+        {notice?.view && (
+          <button
+            className="recover"
+            onClick={() => {
+              set(false);
+              notice.view();
+              notify('');
+            }}
+          >
+            {t('notice.view')}
           </button>
         )}
         <IconButton
