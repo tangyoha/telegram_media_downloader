@@ -224,6 +224,19 @@ def truncate_filename(path: str, limit: int = 230, *, distinguish: bool = False)
     return os.path.join(folder, prefix + suffix)
 
 
+_CHANNEL_OFFSET = 1_000_000_000_000
+
+
+def _channel_id(value: int) -> bool:
+    # Grammers reserves a gap for other peer types.
+    return 1 <= value <= 997_852_516_352 or 1_002_147_483_649 <= value <= 3_000_000_000_000
+
+
+def private_message_link(chat_id: int, mid: int) -> str:
+    internal = -chat_id - _CHANNEL_OFFSET
+    return f"https://t.me/c/{internal}/{mid}" if _channel_id(internal) else ""
+
+
 def extract_info_from_link(link: str) -> Link:
     """Extract info from link"""
     if link in ("me", "self"):
@@ -252,12 +265,9 @@ def extract_info_from_link(link: str) -> Link:
             return Link()
         # Grammers PeerId::channel uses the Bot API offset for all widths.
         internal = int(paths[1])
-        if not (
-            internal <= 997_852_516_352
-            or 1_002_147_483_649 <= internal <= 3_000_000_000_000
-        ):
+        if not _channel_id(internal):
             return Link()
-        result.group_id = -(1_000_000_000_000 + internal)
+        result.group_id = -(_CHANNEL_OFFSET + internal)
         rest = paths[2:]
     else:
         if not re.fullmatch(

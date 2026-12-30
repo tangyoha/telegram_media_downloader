@@ -10,23 +10,21 @@ import {
   PanelTop,
   Plus,
   Trash2,
-  FileCode2,
-  Check,
   ArrowRight,
   FilePenLine,
   LogOut,
   LockKeyhole,
   RadioTower,
   CheckCircle2,
-  ArrowUp,
-  ArrowDown,
   FolderTree,
   Settings2,
 } from 'lucide-react';
 import { TextField, Secret, Combo, Modal, Toggle, Tick, Confirm, IconButton, ErrorLine } from './Controls';
-import { sampleName, newChannel } from './settingsModel';
+import { ArchiveEditor, Order, archiveDefaults } from './ArchiveEditor';
+import { canKeep, newChannel } from './settingsModel';
 import { useI18n, languages } from './I18n';
 import { ProxyForm } from './Proxy';
+import { FilterField } from './DownloadFilter';
 export const pages = [
   ['account', 'page.account', UserRound],
   ['proxy', 'page.proxy', Globe2],
@@ -54,59 +52,6 @@ function Section({ title, action, info, children }) {
     </section>
   );
 }
-function Order({ options, selected, set, group }) {
-  const {
-    t,
-    settingsText: { prefixNames },
-  } = useI18n();
-
-  function move(i, d) {
-    const a = [...selected];
-    a.splice(i + d, 0, a.splice(i, 1)[0]);
-    set(a);
-  }
-  return (
-    <div className="order">
-      {selected.map((id, i) => (
-        <div className="order-item" key={id}>
-          <span className="index-num">{i + 1}</span>
-          <span>{prefixNames[id]}</span>
-          <IconButton
-            label={t('naming.up', { field: prefixNames[id] })}
-            disabled={!i}
-            icon={ArrowUp}
-            onClick={() => move(i, -1)}
-          />
-          <IconButton
-            label={t('naming.down', { field: prefixNames[id] })}
-            disabled={i === selected.length - 1}
-            icon={ArrowDown}
-            onClick={() => move(i, 1)}
-          />
-          <IconButton
-            label={t('naming.remove', { field: prefixNames[id] })}
-            disabled={group === 'name' && selected.length === 1}
-            icon={Trash2}
-            onClick={() => set(selected.filter((v) => v !== id))}
-          />
-        </div>
-      ))}
-      {!selected.length && <p className="note">{t('naming.root')}</p>}
-      {options.some((o) => !selected.includes(o)) && (
-        <div className="add-options">
-          {options
-            .filter((o) => !selected.includes(o))
-            .map((o) => (
-              <button className="link-btn" key={o} onClick={() => set([...selected, o])}>
-                <Plus size={15} />
-                {t('naming.add', { field: prefixNames[o] })}
-              </button>
-            ))}
-        </div>
-      )}
-    </div>
-  );
-}
 function ChannelForm({ list, index, close, apply }) {
   const {
     t,
@@ -124,7 +69,7 @@ function ChannelForm({ list, index, close, apply }) {
   function save() {
     setTried(true);
     if (!problem) {
-      const cleaned = { ...row, id: row.id.trim(), dest: row.dest.trim(), filter: row.filter.trim() };
+      const cleaned = { ...row, id: row.id.trim(), dest: row.dest.trim(), keep: row.keep && canKeep(row) };
       apply(index < 0 ? [...list, cleaned] : list.map((c, i) => (i === index ? cleaned : c)));
       close();
     }
@@ -145,12 +90,7 @@ function ChannelForm({ list, index, close, apply }) {
       }
     >
       <div className="form-stack">
-        <TextField
-          label={t('create.peer')}
-          data-initial
-          placeholder={t('channel.sample')}
-          {...bind('id')}
-        />
+        <TextField label={t('create.peer')} data-initial placeholder={t('channel.sample')} {...bind('id')} />
         <div className="pair">
           <TextField
             label={t('create.from')}
@@ -172,8 +112,21 @@ function ChannelForm({ list, index, close, apply }) {
           inputMode="numeric"
           {...bind('limit')}
         />
-        <TextField label={t('channel.filter')} placeholder={t('channel.expression')} {...bind('filter')} />
+        <FilterField
+          scope="channel"
+          peer={row.id}
+          value={row.filter}
+          onChange={(filter) => write({ ...row, filter })}
+        />
         <TextField label={t('channel.dest')} placeholder={t('create.peer')} {...bind('dest')} />
+        {canKeep(row) && (
+          <Toggle
+            label={t('create.follow')}
+            description={t('create.followHint')}
+            value={row.keep}
+            onChange={(keep) => write({ ...row, keep })}
+          />
+        )}
         <small className="note">{t('channel.saveHint')}</small>
         <ErrorLine>{tried && problem}</ErrorLine>
       </div>
@@ -183,6 +136,7 @@ function ChannelForm({ list, index, close, apply }) {
 function Channels({ list, apply }) {
   const { t } = useI18n();
 
+  // Named by channel: the list can be refreshed while a dialog is open. '' adds one.
   const [editor, edit] = useState(null),
     [removing, remove] = useState(null);
   return (
@@ -191,7 +145,7 @@ function Channels({ list, apply }) {
         title={t('channel.auto')}
         info={t('channel.hint')}
         action={
-          <button className="btn secondary small" onClick={() => edit(-1)}>
+          <button className="btn secondary small" onClick={() => edit('')}>
             <Plus size={16} />
             {t('channel.create')}
           </button>
@@ -204,12 +158,12 @@ function Channels({ list, apply }) {
               {t('channel.none')}
             </div>
           )}
-          {list.map((c, i) => (
+          {list.map((c) => (
             <div key={c.id} className="channel-item">
               <span className="channel-art">
                 <RadioTower size={20} />
               </span>
-              <button className="channel-title" onClick={() => edit(i)}>
+              <button className="channel-title" onClick={() => edit(c.id)}>
                 <strong>{c.id}</strong>
                 <small>
                   {+c.from === +c.to && +c.from
@@ -221,41 +175,50 @@ function Channels({ list, apply }) {
                   {+c.limit ? ' · ' + t('channel.batch', { n: c.limit }) : ''}
                   {c.filter ? ' · ' + t('channel.filtered') : ''}
                   {c.dest ? ' · ' + t('channel.upload', { dest: c.dest }) : ''}
+                  {c.keep && canKeep(c) ? ' · ' + t('create.follow') : ''}
                 </small>
               </button>
               <IconButton
                 icon={FilePenLine}
                 label={t('channel.editLabel', { channel: c.id })}
-                onClick={() => edit(i)}
+                onClick={() => edit(c.id)}
               />
               <IconButton
                 icon={Trash2}
                 label={t('channel.removeLabel', { channel: c.id })}
-                onClick={() => remove(i)}
+                onClick={() => remove(c.id)}
               />
             </div>
           ))}
         </div>
       </Section>
-      {editor !== null && <ChannelForm list={list} index={editor} close={() => edit(null)} apply={apply} />}
+      {editor !== null && (
+        <ChannelForm
+          list={list}
+          index={list.findIndex((c) => c.id === editor)}
+          close={() => edit(null)}
+          apply={apply}
+        />
+      )}
       {removing !== null && (
         <Confirm
           title={t('channel.remove')}
           danger
+          icon={Trash2}
           label={t('common.remove')}
           close={() => remove(null)}
           confirm={() => {
-            apply(list.filter((_, i) => i !== removing));
+            apply(list.filter((c) => c.id !== removing));
             remove(null);
           }}
         >
-          {t('channel.removeHint', { channel: list[removing].id })}
+          {t('channel.removeHint', { channel: removing })}
         </Confirm>
       )}
     </>
   );
 }
-function SettingsBody({ page, s, update, hasError, signed, login, logout, identity }) {
+export function SettingsBody({ page, s, update, hasError, signed, login, logout, identity }) {
   const {
     t,
     settingsText: { mediaNames },
@@ -337,7 +300,15 @@ function SettingsBody({ page, s, update, hasError, signed, login, logout, identi
         <small className="note">{t('proxy.changed')}</small>
       </>
     );
-  if (page === 'channels') return <Channels list={s.chats} apply={(chats) => update({ chats })} />;
+  if (page === 'channels')
+    return (
+      <>
+        <Channels list={s.chats} apply={(chats) => update({ chats })} />
+        <Section title={t('create.follow')} info={t('channel.intervalHint')}>
+          <TextField label={t('channel.interval')} inputMode="numeric" {...bind('interval')} />
+        </Section>
+      </>
+    );
   if (page === 'download')
     return (
       <>
@@ -401,19 +372,13 @@ function SettingsBody({ page, s, update, hasError, signed, login, logout, identi
   if (page === 'naming')
     return (
       <>
-        <div className="path-example">
-          <div>
-            <FolderOpen size={18} />
-            {t('naming.example')}
-          </div>
-          <code>{sampleName(s)}</code>
-        </div>
-        <Section title={t('naming.folders')}>
-          <Order
-            group="path"
-            options={['chat_title', 'media_datetime', 'media_type']}
-            selected={s.dir}
-            set={(dir) => update({ dir })}
+        <section className="settings-section" aria-label={t('naming.folders')}>
+          <ArchiveEditor
+            value={archiveDefaults(s)}
+            settings={s}
+            onChange={({ order, mode }) =>
+              update({ dir: order, ...(mode !== (s.topicMode || 'both') && { topicMode: mode }) })
+            }
           />
           {s.dir.includes('media_datetime') && (
             <Combo
@@ -427,7 +392,7 @@ function SettingsBody({ page, s, update, hasError, signed, login, logout, identi
               {...ctrl('date')}
             />
           )}
-        </Section>
+        </section>
         <Section title={t('naming.name')}>
           <Order
             group="name"
@@ -458,6 +423,7 @@ function SettingsBody({ page, s, update, hasError, signed, login, logout, identi
                 hint={t('bot.allowHint')}
                 {...bind('allow')}
               />
+              <FilterField scope="bot" value={s.botFilter} onChange={(botFilter) => update({ botFilter })} />
             </>
           )}
         </Section>
@@ -470,11 +436,7 @@ function SettingsBody({ page, s, update, hasError, signed, login, logout, identi
             ]}
             {...ctrl('mode')}
           />
-          <Toggle
-            label={t('bot.keep')}
-            description={s.keep ? t('bot.kept') : t('bot.deleted')}
-            {...ctrl('keep')}
-          />
+          <p className="section-info">{t('bot.kept')}</p>
         </Section>
       </>
     );
@@ -550,99 +512,4 @@ function SettingsBody({ page, s, update, hasError, signed, login, logout, identi
         </Section>
       </>
     );
-}
-export function SettingsContent({
-  page,
-  s,
-  update,
-  signed,
-  login,
-  logout,
-  save,
-  dirty,
-  cancel,
-  pageChange,
-  issue,
-  serverYaml,
-  restart,
-  feedback,
-  reload,
-  busy,
-  identity,
-}) {
-  const { t } = useI18n();
-
-  const [yaml, showYaml] = useState(false);
-  const title = t(pages.find(([key]) => key === page)[1]);
-  return (
-    <div className="settings-main">
-      <div className="settings-title">
-        <div className="settings-lead">
-          <h1 tabIndex="-1">{title}</h1>
-          <Combo
-            compact
-            label={t('settings.section')}
-            value={page}
-            options={pages.map(([value, label]) => ({ value, label: t(label) }))}
-            onChange={pageChange}
-          />
-        </div>
-        <button
-          className="btn secondary small yaml-btn"
-          aria-label={t('settings.yaml')}
-          title={t('settings.yaml')}
-          onClick={() => {
-            showYaml(true);
-          }}
-        >
-          <FileCode2 size={17} />
-          <span>{t('settings.yaml')}</span>
-        </button>
-      </div>
-      {restart && (
-        <p className="change-notice" role="status">
-          {t('settings.restart')}
-        </p>
-      )}
-      <div key={page} className="section-stack">
-        <SettingsBody {...{ page, s, update, signed, login, logout, identity }} hasError={!!issue} />
-      </div>
-      <div className={'settings-foot' + (dirty ? ' changed' : '')}>
-        {feedback ? (
-          <div>
-            <ErrorLine>{feedback}</ErrorLine>
-            <button type="button" className="btn link small" disabled={busy} onClick={reload}>
-              {t('common.reload')}
-            </button>
-          </div>
-        ) : issue ? (
-          <ErrorLine>{issue[1]}</ErrorLine>
-        ) : (
-          <span className="note">{dirty ? t('settings.dirty') : t('settings.synced')}</span>
-        )}
-        <div className="actions">
-          {dirty && (
-            <button className="btn plain" onClick={cancel}>
-              {t('common.discard')}
-            </button>
-          )}
-          <button className="btn primary" disabled={!dirty || busy} onClick={save}>
-            <Check size={17} />
-            {t('settings.save')}
-          </button>
-        </div>
-      </div>
-      {yaml && (
-        <Modal title="config.yaml" kind="yaml-modal" onClose={() => showYaml(false)}>
-          <p className="note">
-            {dirty && <>{t('settings.unsaved')} </>}
-            {t('settings.redacted')}
-          </p>
-          <pre className="code-block" tabIndex="0">
-            {serverYaml}
-          </pre>
-        </Modal>
-      )}
-    </div>
-  );
 }

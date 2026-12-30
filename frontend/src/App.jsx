@@ -1,10 +1,13 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Tooltip } from '@base-ui/react/tooltip';
-import { Mast, PreferencesNav, Feedback, useInputMode } from './Chrome';
+import { Mast, Feedback, useInputMode } from './Chrome';
+import { useScrollbars } from './scrollbars';
+import { LockKeyhole } from 'lucide-react';
 import { Confirm } from './Controls';
 import { useTaskQueue } from './useTaskQueue';
-import { SettingsContent, pages } from './Settings';
+import { pages } from './Settings';
+import { SettingsDialog, phoneLayout } from './SettingsDialog';
 import { ProxyDialog, cleanProxy } from './Proxy';
 import Auth, { Unlock } from './Auth';
 import { useQrLogin } from './useQrLogin';
@@ -13,6 +16,7 @@ import { hasDiff } from './settingsModel';
 import { taskKinds } from './jobs';
 import { api } from './api';
 import { LanguageProvider, useI18n } from './I18n';
+import { dropGhosts, vanishes } from './motion';
 import './ui.css';
 import './settings-base.css';
 import './theme.css';
@@ -24,18 +28,24 @@ import './mobile.css';
 import './interactions.css';
 import './live.css';
 import './language.css';
+import './prefs.css';
+import './feel.css';
 const appRoot = document.getElementById('app');
+// The launch ticket is never a route, a query parameter or a stored password.
+let launchTicket = location.hash.match(/^#setup\/([\w-]{43})$/)?.[1];
+if (location.hash.startsWith('#setup/')) history.replaceState(null, '', location.pathname);
 const first = appRoot.dataset.start || 'login';
 const parseRoute = () => {
   const [page, child] = location.hash.slice(1).split('/');
   if (page === 'login') return { page };
-  if (page === 'settings') return { page, child: pages.some(([p]) => p === child) ? child : 'account' };
+  if (page === 'settings')
+    return { page, child: pages.some(([p]) => p === child) ? child : 'account', list: !child };
   if (page === 'tasks') return { page, child: taskKinds.includes(child) ? child : 'all' };
   if (first === 'login') return { page: first };
   return { page: first, child: first === 'settings' ? 'account' : 'all' };
 };
 const initial = parseRoute();
-const path = (r) => '#' + r.page + (r.child ? '/' + r.child : '');
+const path = (r) => '#' + r.page + (r.child && !r.list ? '/' + r.child : '');
 function App() {
   const {
     t,
@@ -50,18 +60,23 @@ function App() {
     [draft, change] = useState(null),
     [attempted, ask] = useState(false),
     [available, setAvailable] = useState(false),
+    [passwordMode, setPasswordMode] = useState(launchTicket ? 'setup' : 'unlock'),
     [busy, setBusy] = useState(false),
     [quick, openQuick] = useState(false),
     [wake, setWake] = useState(0),
     [visible, setVisible] = useState(() => !document.hidden),
     [fresh, setFresh] = useState(false),
-    [leave, leaving] = useState(null),
+    [guard, setGuard] = useState(false),
+    [phase, setPhase] = useState('idle'),
     [exit, exiting] = useState(false),
     [error, showError] = useState(''),
     [toast, say] = useState(''),
     [disconnected, offline] = useState(false);
   useInputMode();
-  const lastKind = useRef('all'),
+  useScrollbars();
+  const lastKind = useRef(initial.page === 'tasks' ? initial.child : 'all'),
+    lastPage = useRef('account'),
+    session = useRef(0),
     generation = useRef(0),
     working = useRef(false);
   const settings = config?.settings,
@@ -69,7 +84,9 @@ function App() {
     identity = state?.account,
     dirty = settings && hasDiff(draft, settings),
     feedback = describe(error),
-    noticeText = toast ? t(toast.key, { kind: kindLabels[toast.kind], channel: toast.channel }) : '';
+    prefs = route.page === 'settings',
+    kind = route.page === 'tasks' ? route.child : lastKind.current,
+    noticeText = toast ? t(toast.key, { ...toast, kind: kindLabels[toast.kind] }) : '';
   const qr = useQrLogin({
     state,
     busy,
@@ -89,33 +106,38 @@ function App() {
   });
   const notify = say;
   const queue = useTaskQueue({
-    enabled: signed && route.page === 'tasks' && visible && !busy && !disconnected && !exit,
-    perform,
+    enabled: signed && route.page !== 'login' && visible && !disconnected && !exit,
+    guard: attempt,
     offline,
     notify,
     toast,
     route,
-    navigate: (next) => applyNav(next, true, true),
+    navigate: (next) => applyNav(next),
   });
   function load(c) {
     setConfig(c);
     change(c.settings);
     ask(false);
     showError('');
+    setPhase('idle');
   }
-  function applyNav(next, push = true, fromReceipt = false) {
+  function applyNav(next, push = true) {
     openQuick(false);
     showError('');
-    if (!fromReceipt && route.page === 'tasks' && path(next) !== path(route))
-      queue.leave(next.page !== 'tasks');
     if (next.page === 'tasks') lastKind.current = next.child;
-    if (next.page !== 'settings') ask(false);
+    if (next.page === 'settings') lastPage.current = next.child;
+    else {
+      ask(false);
+      setGuard(false);
+      setPhase('idle');
+    }
     if (location.hash !== path(next)) history[push ? 'pushState' : 'replaceState'](null, '', path(next));
     routeTo(next);
   }
   const parent = () => (signed ? { page: 'tasks', child: lastKind.current } : { page: 'login' });
   function lock() {
     generation.current++;
+    session.current++;
     lastKind.current = 'all';
     setConfig(null);
     change(null);
@@ -123,16 +145,32 @@ function App() {
     setFresh(false);
     queue.leave(true);
     exiting(false);
-    leaving(null);
     offline(false);
     say('');
     applyNav({ page: 'login' }, false);
     setAvailable(false);
   }
+  // A signed-out queue belongs to the previous sign-in, even when nobody locked the page.
+  const wasSigned = useRef(false);
+  useEffect(() => {
+    if (wasSigned.current && !signed) queue.leave(true);
+    wasSigned.current = signed;
+  }, [signed]);
   const denied = (e) => ['csrf', 'unlock_required'].includes(e.message);
   function expired(e) {
     lock();
     void bootstrap(undefined, e.message);
+  }
+  // Queue writes run beside settings and sign-in writes. Each task guards itself, so
+  // pausing one download never locks the rest of the page.
+  async function attempt(fn) {
+    const id = session.current;
+    try {
+      return await fn();
+    } catch (e) {
+      if (denied(e) && id === session.current) expired(e);
+      throw e;
+    }
   }
   async function perform(fn, clearOffline = true) {
     if (working.current) return false;
@@ -158,17 +196,33 @@ function App() {
   }
   async function bootstrap(password, notice) {
     await perform(async () => {
-      const info = await api(
-        password === undefined ? 'session' : 'unlock',
-        password === undefined ? undefined : { password },
-      );
+      let info;
+      try {
+        if (password === undefined) {
+          info = await api('session');
+          if (launchTicket && !info.authenticated && !info.setup)
+            info = await api('setup', { ticket: launchTicket });
+          launchTicket = undefined;
+        } else {
+          info = await api(passwordMode === 'setup' ? 'setup' : 'unlock', { password });
+        }
+      } catch (e) {
+        if (e.message === 'setup_expired') {
+          launchTicket = undefined;
+          setPasswordMode('unlock');
+          setAvailable(true);
+        }
+        throw e;
+      }
       if (!info.authenticated) {
+        setPasswordMode(info.setup ? 'setup' : info.setupPending ? 'pending' : 'unlock');
         setAvailable(true);
         if (notice) showError(notice);
         return;
       }
       setAvailable(false);
       const [s, c] = await Promise.all([api('state'), api('settings')]);
+      setPasswordMode('unlock');
       setAvailable(true);
       if (password !== undefined) qr.reset();
       updateState(s);
@@ -199,7 +253,7 @@ function App() {
     const current = () => live && snapshot === generation.current;
     async function read() {
       if (!current()) return;
-      let delay = route.page === 'settings' ? 3500 : 1000;
+      let delay = prefs && !signed ? 3500 : 1000;
       try {
         if (!document.hidden) {
           const s = await api('state', undefined, controller.signal);
@@ -211,10 +265,12 @@ function App() {
           // next code is imminent. Rust alone contacts Telegram for renewal.
           const left = s.expires - s.serverTime;
           if (s.phase === 'starting' || (s.phase === 'qr' && left < 1 && left > -3)) delay = 250;
-          if (s.phase === 'connected' && route.page === 'tasks') {
+          // The queue keeps moving behind the settings window.
+          if (s.phase === 'connected' && route.page !== 'login') {
+            const ticket = queue.ticket();
             const tasks = await api('tasks', undefined, controller.signal);
             if (!current() || document.hidden) return;
-            queue.accept(tasks);
+            queue.accept(tasks, ticket);
           }
           offline(false);
         }
@@ -229,16 +285,15 @@ function App() {
       }
       if (current()) timer = setTimeout(read, delay);
     }
-    // A successful write has just refreshed this whole queue, even if its
-    // receipt navigated to another type. Resume normal polling one tick later.
-    if (route.page === 'tasks' && queue.ready) timer = setTimeout(read, 1000);
+    // Opening settings or changing the task type keeps the current snapshot.
+    if (route.page !== 'login' && queue.ready) timer = setTimeout(read, 1000);
     else read();
     return () => {
       live = false;
       controller.abort();
       clearTimeout(timer);
     };
-  }, [config, busy, route.page, route.child, visible, wake]);
+  }, [config, busy, route.page, visible, wake]);
   useEffect(() => {
     if (!config) return;
     if ((signed && route.page === 'login') || (!signed && route.page === 'tasks'))
@@ -248,6 +303,8 @@ function App() {
     change(settings);
     ask(false);
     showError('');
+    setGuard(false);
+    setPhase('idle');
   }
   function doLogin(packet) {
     return perform(async () => {
@@ -264,20 +321,45 @@ function App() {
   }
   const refresh = () => perform(async () => load(await api('settings')));
   const proxyOpen = () => configure(() => openQuick(true));
+  // Another tab may have saved since this page loaded. Never replace a draft in progress.
+  const untouched = useRef(true);
+  untouched.current = !dirty;
+  const known = useRef();
+  known.current = config?.revision;
+  async function sync() {
+    const id = session.current,
+      revision = known.current;
+    try {
+      const latest = await attempt(() => api('settings'));
+      // A save or a lock in the meantime makes this answer older than what is on screen.
+      if (id !== session.current || revision !== known.current) return;
+      if (untouched.current && !working.current) load(latest);
+    } catch {
+      // The cached settings stay editable. Saving still checks the revision.
+    }
+  }
   async function nav(next, push = true) {
     if (working.current) return;
-    if (next.page !== 'settings' && route.page === 'settings' && dirty) {
-      leaving(next);
+    if (next.page !== 'settings' && prefs && dirty) {
+      setGuard(true);
       return;
     }
-    if (next.page === 'settings' && route.page !== 'settings') {
+    if (next.page === 'settings' && !prefs) {
+      if (signed) {
+        applyNav(next, push);
+        void sync();
+        return;
+      }
       if (!push) history.replaceState(null, '', path(route));
       return configure(() => applyNav(next, push));
     }
     applyNav(next, push);
   }
   const go = (page, child) => nav({ page, child });
-  const back = () => nav(parent());
+  // Return to the category that was open last. A phone starts from the list instead.
+  const openSettings = (child) =>
+    nav({ page: 'settings', child: child || lastPage.current, list: !child && phoneLayout() });
+  const closeSettings = (force) => (force ? applyNav(parent(), false) : nav(parent(), false));
   const logout = () => {
     if (working.current) return;
     showError('');
@@ -297,7 +379,7 @@ function App() {
     if (issue && issue[0] !== route.child) applyNav({ page: 'settings', child: issue[0] });
     return issue;
   }
-  function commit(patch) {
+  function commit(patch, closing = false) {
     return perform(async () => {
       if (!Object.keys(patch).length) {
         discard();
@@ -305,12 +387,17 @@ function App() {
       }
       const saved = await api('settings', { revision: config.revision, patch });
       load(saved);
+      setPhase('saved');
       if (!signed && ['proxy', 'appId', 'apiHash'].some((key) => key in patch)) qr.allow();
-      notify({ key: saved.restart ? 'notice.restart' : 'notice.saved' });
+      notify({ key: saved.restart ? 'notice.restart' : 'notice.saved', quiet: prefs && !closing });
     });
   }
-  async function save() {
-    if (validateTo()) return false;
+  async function save(close = false) {
+    if (working.current) return false;
+    if (validateTo()) {
+      setGuard(false);
+      return false;
+    }
     const edited = { ...draft };
     for (const key of ['remote', 'save'])
       if (edited[key] !== settings[key]) edited[key] = edited[key].trim();
@@ -323,7 +410,13 @@ function App() {
           (!['apiHash', 'botToken', 'webSecret'].includes(k) || v),
       ),
     );
-    return commit(patch);
+    setPhase('saving');
+    const ok = await commit(patch, close);
+    if (!ok) {
+      setPhase('failed');
+      setGuard(false);
+    } else if (close) applyNav(parent(), false);
+    return ok;
   }
   useEffect(() => {
     const pop = () => {
@@ -354,6 +447,20 @@ function App() {
     };
   }, [route, dirty, signed, !!config, !!state, state?.attempt, state?.step]);
   useEffect(() => {
+    const press = (e) => {
+      if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey || !settings || !state) return;
+      if (e.key === ',' && !prefs && !document.querySelector('dialog[open],[role=dialog]')) {
+        e.preventDefault();
+        openSettings();
+      } else if (e.key.toLowerCase() === 's' && prefs) {
+        e.preventDefault();
+        if (dirty && document.querySelectorAll('dialog[open]').length === 1) void save();
+      }
+    };
+    window.addEventListener('keydown', press);
+    return () => window.removeEventListener('keydown', press);
+  });
+  useEffect(() => {
     if (state && route.page === 'login' && !quick && !exit) showError('');
   }, [state?.phase, state?.attempt, state?.step, state?.error]);
   useEffect(() => {
@@ -366,80 +473,80 @@ function App() {
           : 'nav.settings';
     document.title = t(page) + ' · Telegram Media Downloader';
   }, [route.page, !!config, t]);
+  // Start at the heading of each new view. Closing the settings returns to the control before it.
+  const view = config && route.page !== 'login' ? kind : null;
+  const shownView = useRef(null);
   useEffect(() => {
-    window.scrollTo(0, 0);
-    if (route.page !== 'login') document.querySelector('main h1')?.focus({ preventScroll: true });
-  }, [route.page, route.child, !!config]);
-  if (!settings || !state)
-    return <Unlock {...{ busy, available, feedback }} retry={() => bootstrap()} unlock={bootstrap} />;
-  const prefs = route.page === 'settings';
-  const navProps = {
-    route: prefs ? 'settings/' + route.child : route.child,
-    go: (target) =>
-      target.startsWith('settings/') ? go('settings', target.split('/')[1]) : go('tasks', target),
-    settings,
-    back,
-    fromLogin: !signed,
-    identity,
-    logout,
-  };
+    if (shownView.current === view) return;
+    shownView.current = view;
+    if (view && !prefs) document.querySelector('main h1')?.focus({ preventScroll: true });
+  }, [view, prefs]);
+  const locked = !settings || !state;
+  useLayoutEffect(() => {
+    if (locked) dropGhosts();
+  }, [locked]);
+  if (locked)
+    return (
+      <Unlock
+        key={!available && feedback ? 'reconnect' : passwordMode}
+        {...{ busy, available, feedback, passwordMode }}
+        retry={() => bootstrap()}
+        unlock={bootstrap}
+        clearError={() => showError('')}
+      />
+    );
+  const queueUp = signed && route.page !== 'login';
   return (
     <>
-      {route.page === 'login' || (route.page === 'tasks' && !signed) ? (
+      {queueUp ? (
+        <div className="workspace task-page">
+          <Mast
+            {...{ settings, identity, logout, openSettings }}
+            route={kind}
+            go={(target) => go('tasks', target)}
+          />
+          <Tasks
+            kind={kind}
+            covered={prefs}
+            {...{ queue, settings, notify, noticeText: toast?.quiet ? '' : noticeText }}
+            syncMessage={disconnected ? (queue.delayed ? t('notice.sync') : t('notice.reconnect')) : ''}
+            goSettings={openSettings}
+          />
+        </div>
+      ) : (
         <Auth
-          {...{ state, logout, busy, feedback, qr }}
+          {...{ state, logout, busy, qr }}
+          feedback={prefs ? '' : feedback}
           fresh={visible && fresh && !disconnected}
           clearError={() => showError('')}
           proxy={settings.proxy}
           act={doLogin}
           openProxy={proxyOpen}
-          settings={() => go('settings', 'account')}
+          settings={() => openSettings()}
         />
-      ) : (
-        <div className={'workspace' + (prefs ? ' settings-page' : ' task-page')}>
-          <Mast {...navProps} />
-          {prefs && <PreferencesNav {...navProps} />}
-          {prefs ? (
-            <main className="settings-space" id="main">
-              <SettingsContent
-                identity={identity}
-                serverYaml={config.yaml}
-                restart={config.restart}
-                busy={busy}
-                feedback={feedback}
-                reload={refresh}
-                page={route.child}
-                s={draft}
-                update={(patch) => {
-                  showError('');
-                  change((d) => ({ ...d, ...patch }));
-                }}
-                signed={signed}
-                login={back}
-                logout={logout}
-                dirty={dirty}
-                save={save}
-                cancel={discard}
-                pageChange={(k) => go('settings', k)}
-                issue={attempted ? validate(draft, settings) : null}
-              />
-            </main>
-          ) : (
-            <Tasks
-              key={route.child}
-              kind={route.child}
-              engine={queue.engine}
-              ready={queue.ready}
-              selection={queue.selection}
-              dispatch={queue.dispatch}
-              {...{ settings, busy, notify, noticeText }}
-              feedback={exit ? '' : feedback}
-              syncMessage={disconnected ? (queue.delayed ? t('notice.sync') : t('notice.reconnect')) : ''}
-              clearError={() => showError('')}
-              goSettings={(k) => go('settings', k)}
-            />
-          )}
-        </div>
+      )}
+      {prefs && (
+        <SettingsDialog
+          {...{ identity, busy, feedback, signed, logout, dirty, phase, guard, setGuard, discard, save }}
+          route={route}
+          serverYaml={config.yaml}
+          restart={config.restart}
+          conflict={error === 'config_conflict'}
+          reload={refresh}
+          s={draft}
+          saved={settings}
+          engine={signed ? queue.engine : null}
+          update={(patch) => {
+            showError('');
+            setPhase('idle');
+            setGuard(false);
+            change((d) => ({ ...d, ...patch }));
+          }}
+          pageChange={(child) => applyNav({ page: 'settings', child }, !!route.list)}
+          showList={() => applyNav({ page: 'settings', child: route.child, list: true }, false)}
+          close={closeSettings}
+          issue={attempted ? validate(draft, settings) : null}
+        />
       )}
       {quick && (
         <ProxyDialog
@@ -464,36 +571,12 @@ function App() {
           }}
         />
       )}
-      {leave && (
-        <Confirm
-          title={t('leave.title')}
-          close={() => leaving(null)}
-          label={t('leave.save')}
-          extra={
-            <button
-              className="btn plain"
-              onClick={() => {
-                discard();
-                leaving(null);
-                applyNav(leave);
-              }}
-            >
-              {t('common.discard')}
-            </button>
-          }
-          confirm={async () => {
-            leaving(null);
-            if (await save()) applyNav(leave);
-          }}
-        >
-          {t('leave.help')}
-        </Confirm>
-      )}
       {exit && (
         <Confirm
           title={t('lock.title')}
           label={t('lock.action')}
-          disabled={busy}
+          icon={LockKeyhole}
+          busy={busy}
           close={() => {
             if (working.current) return;
             exiting(false);
@@ -506,8 +589,11 @@ function App() {
         </Confirm>
       )}
       {disconnected && (
-        <div className="network-notice" role="alert">
-          {queue.delayed ? t('notice.sync') : t('notice.reconnect')}
+        <div className="network-notice" role="alert" ref={vanishes}>
+          <span>{queue.delayed ? t('notice.sync') : t('notice.reconnect')}</span>
+          <button type="button" onClick={() => setWake((n) => n + 1)}>
+            {t('notice.retryNow')}
+          </button>
         </div>
       )}
       <Feedback notice={toast} text={noticeText} notify={notify} resume={queue.resume} />

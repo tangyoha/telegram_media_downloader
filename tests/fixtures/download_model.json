@@ -1,0 +1,36 @@
+{
+  "links": [
+    ["https://t.me/c/123456/9/13", "-1000000123456", 13, 9],
+    ["https://t.me/c/1234567890/13?thread=7&single", "-1001234567890", 13, 7],
+    ["https://t.me/c/12345678901/13", "-1012345678901", 13, null],
+    ["https://t.me/c/997852516352/13", "-1997852516352", 13, null],
+    ["https://t.me/c/1002147483649/13", "-2002147483649", 13, null],
+    ["https://t.me/c/3000000000000/2147483647", "-4000000000000", 2147483647, null],
+    ["https://www.telegram.me/channel/9/13?thread=9", "channel", 13, 9],
+    ["https://t.me/channel/13?single", "channel", 13, null]
+  ],
+  "invalidLinks": [
+    "https://t.me/c/0/13",
+    "https://t.me/c/00123/13",
+    "https://t.me/c/997852516353/13",
+    "https://t.me/c/1002147483648/13",
+    "https://t.me/c/3000000000001/13",
+    "https://t.me/c/123456",
+    "https://t.me/c/123456/9/13?thread=7",
+    "https://t.me/channel/13?comment=5",
+    "https://t.me/channel/13?thread=2147483648",
+    "https://t.me/channel/2147483648"
+  ],
+  "folders": [
+    [5, "Topic_42", "name", "Topic_42 (5)"],
+    [5, "topic_42", "name", "topic_42 (5)"],
+    [42, "Topic_42", "both", "Topic_42"],
+    [42, "topic_42", "name", "topic_42"],
+    [42, "Topic_042", "name", "Topic_042"],
+    [42, "Pictures", "id", "Topic_42"],
+    [42, " ... ", "name", "Topic_42"],
+    [42, " \u202eCON.txt.. ", "name", "_CON.txt"],
+    [42, " com² ", "both", "_com² (42)"],
+    [42, "Cafe\u0301/夏天: 🌅", "both", "Café_夏天_ 🌅 (42)"]
+  ]
+}

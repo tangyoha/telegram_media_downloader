@@ -17,37 +17,24 @@ from utils.meta_data import MetaData
 
 
 class TestReleaseConfig(IpcFixture):
-    def test_telegram_cleanup_requires_yaml_boolean(self):
+    def test_retired_telegram_cleanup_only_warns(self):
         path = Path(self.app.config_file)
-        base = "chat: []\nmedia_types: []\nfile_formats: {}\n"
-        for value in ('"false"', "'true'", "0", "1", "null", "[]", "{}"):
-            with self.subTest(value=value):
-                path.write_text(base + f"after_upload_telegram_delete: {value}\n", encoding="utf8")
-                with self.assertRaisesRegex(ConfigError, "after_upload_telegram_delete"):
-                    self.app.load_config()
-        for value, expected in [("", False), ("true", True), ("", False), ("false", False)]:
-            option = f"after_upload_telegram_delete: {value}\n" if value else ""
-            path.write_text(base + option, encoding="utf8")
-            self.app.load_config()
-            self.assertIs(self.app.after_upload_telegram_delete, expected)
+        for value, warns in (("true", True), ("'true'", True), ("false", False)):
+            path.write_text(f"chat: []\nmedia_types: []\nfile_formats: {{}}\nafter_upload_telegram_delete: {value}\n")
+            with self.subTest(value=value), patch("module.app.logger.warning") as warn:
+                self.app.load_config()
+                self.assertEqual(warn.called, warns)
 
-    async def test_confirmed_upload_requests_cleanup_only_when_enabled(self):
+    async def test_even_a_legacy_opt_in_never_requests_cleanup(self):
         engine = await self.connected()
         self.rule(upload_telegram_chat_id=DST)
+        self.app.config["after_upload_telegram_delete"] = True
+        self.app.assign_config(self.app.config)
         engine.content = [row()]
-        self.app.after_upload_telegram_delete = True
         await md.download_all_chat(self.client)
         engine.deliver.assert_awaited_once()
-        self.assertIs(engine.deliver.await_args.kwargs["cleanup"], True)
-
-    async def test_runtime_non_boolean_never_requests_cleanup(self):
-        engine = await self.connected()
-        self.rule(upload_telegram_chat_id=DST)
-        engine.content = [row()]
-        self.app.after_upload_telegram_delete = "false"
-        await md.download_all_chat(self.client)
-        engine.deliver.assert_awaited_once()
-        self.assertIs(engine.deliver.await_args.kwargs["cleanup"], False)
+        self.assertNotIn("cleanup", engine.deliver.await_args.kwargs)
+        self.assertTrue(Path(engine.download.await_args.args[4]).is_file())
 
     async def test_disk_full_never_publishes_partial_text_or_blocks_retry(self):
         msg = SimpleNamespace(id=7, chat=None, date=datetime(2024, 2, 29), text="文" * 4096)

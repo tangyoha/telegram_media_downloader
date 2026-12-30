@@ -1,8 +1,9 @@
 import React, { useState } from 'react';
-import { ChevronRight, Settings, ShieldCheck, Globe2 } from 'lucide-react';
+import { ChevronRight, Settings, ShieldCheck, Globe2, Check } from 'lucide-react';
 import { Combo, Modal, Toggle, TextField, Secret, ErrorLine, NetworkIcon } from './Controls';
 import { isPort, goodHost } from './settingsModel';
 import { useI18n } from './I18n';
+import { BusyButton } from './Waiting';
 
 export function cleanProxy(value) {
   const { scheme, hostname, port, auth } = value;
@@ -110,9 +111,9 @@ export function ProxyDialog({ value, save, close, full, busy, error, conflict, c
           <button className="btn plain" onClick={close}>
             {t('common.cancel')}
           </button>
-          <button className="btn primary" disabled={busy} onClick={commit}>
+          <BusyButton className="btn primary" icon={Check} busy={busy} onClick={commit}>
             {t('common.save')}
-          </button>
+          </BusyButton>
         </>
       }
     >

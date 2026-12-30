@@ -6,6 +6,52 @@
   scrollbar-width: thin;
   scrollbar-color: #c7d2de transparent;
 }
+/* scrollbars.js draws a thin bar over the content instead. Touch screens already do. */
+@media not ((pointer: coarse) or (forced-colors: active)) {
+  * {
+    scrollbar-width: none;
+  }
+}
+.scroll-bar {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 60;
+  width: 12px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 260ms ease;
+}
+.scroll-bar[data-axis='x'] {
+  width: auto;
+  height: 12px;
+}
+.scroll-bar[data-shown] {
+  opacity: 1;
+  pointer-events: auto;
+  transition-duration: 90ms;
+}
+.scroll-bar > i {
+  position: absolute;
+  top: 0;
+  right: 2px;
+  width: 6px;
+  border-radius: 6px;
+  background: #14181f61;
+  transition:
+    width var(--pop-duration) var(--out),
+    background-color var(--feedback-duration) ease;
+}
+.scroll-bar[data-axis='x'] > i {
+  inset: auto auto 2px 0;
+  height: 6px;
+}
+.scroll-bar:is(:hover, [data-held]) > i {
+  background: #14181f8c;
+}
+.scroll-bar[data-axis='y']:is(:hover, [data-held]) > i {
+  width: 8px;
+}
 body,
 h1,
 h2,
@@ -300,7 +346,7 @@ small,
 }
 .field-in:focus-within,
 .combo-open[aria-expanded='true'],
-.combo-open:focus-visible,
+html[data-tabbing] .combo-open:focus-visible,
 .search-wrap:focus-within {
   outline: 0;
   border-color: var(--primary);
@@ -362,9 +408,6 @@ small,
 .choice-extra + .combo-arrow,
 .choice-extra + .choice-check {
   margin-left: 3px;
-}
-.combo-arrow {
-  transition: transform 0.18s;
 }
 .combo-open[aria-expanded='true'] .combo-arrow {
   transform: rotate(180deg);
@@ -502,7 +545,7 @@ small,
   flex: none;
   background: #a5b2c0;
   border-radius: 16px;
-  transition: background 0.16s;
+  transition: background-color var(--fade-duration) ease;
   padding: 3px;
 }
 .switch span {
@@ -510,7 +553,6 @@ small,
   width: 18px;
   height: 18px;
   border-radius: 50%;
-  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
 }
 .switch-row[aria-checked='true'] .switch {
   background: var(--primary);

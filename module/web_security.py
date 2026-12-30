@@ -14,6 +14,7 @@ from urllib.parse import urlsplit
 
 from flask import g, jsonify, request
 
+from module.config_store import Conflict
 from module.config_yaml import ConfigError
 
 
@@ -154,7 +155,7 @@ def fail(error, status=400, **extra):
 class Admin:
     lifetime = 3600
 
-    def __init__(self, app, published=None):
+    def __init__(self, app, published=None, *, setup=None):
         self.origin, self.trusted = policy(app)
         self.password = app.web_login_secret.encode()
         self.gateway = bridge_gateway() if published is not None else None
@@ -165,6 +166,11 @@ class Admin:
         self.sessions = {}
         self.failures = deque(maxlen=8)
         self.lock = threading.Lock()
+        self.setup = (
+            setup
+            if published is None and not self.origin and app.web_host == "127.0.0.1"
+            else None
+        )
 
     def _csrf(self, token):
         return hmac.new(self.key, token.encode(), hashlib.sha256).hexdigest()
@@ -239,7 +245,9 @@ class Admin:
         if not token.isascii() or len(token) != 43:
             token = ""
         g.admin = token if self.alive(token) else ""
-        public = request.endpoint in {"index", "static", "health", "session", "unlock"}
+        public = request.endpoint in {
+            "index", "static", "health", "session", "unlock", "setup_password"
+        }
         if not public and not g.admin:
             return fail("unlock_required", 401)
         if request.method not in {"GET", "HEAD"}:
@@ -278,8 +286,8 @@ class Admin:
         )
         return response
 
-    def _session(self, token, active):
-        response = jsonify(authenticated=active, csrf=self._csrf(token))
+    def _session(self, token, active, **extra):
+        response = jsonify(authenticated=active, csrf=self._csrf(token), **extra)
         response.set_cookie(
             self.cookie,
             token,
@@ -295,7 +303,60 @@ class Admin:
         token = g.admin or request.cookies.get(self.cookie, "")
         if len(token) != 43 or not token.isascii():
             token = secrets.token_urlsafe(32)
+        with self.lock:
+            if self._owns_setup(token):
+                return self._session(token, False, setup=True)
+            if self.setup:
+                return self._session(token, False, setupPending=True)
         return self._session(token, bool(g.admin))
+
+    def _owns_setup(self, token: str) -> bool:
+        return bool(
+            self.setup
+            and time.monotonic() < self.setup.expires
+            and self.setup.owner
+            and hmac.compare_digest(self.setup.owner, token)
+        )
+
+    def setup_password(self):
+        """Redeem the launch ticket for a setup-only cookie, then set the password."""
+        body = request.get_json()
+        with self.lock:
+            setup = self.setup
+            if not setup or time.monotonic() >= setup.expires:
+                return fail("setup_expired", 403)
+            if set(body) == {"ticket"}:
+                ticket = body["ticket"]
+                if (
+                    setup.owner
+                    or not isinstance(ticket, str)
+                    or not ticket.isascii()
+                    or not hmac.compare_digest(setup.ticket, ticket)
+                ):
+                    return fail("setup_expired", 403)
+                setup.ticket = ""
+                setup.owner = secrets.token_urlsafe(32)
+                return self._session(setup.owner, False, setup=True)
+            if set(body) != {"password"} or not self._owns_setup(
+                request.cookies[self.cookie]
+            ):
+                return fail("setup_expired", 403)
+            return self._finish_setup(body["password"])
+
+    def _finish_setup(self, password: str):
+        try:
+            self.setup.finish(password)
+        except (Conflict, BlockingIOError):
+            return fail("setup_changed", 409)
+        except ConfigError as exc:
+            return fail(
+                "short_web_secret" if str(exc) == "short_web_secret" else "setup_invalid"
+            )
+        except OSError:
+            return fail("setup_write_failed", 500)
+        self.password = password.encode()
+        self.setup = None
+        return self._sign_in(time.monotonic())
 
     def unlock(self):
         if g.admin:
@@ -316,13 +377,19 @@ class Admin:
             ):
                 self.failures.append(now)
                 return fail("wrong_secret", 401)
-            self.failures.clear()
-            self.sessions = {k: v for k, v in self.sessions.items() if v > now}
-            if len(self.sessions) >= 64:
-                return fail("session_limit", 429)
-            token = secrets.token_urlsafe(32)
-            self.sessions[token] = now + self.lifetime
-            return self._session(token, True)
+            # A manual unlock with the fallback secret also closes setup.
+            if self.setup:
+                return self._finish_setup(password)
+            return self._sign_in(now)
+
+    def _sign_in(self, now: float):
+        self.failures.clear()
+        self.sessions = {k: v for k, v in self.sessions.items() if v > now}
+        if len(self.sessions) >= 64:
+            return fail("session_limit", 429)
+        token = secrets.token_urlsafe(32)
+        self.sessions[token] = now + self.lifetime
+        return self._session(token, True)
 
     def logout(self):
         with self.lock:

@@ -1,10 +1,10 @@
-# 用 rclone 上传网盘 · 3.0.2
+# 用 rclone 上传网盘 · 3.0.3
 
 [English](https://github.com/tangyoha/telegram_media_downloader/wiki/Rclone) · [Docker 安装](https://github.com/tangyoha/telegram_media_downloader/wiki/Docker) · [旧版教程](https://github.com/tangyoha/telegram_media_downloader/wiki/如何使用Rclone上传网盘/_history)
 
 ## Docker
 
-3.0.2 镜像已内置 rclone。请先按 Docker 教程启动一次。快速安装使用自动生成的 `./settings/config.yaml`，单文件挂载的用户沿用宿主机原来的 `config.yaml`。**先持久化 rclone 配置，再授权网盘**，否则退出一次性容器后可能丢失授权。
+3.0.3 镜像已内置 rclone。请先按 Docker 教程启动一次。快速安装使用自动生成的 `./settings/config.yaml`，单文件挂载的用户沿用宿主机原来的 `config.yaml`。**先持久化 rclone 配置，再授权网盘**，否则退出一次性容器后可能丢失授权。
 
 1. 在项目目录中执行 `docker compose stop` 停止现有服务。若没有现成的 rclone 配置，运行 `mkdir -m 700 rclone-config` 创建私有目录。在 `docker-compose.yaml` 中找到服务的现有 `volumes:` 列表，追加这一行，保留其他挂载。
 
@@ -51,7 +51,8 @@
   ```
 
 - 默认保留本地副本。上传遇到同名文件时，程序跳过覆盖并尝试核对内容。无法确认一致时会保留本地文件。核对网盘内容后再决定如何处理，勿直接删除进度或本地文件。
-- 开启网盘上传时，Web 单条下载不会在重启后自动重放。`after_upload_telegram_delete` 单独控制上传到 Telegram 后的清理。
+- 开启自动删除时，程序只在本次确实新传了一份并核对无误后删除原件。目标已有同名文件时，原件会保留，因为别名、union、挂载或共享目录显示的可能就是原件本身。此时只有远端返回的 SHA-1 或 SHA-256 与原件一致，上传才算完成。请核对目标后再自行删除原件。
+- 开启网盘上传时，Web 单条下载不会在重启后自动重放。上传到 Telegram 后始终保留本地文件，网盘清理设置独立生效。
 
 ## 在宿主机直接运行
 

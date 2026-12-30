@@ -14,6 +14,7 @@ import {
   Radio,
   Forward,
 } from 'lucide-react';
+import { openTotal } from './jobs';
 import { useI18n } from './I18n';
 const statusIcons = {
   all: Layers3,
@@ -25,7 +26,7 @@ const statusIcons = {
   stopped: CircleSlash,
 };
 export const statusKeys = ['all', 'active', 'waiting', 'failure', 'paused', 'done', 'stopped'];
-export function Filters({ counts, selected, filter }) {
+export function Filters({ counts, selected, filter, loading }) {
   const {
     t,
     jobs: { stateLabels },
@@ -47,7 +48,7 @@ export function Filters({ counts, selected, filter }) {
             >
               <Icon size={16} />
               <span>{k === 'all' ? t('activity.all') : stateLabels[k]}</span>
-              <b>{counts[k]}</b>
+              {loading ? <i className="bone thin" /> : <b>{counts[k]}</b>}
             </button>
           );
         })}
@@ -204,13 +205,13 @@ export function ShareLine({ history, mini = false }) {
     </>
   );
 }
-export function PauseQueue({ held, toggle, compact = false }) {
+export function PauseQueue({ held, toggle, failed, compact = false }) {
   const { t } = useI18n();
 
   const Icon = held ? Play : Pause;
   return (
     <button
-      className={'pause-global' + (held ? ' can-go' : '')}
+      className={'pause-global' + (held ? ' can-go' : '') + (failed ? ' failed' : '')}
       aria-label={held ? t('activity.resumeAll') : t('activity.pauseAll')}
       disabled={!toggle}
       onClick={toggle}
@@ -220,7 +221,37 @@ export function PauseQueue({ held, toggle, compact = false }) {
     </button>
   );
 }
-export function Speed({ engine, toggle }) {
+// Bytes still ahead across every download whose whole size is known. A channel still being read has none.
+function Outlook({ jobs, held }) {
+  const {
+    t,
+    jobs: { duration, bytes },
+  } = useI18n();
+  const queue = jobs.filter(
+    (j) => j.kind === 'download' && ['active', 'waiting'].includes(j.state) && j.total > 0 && !openTotal(j),
+  );
+  if (!queue.length) return null;
+  const total = queue.reduce((n, j) => n + j.total, 0);
+  const done = queue.reduce((n, j) => n + j.done, 0);
+  const rate = queue.reduce((n, j) => n + (j.steady || j.rate || 0), 0);
+  const left = (total - done) / rate;
+  return (
+    <div className="outlook">
+      <span>
+        <b>{t('activity.queue')}</b>
+        <span>
+          {!held && rate > 0
+            ? t('eta.left', { time: duration(left > 90 ? Math.round(left / 30) * 30 : left) })
+            : bytes(total - done)}
+        </span>
+      </span>
+      <span className={'bar-track ' + (held ? 'paused' : 'active')} aria-hidden="true">
+        <span style={{ '--p': Math.min(0.999, done / total) }} />
+      </span>
+    </div>
+  );
+}
+export function Speed({ engine, toggle, loading }) {
   const { t } = useI18n();
 
   const { jobs, paused: held, samples } = engine;
@@ -229,13 +260,21 @@ export function Speed({ engine, toggle }) {
     <section className="speed-block" aria-label={t('activity.overview')}>
       <header className="card-title">
         <h2>{t('activity.rate')}</h2>
-        <PauseQueue {...{ held, toggle }} />
+        <PauseQueue {...{ held, toggle }} failed={!!engine.issue} />
       </header>
-      <ShareLine history={recent(samples)} />
+      {loading ? (
+        <div className="speed-bones" aria-hidden="true">
+          <i className="bone" />
+          <i className="bone" />
+        </div>
+      ) : (
+        <ShareLine history={recent(samples)} />
+      )}
+      {!loading && <Outlook jobs={jobs} held={held} />}
       <div className="capacity">
         <ArrowDown size={14} />
         <span>{held ? t('activity.held') : t('activity.running')}</span>
-        <b>{using}</b>
+        {loading ? <i className="bone thin" /> : <b>{using}</b>}
       </div>
     </section>
   );

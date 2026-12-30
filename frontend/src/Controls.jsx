@@ -14,6 +14,8 @@ import {
   ShieldCheck,
   Globe2,
 } from 'lucide-react';
+import { edges, still, timing, vanish } from './motion';
+import { BusyButton } from './Waiting';
 const logo = '/assets/art/telegram-logo.svg';
 
 export function Brand() {
@@ -59,7 +61,7 @@ export function TextField({ label, hint, error, after, className = '', ...rest }
     </div>
   );
 }
-export function Secret({ label, hint, value = '', stored = false, ...props }) {
+export function Secret({ label, hint, value = '', stored = false, autoComplete = 'new-password', ...props }) {
   const { t } = useI18n();
 
   const [visible, set] = useState(false);
@@ -72,7 +74,7 @@ export function Secret({ label, hint, value = '', stored = false, ...props }) {
       label={label}
       hint={hint}
       type={visible ? 'text' : 'password'}
-      autoComplete="new-password"
+      autoComplete={autoComplete}
       value={value}
       placeholder={stored ? t('common.savedSecret') : props.placeholder}
       after={
@@ -164,6 +166,7 @@ export function Combo({
   );
   const [geometry, place] = useState({ visibility: 'hidden' });
   function close(focus = true) {
+    vanish(menu.current);
     show(false);
     setQuery('');
     if (focus) anchor.current?.focus({ preventScroll: true });
@@ -319,7 +322,7 @@ export function Combo({
                 />
               </div>
             )}
-            <div id={id} role="listbox" aria-label={label} className="choice-list">
+            <div id={id} role="listbox" aria-label={label} className="choice-list" ref={edges}>
               {list.map((o, i) => (
                 <div
                   key={o.value}
@@ -344,6 +347,48 @@ export function Combo({
     </div>
   );
 }
+// The page state changes at once. A picture of the window fades out on its own.
+export function fadeOut(el) {
+  if (document.documentElement.dataset.keys) return;
+  const box = el.getBoundingClientRect();
+  // A sheet that was dragged away has already left.
+  if (!box.width || box.top >= innerHeight) return;
+  const dim = getComputedStyle(el, '::backdrop');
+  // What is already fading inside the window goes with it.
+  for (const gone of el.querySelectorAll('.leaving, .leaving-shade')) gone.remove();
+  const sheet = getComputedStyle(el).getPropertyValue('--leave').trim();
+  const ghost = document.createElement('div');
+  ghost.className = el.className + ' leaving';
+  ghost.inert = true;
+  ghost.ariaHidden = 'true';
+  for (const child of el.childNodes) ghost.append(child.cloneNode(true));
+  for (const item of ghost.querySelectorAll('[id]')) item.removeAttribute('id');
+  const scrolled = [...el.querySelectorAll('*')].map((n) => n.scrollTop);
+  ghost.style.cssText =
+    'inset:auto;margin:0;left:' + box.left + 'px;top:' + box.top + 'px;width:' + box.width + 'px;height:' + box.height + 'px';
+  const shade = document.createElement('div');
+  shade.className = 'leaving-shade';
+  shade.style.background = dim.backgroundColor;
+  shade.style.opacity = dim.opacity;
+  // A nested window fades above its parent, which stays in the browser's top layer.
+  const below = [...document.querySelectorAll('dialog[open]')].filter((d) => d !== el).pop();
+  (below || document.body).append(shade, ghost);
+  ghost.querySelectorAll('*').forEach((n, i) => scrolled[i] && (n.scrollTop = scrolled[i]));
+  const calm = still();
+  const time = { ...timing(sheet && !calm ? '--move-duration' : '--fade-duration', '--drawer'), fill: 'forwards' };
+  shade.animate({ opacity: 0 }, time);
+  ghost.animate(
+    calm
+      ? { opacity: [1, 0] }
+      : sheet
+        ? { transform: ['none', sheet] }
+        : { opacity: [1, 0], transform: ['none', 'translateY(4px) scale(0.985)'] },
+    time,
+  ).onfinish = () => {
+    shade.remove();
+    ghost.remove();
+  };
+}
 export function Modal({ title, children, onClose, actions, kind = '', back = false }) {
   const { t } = useI18n();
 
@@ -356,6 +401,7 @@ export function Modal({ title, children, onClose, actions, kind = '', back = fal
     const initial = el.querySelector('[data-initial]') || el.querySelector('h2');
     initial?.focus({ preventScroll: true });
     return () => {
+      fadeOut(el);
       el.close();
       if (was?.isConnected) was.focus({ preventScroll: true });
     };
@@ -386,7 +432,9 @@ export function Modal({ title, children, onClose, actions, kind = '', back = fal
           </h2>
           {!back && <IconButton icon={X} label={t('common.close')} onClick={onClose} />}
         </div>
-        <div className="modal-content">{children}</div>
+        <div className="modal-content" ref={edges}>
+          {children}
+        </div>
         {actions && <div className="modal-foot">{actions}</div>}
       </div>
     </dialog>,
@@ -402,6 +450,8 @@ export function Confirm({
   danger = false,
   extra,
   disabled = false,
+  busy = false,
+  icon = Check,
 }) {
   const { t } = useI18n();
 
@@ -412,18 +462,19 @@ export function Confirm({
       onClose={close}
       actions={
         <>
-          <button type="button" className="btn plain" onClick={close}>
+          <button type="button" className="btn plain" onClick={close} disabled={busy}>
             {t('common.cancel')}
           </button>
           {extra}
-          <button
-            type="button"
+          <BusyButton
             className={'btn ' + (danger ? 'danger' : 'primary')}
+            icon={icon}
             onClick={confirm}
+            busy={busy}
             disabled={disabled}
           >
             {label ?? t('common.confirm')}
-          </button>
+          </BusyButton>
         </>
       }
     >
