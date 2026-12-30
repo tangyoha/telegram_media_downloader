@@ -374,6 +374,10 @@ async def download_task(
 
     file_size = os.path.getsize(file_name) if file_name else 0
 
+    if download_status is DownloadStatus.SuccessDownload:
+        # Before the cloud upload, which checks that the file did not change.
+        app.set_file_time(message, file_name)
+
     if node.upload_telegram_chat_id:
         # User delivery is batched by run_upload_history, never by a worker.
         raise RuntimeError("unexpected_user_delivery_route")

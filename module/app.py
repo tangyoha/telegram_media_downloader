@@ -154,7 +154,11 @@ class TaskNode:
         self.upload_telegram_chat_id = upload_telegram_chat_id
         self.reply_message_id = reply_message_id
         self.scan_error = None
+        # Shown below the progress in the Bot reply.
+        self.note = ""
         self.reply_message = replay_message
+        # The message a result answers when there is no progress reply to edit.
+        self.request_message_id = 0
         self.has_protected_content = has_protected_content
         self.download_filter = download_filter
         self.limit = limit
@@ -501,6 +505,7 @@ class Application:
         self.api_id: str = ""
         self.api_hash: str = ""
         self.bot_token: str = ""
+        self.bot_download_notifications: str = "progress"
         self.media_types: List[str] = []
         self.file_formats: dict = {}
         self.proxy: dict = {}
@@ -537,6 +542,7 @@ class Application:
             []
         )
         self.date_format: str = "%Y_%m"
+        self.use_message_time: bool = False
         self.drop_no_audio_video: bool = False
         self.enable_download_txt: bool = False
         self.filter_advertisement_list: yaml.comments.CommentedSeq = (
@@ -627,6 +633,10 @@ class Application:
         self.api_id = _config.get("api_id")
         self.api_hash = _config.get("api_hash")
         self.bot_token = _config.get("bot_token", "")
+        notifications = _config.get("bot_download_notifications", "progress")
+        if notifications not in ("progress", "final"):
+            raise ConfigError("bot_download_notifications must be progress or final")
+        self.bot_download_notifications = notifications
         if self.api_id is not None and (
             isinstance(self.api_id, bool)
             or not str(self.api_id).isascii()
@@ -752,6 +762,10 @@ class Application:
             "date_format",
             self.date_format,
             str,
+        )
+
+        self.use_message_time = get_config(
+            _config, "use_message_time", self.use_message_time, bool
         )
 
         self.drop_no_audio_video = get_config(
@@ -960,6 +974,17 @@ class Application:
             return self.download_filter.exec(download_config.download_filter)
 
         return True
+
+    def set_file_time(self, message, path) -> None:
+        """Give a new file the time of its post, if the user chose that."""
+        if not self.use_message_time or not path:
+            return
+        try:
+            # A forward in the Bot's inbox has its own date. Use the original one.
+            sent = (getattr(message, "forward_date", None) or message.date).timestamp()
+            os.utime(path, (sent, sent))
+        except (AttributeError, OSError, OverflowError, ValueError) as exc:
+            logger.warning("File time not set ({})", type(exc).__name__)
 
     def skipped_ids(self, chat: "Chat", *aliases: int | str) -> set[int]:
         """The messages of this source that the user gave up, whichever command names it."""

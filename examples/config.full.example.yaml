@@ -1,4 +1,4 @@
-# Reference for tmd-grammers 0.7.3. Copy only the options you actually need.
+# Reference for tmd-grammers 0.7.4. Copy only the options you actually need.
 # Web is opt-in. Use a generated, private management password.
 enable_web: false
 # Bridge Compose publishes only to the host loopback. Leave the bind below
@@ -18,6 +18,8 @@ web_port: 5000
 # telegram_user_id: 123456789
 # bot_token: "token_from_BotFather"
 # allowed_user_ids: [123456789]
+# Use final for one result per Bot download. The default, progress, updates a reply.
+# bot_download_notifications: final
 # Optional limit for Bot links, /download and incoming files, including forwards
 # without a visible source. Matching chat and command filters also apply.
 # bot_download_filter: "file_size <= 100MB"
@@ -61,6 +63,8 @@ topic_folder_format: title_id  # title_id | title | id
 file_name_prefix: [message_id, file_name]
 file_name_prefix_split: " - "
 date_format: "%Y_%m"
+# Use the time of the Telegram post as the modification time of new files.
+use_message_time: false
 enable_download_txt: false
 # Telegram uploads always keep local files. These settings apply to cloud storage only.
 upload_drive:

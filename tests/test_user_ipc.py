@@ -3,6 +3,7 @@
 import asyncio
 import hashlib
 import sqlite3
+import sys
 import tempfile
 import unittest
 from contextlib import contextmanager
@@ -16,7 +17,7 @@ import media_downloader as md
 import module.bot as bot
 from module.app import Application, DownloadStatus, TaskNode
 from module.pyrogram_extension import parse_link, set_meta_data
-from module.user_client import LoginRequired, RustUserClient, StartupError
+from module.user_client import LoginRequired, RustUserClient, StartupError, _sdk
 from module.pipeline import Scan
 from module.progress import Progress
 from module.user_delivery import DeliveryScan, forward_range, render_text
@@ -142,7 +143,7 @@ class Engine:
         self.status = AsyncMock(
             return_value=dict(
                 engine="desktop-download",
-                engine_version="0.7.3",
+                engine_version="0.7.4",
                 network_part_size=128 * 1024,
                 schedule=schedule,
             )
@@ -735,6 +736,7 @@ class UserTests(IpcFixture):
     async def test_config_album_requires_all_receipts_and_commits_after_delivery(self):
         e = await self.connected()
         rule = self.rule(upload_telegram_chat_id="target")
+        self.app.use_message_time = True
         first, second = row(8, "photo", group_id="92"), row(9, "video", group_id="92")
         e.content = [first, second]
 
@@ -763,9 +765,8 @@ class UserTests(IpcFixture):
         self.assertEqual(request.args[1:3], (SRC, DST))
         self.assertEqual([m["message_id"] for m in request.args[3]], [8, 9])
         for member in request.args[3]:
-            self.assertTrue(
-                (Path(self.app.save_path) / member["file"]["path"]).is_file()
-            )
+            file = Path(self.app.save_path) / member["file"]["path"]
+            self.assertEqual(file.stat().st_mtime, UserMessage(first).date.timestamp())
             self.assertEqual(
                 member["file"]["sha256"], hashlib.sha256(b"test").hexdigest()
             )
@@ -1253,6 +1254,16 @@ class UserTests(IpcFixture):
 
 
 class EntrypointTests(unittest.TestCase):
+    def test_release_extracted_over_an_older_one_finds_its_engine(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        old = root / "tmd_grammers-0.7.0.dist-info"
+        old.mkdir()
+        (old / "METADATA").write_text("Metadata-Version: 2.1\nName: tmd-grammers\nVersion: 0.7.0\n")
+        with patch.object(sys, "path", [str(root), *sys.path]):
+            _sdk()
+            with patch("module.user_client.ENGINE_VERSION", "0.0.0"), self.assertRaises(StartupError):
+                _sdk()
+
     def test_failed_startup_cannot_send_or_advance_progress(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)

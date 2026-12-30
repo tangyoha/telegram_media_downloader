@@ -253,6 +253,8 @@ def configure(app, source, output, port, schedule=None):
         app.config["max_concurrent_transmissions"] = min(
             8, fields["max_concurrent_transmissions"]
         )
+    if "bot_download_notifications" in fields:
+        app.config["bot_download_notifications"] = fields["bot_download_notifications"]
     app.assign_config(app.config)
     app.api_id = int(fields["api_id"])
     app.api_hash = str(fields["api_hash"]).strip()

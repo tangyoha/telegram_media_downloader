@@ -120,6 +120,7 @@ class DownloadBot:
                 download_from_bot,
                 download_from_link,
                 download_forward_media,
+                download_forwarded_post,
                 stop,
                 set_language,
                 add_filter,
@@ -179,6 +180,19 @@ class DownloadBot:
         """Gen task id"""
         self.task_id += 1
         return self.task_id
+
+    async def announce_download(self, node: TaskNode, request_id: int) -> None:
+        """Feedback is best effort. A rate limit must not reject the download."""
+        node.request_message_id = request_id
+        if self.app.bot_download_notifications == "final":
+            return
+        try:
+            reply = await self.bot.send_message(
+                node.from_user_id, node.reply_message, reply_to_message_id=request_id
+            )
+            node.reply_message_id = reply.id
+        except Exception as exc:
+            logger.warning("Bot download reply failed ({})", type(exc).__name__)
 
     def add_task_node(self, node: TaskNode):
         """Add task node"""
@@ -507,6 +521,15 @@ class DownloadBot:
                 forward_to_comments,
                 filters=pyrogram.filters.command(["forward_to_comments"])
                 & pyrogram.filters.user(self.allowed_user_ids),
+            )
+        )
+        # Keep commands and links ahead of this fallback, even for forwarded text.
+        self.bot.add_handler(
+            self.message_handler(
+                download_forwarded_post,
+                filters=pyrogram.filters.user(self.allowed_user_ids)
+                & pyrogram.filters.forwarded
+                & pyrogram.filters.create(_unsupported_media),
             )
         )
         if self.downloads_only:
@@ -892,13 +915,12 @@ async def direct_download(
         node.attachment_check = check_attachment
 
     replay_message = "Direct download..."
-    last_reply_message = await download_bot.bot.send_message(
-        message.from_user.id, replay_message, reply_to_message_id=message.id
-    )
-
-    node.reply_message_id = last_reply_message.id
+    if more := getattr(download_message, "more_files", 0):
+        node.note = f"\n{_t('Only the main file is downloaded. Other files in this post')}: {more}"
+        replay_message += node.note
     node.reply_message = replay_message
     node.task_id = download_bot.gen_task_id()
+    await download_bot.announce_download(node, message.id)
     download_bot.add_task_node(node)
     if linked:
         begin_history(node, source, rule.download_filter, "one")
@@ -909,6 +931,40 @@ async def direct_download(
     )
 
     node.is_running = True
+
+
+async def _unsupported_media(_, __, message: pyrogram.types.Message) -> bool:
+    # Pyrogram leaves the unsupported marker on the raw message only.
+    return isinstance(message.raw.media, pyrogram.raw.types.MessageMediaUnsupported)
+
+
+async def download_forwarded_post(
+    client: pyrogram.Client, message: pyrogram.types.Message
+) -> None:
+    """The Bot library cannot read rich messages. The signed-in account reads the original post."""
+    source, post = message.forward_from_chat, None
+    if source and message.forward_from_message_id:
+        try:
+            source = await _bot.client.get_chat(source.id)
+            if not await _bot.may_read(source, message.from_user.id):
+                return
+            post = await _bot.client.get_messages(source.id, message.forward_from_message_id)
+        except Exception as exc:
+            if user_problem(exc) not in ("peer_not_resolved", "channel_private"):
+                raise
+    if post and post.media:
+        await direct_download(
+            _bot, source.id, message, post, source=source, link_peer=source.id
+        )
+        return
+    await client.send_message(
+        message.from_user.id,
+        _t(
+            "I can't read the media in this forwarded message. "
+            "Please send the link to the original post, or send the file separately."
+        ),
+        reply_to_message_id=message.id,
+    )
 
 
 async def download_forward_media(
@@ -1073,13 +1129,9 @@ async def download_from_bot(client: pyrogram.Client, message: pyrogram.types.Mes
             reply_message += (
                 f"download message id = {start_offset_id} - {end_offset_id} !"
             )
-            last_reply_message = await client.send_message(
-                message.from_user.id, reply_message, reply_to_message_id=message.id
-            )
             node = TaskNode(
                 chat_id=entity.id,
                 from_user_id=message.from_user.id,
-                reply_message_id=last_reply_message.id,
                 replay_message=reply_message,
                 limit=limit,
                 start_offset_id=start_offset_id,
@@ -1088,6 +1140,7 @@ async def download_from_bot(client: pyrogram.Client, message: pyrogram.types.Mes
                 task_id=_bot.gen_task_id(),
             )
             node.source_topic_id = source_topic
+            await _bot.announce_download(node, message.id)
             _bot.add_task_node(node)
             _bot.run_producer(chat_download_config, node)
     except Exception as e:

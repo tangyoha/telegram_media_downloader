@@ -80,11 +80,12 @@ def delivery_feedback(exc):
 
 def _sdk():
     try:
-        from importlib.metadata import version
+        from importlib.metadata import distributions
         from tmd_grammers import Journal, UserClient, UserError
         from tmd_grammers.login import login
 
-        if version("tmd-grammers") != ENGINE_VERSION:
+        # A release extracted over an older one keeps the old version folder too.
+        if all(d.version != ENGINE_VERSION for d in distributions(name="tmd-grammers")):
             raise ImportError("incompatible worker")
     except ImportError:
         raise StartupError(
