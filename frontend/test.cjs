@@ -547,6 +547,32 @@ async function test() {
     assert.match(read(), /mp4/);
     assert.doesNotMatch(read(), /max_download|media_types|audio:|document:|save_path|language:/);
     assert.match(read(), /# kept/);
+    // Typing goes on while a slow save runs. What the save did not include stays unsaved.
+    const folder = await field('下载保存目录').inputValue();
+    const typeDuring = async (press, format, value) => {
+      let release;
+      const held = new Promise((next) => (release = next));
+      await page.route('**/api/settings', async (route) => {
+        const response = await route.fetch();
+        await held;
+        await route.fulfill({ response });
+      }, { times: 1 });
+      await field('视频格式').fill(format);
+      await press();
+      await field('下载保存目录').fill(value);
+      release();
+      await text('1 项更改未保存');
+      assert.equal(await field('下载保存目录').inputValue(), value);
+      assert.match(read(), new RegExp(format));
+      await btn('保存更改');
+      await text('已与 config.yaml 同步');
+    };
+    await typeDuring(() => btn('保存更改'), 'webm', folder + '-new');
+    assert.ok(read().includes(folder + '-new'));
+    await typeDuring(async () => {
+      await page.keyboard.press('Escape');
+      await btn('保存并关闭');
+    }, 'flv', folder);
     await field('视频格式').fill('avi');
     fs.appendFileSync(config, '# updated\n');
     await btn('保存更改');

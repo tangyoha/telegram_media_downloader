@@ -78,7 +78,8 @@ function App() {
     lastPage = useRef('account'),
     session = useRef(0),
     generation = useRef(0),
-    working = useRef(false);
+    working = useRef(false),
+    latest = useRef(null);
   const settings = config?.settings,
     signed = state?.phase === 'connected',
     identity = state?.account,
@@ -87,6 +88,7 @@ function App() {
     prefs = route.page === 'settings',
     kind = route.page === 'tasks' ? route.child : lastKind.current,
     noticeText = toast ? t(toast.key, { ...toast, kind: kindLabels[toast.kind] }) : '';
+  latest.current = draft;
   const qr = useQrLogin({
     state,
     busy,
@@ -383,13 +385,19 @@ function App() {
     return perform(async () => {
       if (!Object.keys(patch).length) {
         discard();
+        if (closing) applyNav(parent(), false);
         return;
       }
       const saved = await api('settings', { revision: config.revision, patch });
+      // Typed while the save was running, so not part of it. It stays as an unsaved change.
+      const newer = Object.entries(latest.current).filter(([key, value]) => hasDiff(value, draft[key]));
+      const leaving = closing && !newer.length;
       load(saved);
+      if (newer.length) change({ ...saved.settings, ...Object.fromEntries(newer) });
       setPhase('saved');
       if (!signed && ['proxy', 'appId', 'apiHash'].some((key) => key in patch)) qr.allow();
-      notify({ key: saved.restart ? 'notice.restart' : 'notice.saved', quiet: prefs && !closing });
+      notify({ key: saved.restart ? 'notice.restart' : 'notice.saved', quiet: prefs && !leaving });
+      if (leaving) applyNav(parent(), false);
     });
   }
   async function save(close = false) {
@@ -415,7 +423,7 @@ function App() {
     if (!ok) {
       setPhase('failed');
       setGuard(false);
-    } else if (close) applyNav(parent(), false);
+    }
     return ok;
   }
   useEffect(() => {
