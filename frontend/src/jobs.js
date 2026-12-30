@@ -34,6 +34,7 @@ export function pendingVerification(j) {
   return (
     j.kind === 'download' &&
     j.from === 'web' &&
+    j.range !== 'channel' &&
     j.state === 'paused' &&
     j.msg > 0 &&
     (!j.end || j.end === j.msg) &&

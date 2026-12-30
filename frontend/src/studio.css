@@ -85,8 +85,7 @@ h3 {
 .net-link,
 .user-picture,
 .task-tabs,
-.menu-name,
-.back-link {
+.menu-name {
   display: flex;
   align-items: center;
 }
@@ -218,8 +217,7 @@ h3 {
   outline: 0;
   cursor: pointer;
 }
-.account-menu [role='menuitem'] svg,
-.pref-rail button:not([aria-current]) svg {
+.account-menu [role='menuitem'] svg {
   color: var(--muted);
 }
 .account-menu [data-highlighted] {
@@ -336,67 +334,10 @@ h3 {
     margin-right: 1px;
   }
 }
-.settings-page {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) clamp(174px, 17vw, 219px) minmax(0, min(790px, 68vw)) minmax(
-      0,
-      1fr
-    );
-  grid-template-rows: auto 1fr;
-  align-items: start;
-  background: #fafbfc;
-}
-.is-prefs .mast-inner {
-  grid-template-columns: 1fr auto auto;
-}
-.back-link {
-  min-height: 38px;
-  gap: 6px;
-  color: var(--muted);
-  font-size: 14px;
-  padding: 0 10px;
-  border-radius: 9px;
-}
-.pref-rail {
-  grid-column: 2;
-  position: sticky;
-  top: 10px;
-  padding: 34px 0 30px;
-}
-.pref-rail h2 {
-  margin: 0 0 18px 13px;
-  font-size: 21px;
-}
-.pref-rail nav {
-  display: grid;
-  gap: 4px;
-}
-.pref-rail button {
-  justify-content: start;
-  padding: 0 14px;
-  height: 42px;
-  gap: 12px;
-  font-size: 14px;
-  color: #454c57;
-  border-radius: 10px;
-}
-.pref-rail [aria-current] {
-  background: white;
-  box-shadow: var(--lip);
-  color: var(--blue);
-  font-weight: 600;
-}
 .settings-space {
   grid-column: 3;
   min-width: 0;
   padding: 0 0 0 clamp(24px, 4vw, 54px);
-}
-.settings-title h1 {
-  font-size: 24px;
-}
-.settings-title .yaml-btn {
-  border: 0;
-  box-shadow: var(--lip);
 }
 .section-stack > .settings-section,
 .section-stack > .account-row,
@@ -408,18 +349,13 @@ h3 {
 .settings-privacy {
   padding-bottom: max(18px, env(safe-area-inset-bottom));
 }
-.settings-space .settings-foot {
-  background: #fafbfc;
-}
 .login-shell,
 .login-page {
   background: #fff;
 }
 @media (hover: hover) and (pointer: fine) {
   .task-tabs button:not([aria-current]):hover,
-  .mast-settings:hover,
-  .back-link:hover,
-  .pref-rail button:not([aria-current]):hover {
+  .mast-settings:hover {
     background: var(--soft);
     color: var(--ink);
   }
@@ -430,8 +366,5 @@ h3 {
   .notice .icon-btn:hover {
     background: #ffffff18;
     color: white;
-  }
-  .settings-title .yaml-btn:hover {
-    background: #f8f9fb;
   }
 }

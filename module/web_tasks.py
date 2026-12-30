@@ -611,7 +611,9 @@ class TaskRegistry:
     def _open_channel(self, saved, *, restored=False):
         """Start a channel download, or put it back on the list after a restart."""
         spec = saved.spec
-        node = TaskNode(chat_id=spec["peer"], from_user_id=self.client.me.id)
+        node = TaskNode(
+            chat_id=spec["peer"], from_user_id=self.client.me.id, start_offset_id=spec["msg"]
+        )
         node.follow = spec.get("follow", False)
         job = self.attach(node, "web", spec, token=saved.token)
         job.saved, job.again = saved, partial(self._read_channel, job)
@@ -685,10 +687,11 @@ class TaskRegistry:
                 if kind != "download" or body["range"] not in ("one", "channel"):
                     raise WebError("invalid_task")
                 if body["range"] == "channel":
-                    if (set(body) != {"key", "kind", "peer", "confirm", "range"}
+                    if (set(body) - {"msg"} != {"key", "kind", "peer", "confirm", "range"}
                             or body["confirm"] is not True):
                         raise WebError("confirmation_required")
-                    return dict(kind=kind, peer=peer(body["peer"]), msg=0, end=0, range="channel")
+                    start = integer(body["msg"]) if "msg" in body else 0
+                    return dict(kind=kind, peer=peer(body["peer"]), msg=start, end=0, range="channel")
             if kind == "download" and body.get("link"):
                 url = body["link"]
                 if not isinstance(url, str) or not re.fullmatch(

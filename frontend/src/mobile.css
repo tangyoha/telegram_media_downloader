@@ -318,32 +318,14 @@
   }
 }
 @media (max-width: 735px) {
-  .settings-page {
-    display: block;
-  }
-  .pref-rail {
-    display: none;
-  }
   .settings-space {
     padding: 0;
   }
   .settings-space .settings-main {
     width: calc(100% - 30px);
   }
-  .is-prefs .mast-inner .brand strong span {
-    display: none;
-  }
-  .settings-space .settings-foot {
-    padding-bottom: max(14px, env(safe-area-inset-bottom));
-  }
-  .settings-page .mast-actions {
-    gap: 6px;
-  }
   .mast-inner .brand strong {
     font-size: 15px;
-  }
-  .settings-title .yaml-btn {
-    font-size: 13px;
   }
 }
 @media (max-width: 670px) {
@@ -373,9 +355,6 @@
     gap: 3px;
     min-height: var(--mast);
     grid-column: 2;
-  }
-  .is-prefs .mast-actions {
-    grid-column: auto;
   }
   .profile-open,
   .mast-settings {
@@ -611,10 +590,6 @@
   .pocket {
     gap: 4px;
   }
-  .back-link {
-    font-size: 13px;
-    padding-inline: 5px;
-  }
 }
 @media (max-width: 367px) {
   :root {
@@ -651,9 +626,6 @@
   .file-lines strong {
     font-size: 14px;
   }
-  .settings-page .brand strong {
-    font-size: 14px;
-  }
 }
 @media (pointer: coarse), (max-width: 670px) {
   input:not([type='checkbox']):not([type='radio']),
@@ -676,7 +648,6 @@
   .brand-home,
   .btn,
   .link-btn,
-  .back-link,
   .account-menu [role='menuitem'],
   .choices [role='option'],
   .combo-open,

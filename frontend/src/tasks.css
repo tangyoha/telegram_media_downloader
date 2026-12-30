@@ -747,20 +747,6 @@ html:has(.task-page) {
   color: var(--muted);
   gap: 9px;
 }
-.meter-four {
-  display: flex;
-  align-items: end;
-  gap: 2px;
-}
-.meter-four i {
-  height: 12px;
-  width: 3px;
-  background: #d8dce4;
-  border-radius: 2px;
-}
-.meter-four .used {
-  background: #348af4;
-}
 .capacity b {
   margin-left: auto;
   color: var(--ink);

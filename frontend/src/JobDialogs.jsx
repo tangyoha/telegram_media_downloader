@@ -4,7 +4,7 @@ import { Download, Forward, Radio, RadioTower, MessageSquareText, Plus, ArrowRig
 import { Combo, Modal, Confirm, TextField, ErrorLine, Toggle } from './Controls';
 import { requestKey } from './api';
 import { hasTopicRule, isMessageId } from './filterRules';
-import { parseMessageLink, peerOK } from './settingsModel';
+import { parseChatLink, parseMessageLink, peerOK } from './settingsModel';
 import { FilterField, summary } from './DownloadFilter';
 import { TaskTopics, useTopics } from './TopicPicker';
 import { archiveDefaults } from './ArchiveEditor';
@@ -36,6 +36,7 @@ export function NewTask({
     [ruleSource, setRuleSource] = useState({ peer: prefill?.peer, chatId: prefill?.topicSource }),
     [link, set] = useState(String(prefill?.peer ?? '')),
     [channel, setChannel] = useState(null),
+    [first, setFirst] = useState(null),
     [dest, target] = useState(''),
     [fromId, from] = useState(prefill?.msg ? String(prefill.msg) : ''),
     [toId, end] = useState(''),
@@ -52,11 +53,13 @@ export function NewTask({
     live = kind === 'listen';
   const message = d && parseMessageLink(link.trim());
   const parsed = !whole && message;
-  const inferred = message?.peer || (peerOK(link) ? link.trim() : '');
+  const inferred = message?.peer || parseChatLink(link.trim()) || (peerOK(link) ? link.trim() : '');
   const channelInput = channel ?? inferred;
-  const value = whole
-    ? channelInput.trim().replace(/^https:\/\/(?:www\.)?(?:t\.me|telegram\.me)\/([a-zA-Z_0-9]+)\/?$/i, '@$1')
-    : link.trim();
+  const entered = channelInput.trim();
+  // A message link names the chat and where to begin. The user can still change or clear that ID.
+  const entry = channel === null ? message : parseMessageLink(entered);
+  const start = (first ?? String(entry?.msg ?? '')).trim();
+  const value = whole ? entry?.peer || parseChatLink(entered) || entered : link.trim();
   const peer = dest.trim();
   const mid = parsed ? String(parsed.msg) : fromId.trim(),
     high = toId.trim() || mid;
@@ -88,10 +91,8 @@ export function NewTask({
   const changedSource = topicRule && (changedPeer || stale);
   const issue =
     !parsed && !peerOK(value)
-      ? d && !whole
-        ? t('create.linkError')
-        : t('create.sourceError')
-      : !live && !whole && !isMessageId(mid)
+      ? t(whole ? 'create.chatError' : d ? 'create.linkError' : 'create.sourceError')
+      : (whole ? start : !live) && !isMessageId(whole ? start : mid)
         ? t('create.messageError')
         : kind === 'forward' && (!isMessageId(high) || +high < +mid)
           ? t('create.rangeError')
@@ -103,7 +104,14 @@ export function NewTask({
   const send = () => {
     if (busy || issue || (d && stale)) return;
     const body = whole
-      ? { kind, peer: value, range: 'channel', confirm: true, ...(follow && { follow }) }
+      ? {
+          kind,
+          peer: value,
+          range: 'channel',
+          confirm: true,
+          ...(start && { msg: +start }),
+          ...(follow && { follow }),
+        }
       : parsed
         ? { kind, link: value }
         : {
@@ -172,7 +180,7 @@ export function NewTask({
                 aria-pressed={(key === 'channel') === whole}
                 onClick={() => {
                   if ((key === 'channel') === whole) return;
-                  if (whole && !link) set(value);
+                  if (whole && !link) set(entry ? entered : value);
                   setFull(!whole);
                   mark(false);
                   clearError();
@@ -185,18 +193,32 @@ export function NewTask({
           </div>
         )}
         <TextField
-          label={d && !whole ? t('create.link') : live ? t('create.watch') : t('details.source')}
-          placeholder={d && !whole ? 'https://t.me/channel/123' : t('create.peer')}
+          label={t(whole ? 'create.chat' : d ? 'create.link' : live ? 'create.watch' : 'details.source')}
+          placeholder={whole ? t('create.chatHint') : d ? 'https://t.me/channel/123' : t('create.peer')}
           value={whole ? channelInput : link}
-          onChange={(e) => (whole ? setChannel : set)(e.target.value)}
+          onChange={(e) => {
+            if (!whole) set(e.target.value);
+            // An ID belongs to the chat it was entered for.
+            setChannel(whole ? e.target.value : null);
+            setFirst(null);
+          }}
         />
         {whole && (
-          <Toggle
-            label={t('create.follow')}
-            description={t('create.followHint')}
-            value={follow}
-            onChange={setFollow}
-          />
+          <>
+            <TextField
+              label={t('create.from')}
+              inputMode="numeric"
+              placeholder={t('create.fromFirst')}
+              value={start}
+              onChange={(e) => setFirst(e.target.value)}
+            />
+            <Toggle
+              label={t('create.follow')}
+              description={t('create.followHint')}
+              value={follow}
+              onChange={setFollow}
+            />
+          </>
         )}
         {!live && !whole && !parsed && (
           <div className={d ? '' : 'pair'}>
@@ -297,7 +319,10 @@ export function NewTask({
           confirm={send}
           disabled={busy && !submitting}
         >
-          <Message id="filter.checkBody" values={{ source: <bdi>{value}</bdi> }} />
+          <Message
+            id={start ? 'filter.checkFrom' : 'filter.checkBody'}
+            values={{ source: <bdi>{value}</bdi>, id: start }}
+          />
           {follow && <p className="df-confirm">{t('create.followHint')}</p>}
           <p className="df-confirm">{summary(filter, t, topics)}</p>
           {topics.forum && (

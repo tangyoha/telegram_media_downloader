@@ -555,7 +555,12 @@ async function test() {
     assert.match(read(), /# updated/);
     assert.doesNotMatch(read(), /avi/);
     // Unsaved edits are kept until the user decides.
+    await field('视频格式').fill('avi');
+    await page.keyboard.press('Escape');
+    await text('保存本次更改？');
+    // Editing on withdraws the question.
     await field('视频格式').fill('mkv');
+    await page.getByText('保存本次更改？', { exact: true }).waitFor({ state: 'detached' });
     await page.keyboard.press('Escape');
     await text('保存本次更改？');
     await btn('继续编辑');
@@ -572,6 +577,28 @@ async function test() {
     await btn('保存并关闭');
     await prefs.waitFor({ state: 'detached' });
     assert.match(read(), /mov/);
+    // Another page can save while the settings open. A dialog follows its channel, not the row.
+    const [one, two] = ['channel_one', 'channel_two'].map((id) => ({ id, from: 0, to: 0, limit: 0, filter: '', dest: '' }));
+    const serve = (chats, held) =>
+      page.route('**/api/settings', async (route) => {
+        const body = await (await route.fetch()).json();
+        await held;
+        await route.fulfill({ json: { ...body, settings: { ...body.settings, chats } } });
+      }, { times: 1 });
+    await serve([one, two]);
+    await btn('设置');
+    await btn('频道任务');
+    await text('channel_two');
+    await closeSettings();
+    let answer;
+    await serve([two], new Promise((next) => (answer = next)));
+    await btn('设置');
+    await btn('移除 channel_two');
+    answer();
+    await prefs.getByText('channel_one', { exact: true }).waitFor({ state: 'detached' });
+    await text('从自动下载列表移除 channel_two？已下载的文件会保留。');
+    await btn('取消');
+    await closeSettings();
     await btn('账号菜单');
     await get('menuitem', '锁定管理页').click();
     await btn('锁定');
@@ -690,12 +717,16 @@ async function test() {
     await get('option', /仅话题名称/).click();
     assert.equal(await page.locator('.arc-branch b').innerText(), 'Topic_42 (9)');
     await page.keyboard.press('Escape');
-    await btn('整个频道');
+    await btn('整个频道或群组');
     assert.equal(await page.locator('dialog input').first().inputValue(), '-1000000123456');
     await btn('单条消息');
     await field('消息链接或频道').fill('https://t.me/c/12345678901/14');
-    await btn('整个频道');
+    await btn('整个频道或群组');
     assert.equal(await page.locator('dialog input').first().inputValue(), '-1012345678901');
+    // A message link also says where to begin. A plain chat link starts at the first message.
+    assert.equal(await field('起始消息 ID').inputValue(), '14');
+    await field('来源频道或群组').fill('https://t.me/c/12345678901');
+    assert.equal(await field('起始消息 ID').inputValue(), '');
     // The topic catalog was loaded before the username moved to another forum.
     // The real create endpoint must reject the stale selection and keep the form open.
     const applyDialog = () => page.locator('dialog').last().locator('.modal-foot .primary').click();
@@ -768,7 +799,7 @@ async function test() {
     await page.keyboard.press('Escape');
     await page.keyboard.press('Escape');
     await btn('新建任务');
-    await btn('整个频道');
+    await btn('整个频道或群组');
     // A manual rule is allowed while discovery is offline. Switching peers
     // must require review even before the first successful lookup.
     await page.route('**/api/tasks/topics', (route) =>
@@ -856,7 +887,7 @@ async function test() {
     await page.keyboard.press('Escape');
     await page.keyboard.press('Escape');
     await btn('新建任务');
-    await btn('整个频道');
+    await btn('整个频道或群组');
     // Real forum detection, filter producer and SQLite archive over HTTP.
     await page.locator('dialog input').first().fill('nature_archive');
     await page.getByText('下载话题', { exact: true }).click();

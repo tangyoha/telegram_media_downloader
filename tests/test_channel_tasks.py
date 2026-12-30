@@ -103,7 +103,7 @@ class ChannelTasks(ScanWorld):
 
     async def test_followed_channel_finds_new_messages_and_stays_paused_after_a_restart(self):
         self.app.check_interval = 0.0002
-        job = await self.create(follow=True)
+        job = await self.create(follow=True, msg=9)
         await self.settled(job, "waiting")
         self.world.rows += [single(13)]
         await self.until(lambda: 13 in self.world.downloads and job.state == "waiting")
@@ -120,7 +120,7 @@ class ChannelTasks(ScanWorld):
         self.world.rows += [single(15)]
         self.control(job, "check")
         await self.settled(job, "waiting")
-        self.assertEqual(self.world.downloads, list(range(8, 16)))
+        self.assertEqual(self.world.downloads, list(range(9, 16)))
         self.control(job, "stop")
         await job.runner
         self.assertEqual((job.state, self.pending()), ("stopped", []))

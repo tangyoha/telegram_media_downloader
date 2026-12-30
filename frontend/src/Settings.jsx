@@ -23,7 +23,7 @@ import { TextField, Secret, Combo, Modal, Toggle, Tick, Confirm, IconButton, Err
 import { ArchiveEditor, Order, archiveDefaults } from './ArchiveEditor';
 import { canKeep, newChannel } from './settingsModel';
 import { useI18n, languages } from './I18n';
-import { ProxyForm, ProxyTest } from './Proxy';
+import { ProxyForm } from './Proxy';
 import { FilterField } from './DownloadFilter';
 export const pages = [
   ['account', 'page.account', UserRound],
@@ -136,6 +136,7 @@ function ChannelForm({ list, index, close, apply }) {
 function Channels({ list, apply }) {
   const { t } = useI18n();
 
+  // Named by channel: the list can be refreshed while a dialog is open. '' adds one.
   const [editor, edit] = useState(null),
     [removing, remove] = useState(null);
   return (
@@ -144,7 +145,7 @@ function Channels({ list, apply }) {
         title={t('channel.auto')}
         info={t('channel.hint')}
         action={
-          <button className="btn secondary small" onClick={() => edit(-1)}>
+          <button className="btn secondary small" onClick={() => edit('')}>
             <Plus size={16} />
             {t('channel.create')}
           </button>
@@ -157,12 +158,12 @@ function Channels({ list, apply }) {
               {t('channel.none')}
             </div>
           )}
-          {list.map((c, i) => (
+          {list.map((c) => (
             <div key={c.id} className="channel-item">
               <span className="channel-art">
                 <RadioTower size={20} />
               </span>
-              <button className="channel-title" onClick={() => edit(i)}>
+              <button className="channel-title" onClick={() => edit(c.id)}>
                 <strong>{c.id}</strong>
                 <small>
                   {+c.from === +c.to && +c.from
@@ -180,18 +181,25 @@ function Channels({ list, apply }) {
               <IconButton
                 icon={FilePenLine}
                 label={t('channel.editLabel', { channel: c.id })}
-                onClick={() => edit(i)}
+                onClick={() => edit(c.id)}
               />
               <IconButton
                 icon={Trash2}
                 label={t('channel.removeLabel', { channel: c.id })}
-                onClick={() => remove(i)}
+                onClick={() => remove(c.id)}
               />
             </div>
           ))}
         </div>
       </Section>
-      {editor !== null && <ChannelForm list={list} index={editor} close={() => edit(null)} apply={apply} />}
+      {editor !== null && (
+        <ChannelForm
+          list={list}
+          index={list.findIndex((c) => c.id === editor)}
+          close={() => edit(null)}
+          apply={apply}
+        />
+      )}
       {removing !== null && (
         <Confirm
           title={t('channel.remove')}
@@ -200,11 +208,11 @@ function Channels({ list, apply }) {
           label={t('common.remove')}
           close={() => remove(null)}
           confirm={() => {
-            apply(list.filter((_, i) => i !== removing));
+            apply(list.filter((c) => c.id !== removing));
             remove(null);
           }}
         >
-          {t('channel.removeHint', { channel: list[removing].id })}
+          {t('channel.removeHint', { channel: removing })}
         </Confirm>
       )}
     </>
@@ -288,7 +296,6 @@ export function SettingsBody({ page, s, update, hasError, signed, login, logout,
       <>
         <Section title={t('account.connection')} info={t('account.proxyHint')}>
           <ProxyForm value={s.proxy} change={(proxy) => update({ proxy })} attempted={hasError} />
-          {s.proxyTest && <ProxyTest proxy={s.proxy} />}
         </Section>
         <small className="note">{t('proxy.changed')}</small>
       </>

@@ -441,6 +441,8 @@ def _valid_channel(spec):
     return (
         isinstance(spec, dict)
         and (spec.get("kind"), spec.get("range")) == ("download", "channel")
+        and type(spec.get("msg")) is int
+        and 0 <= spec["msg"] < 2**31
         and peer(spec.get("peer")) == spec["peer"]
         and valid_archive(spec.get("archive"))
         and isinstance(spec.get("filter", ""), str)
@@ -460,7 +462,7 @@ class WebChannels:
                 done INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(owner, token))""")
 
     def _open(self, token: str, spec: dict, **state: bool) -> SavedChannel:
-        progress = Progress(self.db, task_key(self.owner, "channel", token), 0)
+        progress = Progress(self.db, task_key(self.owner, "channel", token), spec["msg"])
         return SavedChannel(token, spec, progress, **state)
 
     def add(self, token: str, spec: dict) -> SavedChannel:

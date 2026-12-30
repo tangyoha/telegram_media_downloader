@@ -303,6 +303,15 @@ module.exports = async function taskEdges({ page, visible, snap, languages }) {
   await sync();
   await ui('.details .detail-error').filter({ hasText: '相册有消息暂时读不到，其余已处理。' }).waitFor();
   assert.doesNotMatch(await blocked.textContent(), /\{ids\}/);
+  // Codes read as sentences. One without its own message stays in the text for reports.
+  for (const [error, message] of [
+    ['no_channel', '找不到这个频道或群组。请检查链接或编号，并确认当前账号已加入。'],
+    ['some_new_code', '操作未完成，请重试。如果一直失败，反馈时请附上错误代码：some_new_code'],
+  ]) {
+    file.error = error;
+    await sync();
+    await ui('.details .detail-error').filter({ hasText: message }).waitFor();
+  }
   file.error = 'configured_peer_changed';
   await sync();
   await ui('.details .detail-error').filter({ hasText: '用户名已指向其他聊天' }).waitFor();

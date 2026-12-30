@@ -57,7 +57,7 @@ class TransferControls(IpcFixture):
         )
 
     async def interrupt_link(
-        self, *, via_bot: bool = False, pause: bool = False, fail: bool = False
+        self, *, via_bot: bool = False, pause: bool = False, fail: bool = False, close: bool = False
     ) -> Job:
         queue = self.start_transfers()
         entered, release = asyncio.Event(), asyncio.Event()
@@ -79,7 +79,9 @@ class TransferControls(IpcFixture):
         else:
             job = await self.web_download(8)
         await asyncio.wait_for(entered.wait(), 2)
-        if via_bot:
+        if close:
+            self.app.is_running = False
+        elif via_bot:
             self.owner.stop_task("1")
         else:
             self.control(job, "pause" if pause else "stop")
@@ -108,6 +110,10 @@ class TransferControls(IpcFixture):
         job = await self.interrupt_link(fail=True)
         self.assertEqual((job.state, job.snapshot()["failed"]), ("stopped", 1))
         self.assertEqual(self.registry.ledger.lookup(job.history, 8)["status"], "failed")
+
+    async def test_closing_the_app_does_not_record_an_unfinished_file(self) -> None:
+        job = await self.interrupt_link(close=True)
+        self.assertEqual(self.registry.ledger.page(job.history, "all")["total"], 0)
 
     async def test_pause_then_resume_link_settles_once(self) -> None:
         job = await self.interrupt_link(pause=True)
