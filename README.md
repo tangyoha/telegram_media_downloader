@@ -144,7 +144,7 @@ Leave `chat: []` for individual links. The app saves your Telegram authorization
 
 ### Download filters and task details (v3.0.3)
 
-In **New task**, choose a single message, or an entire channel or group. Open **Download filter** to pick a preset or edit conditions. The rule applies to this task only. Use channel or bot settings for a persistent rule. A whole-channel scan requires confirmation, leaves configured channel checkpoints alone and does not resume automatically after a restart.
+In **New task**, choose a single message, or an entire channel or group. Open **Download filter** to pick a preset or edit conditions. The rule applies to this task only. Use channel or bot settings for a persistent rule. For an entire channel or group, a message link starts at that message. Clear **First message ID** to start at the first one. A whole-channel scan requires confirmation, leaves configured channel checkpoints alone and does not resume automatically after a restart.
 
 Open **Filtered out** in task details to search by reason, filename or message ID, view the original, export CSV or download up to 20 selected messages. Global media and format restrictions still apply. Editing a filter in task details prepares a new task for confirmation.
 

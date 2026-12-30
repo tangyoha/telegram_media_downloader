@@ -33,5 +33,6 @@ test('finished downloads without history report skipped files even without a fil
 test('a chat link gives its username or ID', () => {
   assert.equal(model.parseChatLink('https://t.me/c/2153483156'), '-1002153483156');
   assert.equal(model.parseChatLink('https://t.me/minios_news/'), 'minios_news');
-  assert.equal(model.parseChatLink('https://t.me/+AbCdEf123'), undefined);
+  for (const link of ['https://t.me/+AbCdEf123', 'https://t.me/minios_news/123/'])
+    assert.equal(model.parseChatLink(link), undefined);
 });

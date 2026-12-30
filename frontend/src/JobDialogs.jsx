@@ -52,7 +52,7 @@ export function NewTask({
     live = kind === 'listen';
   const message = d && parseMessageLink(link.trim());
   const parsed = !whole && message;
-  const inferred = message?.peer || (peerOK(link) ? link.trim() : '');
+  const inferred = message?.peer || parseChatLink(link.trim()) || (peerOK(link) ? link.trim() : '');
   const channelInput = channel ?? inferred;
   const entered = channelInput.trim();
   // A message link names the chat and where to begin. The user can still change or clear that ID.
@@ -189,8 +189,9 @@ export function NewTask({
           placeholder={whole ? t('create.chatHint') : d ? 'https://t.me/channel/123' : t('create.peer')}
           value={whole ? channelInput : link}
           onChange={(e) => {
-            (whole ? setChannel : set)(e.target.value);
+            if (!whole) set(e.target.value);
             // An ID belongs to the chat it was entered for.
+            setChannel(whole ? e.target.value : null);
             setFirst(null);
           }}
         />
