@@ -359,16 +359,17 @@ class UploadScan(DeliveryScan):
             start = partial(self.download, client, row, app.media_types, app.file_formats, node)
             transfers = getattr(app, "web_transfers", None)
             result = await transfers.submit(node, start) if transfers is not None else await start()
-            state = result[0] if result else DownloadStatus.FailedDownload
+            state, path = result or (DownloadStatus.FailedDownload, None)
         else:
             state = DownloadStatus.SkipDownload
             if row.text and app.enable_download_txt and not row.has_protected_content:
                 await prepare_topic(client, app, node, row, reserve=True)
-                state, _ = await self.save_text(app, node.chat_id, row)
+                state, path = await self.save_text(app, node.chat_id, row)
         if state not in (DownloadStatus.SuccessDownload, DownloadStatus.SkipDownload):
             return False
         if state is DownloadStatus.SuccessDownload:
             app.total_download_task += 1
+            app.set_file_time(row, path)
         return True if row.receipt or not row.media else None
 
     async def _start(self, key: Key, rows: list[UserMessage]) -> None:

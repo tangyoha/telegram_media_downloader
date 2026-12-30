@@ -203,6 +203,7 @@ topic_folder_format: title_id
 
 - Use `title_id` for title and ID, `title` for title alone with an ID on collision, or `id` for `Topic_42`. Missing titles fall back to the ID.
 - In YAML, use `date_format: "%Y/%m"` for separate year and month folders. A date path with a drive, a root or a `..` component falls back to `%Y_%m`, so files stay in their download folder.
+- Set `use_message_time: true` in YAML to use the time of the Telegram post as the modification time of new files, instead of the download time. Posts forwarded to the Bot use the original time. Existing files keep theirs.
 - Filtered messages do not reserve folders. The journal remembers the first assigned folder per account, group, topic and naming mode. Renamed topics reuse their folder. Changing mode or layout leaves existing files in place.
 - Folder names are checked across modes within each account and group, so two topics never share a folder.
 - Select a topic in task details to inspect its results. Paths for filtered or failed items are projections. Clearing history preserves files and folder assignments.

@@ -18,6 +18,7 @@ from media_downloader import (
     _get_media_meta,
     _is_exist,
     app,
+    download_task,
     download_media,
     save_msg_to_file,
 )
@@ -769,6 +770,30 @@ class MediaDownloaderTestCase(unittest.TestCase):
             with self.assertRaises(FileExistsError):
                 save()
             self.assertEqual(target.read_text(encoding="utf-8"),"different message")
+
+    def test_use_message_time(self):
+        sent, posted = datetime(2024, 1, 2, 3, 4, 5), datetime(2023, 1, 2, 3, 4, 5)
+        message = MockMessage(id=325, date=sent)
+        target = self.root / "downloaded.bin"
+
+        def download(enabled=True, status=DownloadStatus.SuccessDownload):
+            target.write_bytes(b"data")
+            with (
+                mock.patch.object(app, "use_message_time", enabled),
+                mock.patch("media_downloader.download_media", return_value=(status, str(target))),
+                mock.patch("media_downloader.receipt") as receipt,
+            ):
+                self.loop.run_until_complete(download_task(MockClient(), message, TaskNode(1)))
+            self.assertIs(receipt.call_args.args[3], status)
+            return target.stat().st_mtime
+
+        self.assertEqual(download(), sent.timestamp())
+        self.assertNotEqual(download(False), sent.timestamp())
+        self.assertNotEqual(download(status=DownloadStatus.SkipDownload), sent.timestamp())
+        message.forward_date = posted
+        self.assertEqual(download(), posted.timestamp())
+        message.forward_date = datetime.min
+        download()
 
     @mock.patch("media_downloader.RETRY_TIME_OUT", new=0)
     def test_issues_311(self):

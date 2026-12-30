@@ -537,6 +537,7 @@ class Application:
             []
         )
         self.date_format: str = "%Y_%m"
+        self.use_message_time: bool = False
         self.drop_no_audio_video: bool = False
         self.enable_download_txt: bool = False
         self.filter_advertisement_list: yaml.comments.CommentedSeq = (
@@ -754,6 +755,10 @@ class Application:
             str,
         )
 
+        self.use_message_time = get_config(
+            _config, "use_message_time", self.use_message_time, bool
+        )
+
         self.drop_no_audio_video = get_config(
             _config, "drop_no_audio_video", self.drop_no_audio_video, bool
         )
@@ -960,6 +965,17 @@ class Application:
             return self.download_filter.exec(download_config.download_filter)
 
         return True
+
+    def set_file_time(self, message, path) -> None:
+        """Give a new file the time of its post, if the user chose that."""
+        if not self.use_message_time or not path:
+            return
+        try:
+            # A forward in the Bot's inbox has its own date. Use the original one.
+            sent = (getattr(message, "forward_date", None) or message.date).timestamp()
+            os.utime(path, (sent, sent))
+        except (AttributeError, OSError, OverflowError, ValueError) as exc:
+            logger.warning("File time not set ({})", type(exc).__name__)
 
     def skipped_ids(self, chat: "Chat", *aliases: int | str) -> set[int]:
         """The messages of this source that the user gave up, whichever command names it."""
