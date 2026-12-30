@@ -1,10 +1,9 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { ChevronRight, Settings, ShieldCheck, Globe2, Check, CircleAlert, RefreshCw } from 'lucide-react';
+import React, { useState } from 'react';
+import { ChevronRight, Settings, ShieldCheck, Globe2, Check } from 'lucide-react';
 import { Combo, Modal, Toggle, TextField, Secret, ErrorLine, NetworkIcon } from './Controls';
 import { isPort, goodHost } from './settingsModel';
 import { useI18n } from './I18n';
-import { api } from './api';
-import { BusyButton, Spin, shake } from './Waiting';
+import { BusyButton } from './Waiting';
 
 export function cleanProxy(value) {
   const { scheme, hostname, port, auth } = value;
@@ -85,94 +84,7 @@ export function ProxyForm({ value: p, change, attempted = false }) {
     </div>
   );
 }
-// Checks the values in the form, saved or not. Editing them withdraws the last answer.
-export function ProxyTest({ proxy }) {
-  const {
-    t,
-    describe,
-    settingsText: { proxyIssue },
-  } = useI18n();
-  const key = JSON.stringify(proxy);
-  const [result, report] = useState(null); // { key, latency } or { key, error }
-  const [running, run] = useState('');
-  const [slow, setSlow] = useState(false);
-  const line = useRef(null);
-  const request = useRef(null);
-  useEffect(() => () => request.current?.abort(), [key]);
-  useEffect(() => {
-    if (!running) return;
-    const timer = setTimeout(() => setSlow(true), 3000);
-    return () => clearTimeout(timer);
-  }, [running]);
-  const busy = running === key;
-  const shown = !busy && result?.key === key ? result : null;
-  async function test() {
-    const issue = proxyIssue(proxy);
-    if (issue) {
-      report({ key, issue });
-      shake(line.current);
-      return;
-    }
-    const controller = (request.current = new AbortController());
-    setSlow(false);
-    run(key);
-    try {
-      const { latency } = await api('proxy/test', { proxy: cleanProxy(proxy) }, controller.signal);
-      if (!controller.signal.aborted) report({ key, latency });
-    } catch (e) {
-      if (!controller.signal.aborted) {
-        report({ key, error: e.message });
-        shake(line.current);
-      }
-    } finally {
-      if (request.current === controller) run('');
-    }
-  }
-  const failed = shown && (shown.error || shown.issue);
-  const level = shown?.latency < 150 ? 4 : shown?.latency < 300 ? 3 : shown?.latency < 800 ? 2 : 1;
-  return (
-    <div className={'proxy-test' + (failed ? ' failed' : shown ? ' passed' : '')}>
-      <div ref={line} className="proxy-answer" role="status">
-        {shown && !failed ? (
-          <span className="meter-four" aria-hidden="true">
-            {[1, 2, 3, 4].map((n) => (
-              <i key={n} className={n <= level ? 'used' : ''} />
-            ))}
-          </span>
-        ) : (
-          failed && <CircleAlert size={16} />
-        )}
-        <span>
-          <b>
-            {busy
-              ? t(slow ? 'proxy.slow' : 'proxy.testing')
-              : failed
-                ? shown.issue || describe(shown.error)
-                : shown
-                  ? t('proxy.reached', { ms: Math.round(shown.latency) })
-                  : t('proxy.test')}
-          </b>
-          <small>
-            {shown && !failed
-              ? t(level > 3 ? 'proxy.good' : level > 2 ? 'proxy.fair' : 'proxy.poor')
-              : t('proxy.testHint')}
-          </small>
-        </span>
-      </div>
-      <button
-        type="button"
-        className="btn secondary small"
-        aria-busy={busy || undefined}
-        aria-disabled={busy || undefined}
-        onClick={() => !busy && test()}
-      >
-        <Spin active={busy} icon={RefreshCw} size={15} />
-        {t(failed && !shown.issue ? 'common.retry' : 'proxy.run')}
-      </button>
-    </div>
-  );
-}
-export function ProxyDialog({ value, save, close, full, busy, error, conflict, clearError, reload, testable }) {
+export function ProxyDialog({ value, save, close, full, busy, error, conflict, clearError, reload }) {
   const {
     t,
     settingsText: { proxyIssue },
@@ -213,7 +125,6 @@ export function ProxyDialog({ value, save, close, full, busy, error, conflict, c
         }}
         attempted={attempted}
       />
-      {testable && <ProxyTest proxy={p} />}
       <ErrorLine>{error || (attempted && proxyIssue(p))}</ErrorLine>
       {conflict && (
         <button className="btn link small" disabled={busy} onClick={reload}>

@@ -555,7 +555,12 @@ async function test() {
     assert.match(read(), /# updated/);
     assert.doesNotMatch(read(), /avi/);
     // Unsaved edits are kept until the user decides.
+    await field('视频格式').fill('avi');
+    await page.keyboard.press('Escape');
+    await text('保存本次更改？');
+    // Editing on withdraws the question.
     await field('视频格式').fill('mkv');
+    await page.getByText('保存本次更改？', { exact: true }).waitFor({ state: 'detached' });
     await page.keyboard.press('Escape');
     await text('保存本次更改？');
     await btn('继续编辑');
@@ -572,6 +577,28 @@ async function test() {
     await btn('保存并关闭');
     await prefs.waitFor({ state: 'detached' });
     assert.match(read(), /mov/);
+    // Another page can save while the settings open. A dialog follows its channel, not the row.
+    const [one, two] = ['channel_one', 'channel_two'].map((id) => ({ id, from: 0, to: 0, limit: 0, filter: '', dest: '' }));
+    const serve = (chats, held) =>
+      page.route('**/api/settings', async (route) => {
+        const body = await (await route.fetch()).json();
+        await held;
+        await route.fulfill({ json: { ...body, settings: { ...body.settings, chats } } });
+      }, { times: 1 });
+    await serve([one, two]);
+    await btn('设置');
+    await btn('频道任务');
+    await text('channel_two');
+    await closeSettings();
+    let answer;
+    await serve([two], new Promise((next) => (answer = next)));
+    await btn('设置');
+    await btn('移除 channel_two');
+    answer();
+    await page.getByText('channel_one', { exact: true }).waitFor({ state: 'detached' });
+    await text('从自动下载列表移除 channel_two？已下载的文件会保留。');
+    await btn('取消');
+    await closeSettings();
     await btn('账号菜单');
     await get('menuitem', '锁定管理页').click();
     await btn('锁定');

@@ -539,6 +539,7 @@ function App() {
           update={(patch) => {
             showError('');
             setPhase('idle');
+            setGuard(false);
             change((d) => ({ ...d, ...patch }));
           }}
           pageChange={(child) => applyNav({ page: 'settings', child }, !!route.list)}
@@ -551,7 +552,6 @@ function App() {
         <ProxyDialog
           key={config.revision}
           value={settings.proxy}
-          testable={settings.proxyTest}
           reload={refresh}
           conflict={error === 'config_conflict'}
           clearError={() => showError('')}
