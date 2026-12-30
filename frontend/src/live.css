@@ -101,9 +101,6 @@
 .auth .combo-open {
   font-size: 1rem;
 }
-.settings-foot .btn.link {
-  padding-inline: 0;
-}
 @media (max-width: 520px) {
   .login-head .proxy-caption {
     display: none;
@@ -163,8 +160,7 @@
 }
 
 .task-error,
-.empty-chart,
-.queue-sync {
+.empty-chart {
   font-size: 0.9rem;
   display: flex;
   align-items: center;

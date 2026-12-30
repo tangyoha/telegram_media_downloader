@@ -126,7 +126,9 @@ def receipt(
     if app.is_running:
         node.stat(status)
         node.total_download_byte += size
-    if not node.web_job:
+    # Closing the app is not a failure of the file.
+    stopped = status is DownloadStatus.FailedDownload and not app.is_running
+    if not node.web_job or stopped:
         return
     if status is DownloadStatus.SuccessDownload:
         record(node, message, "saved", "saved", size=size)

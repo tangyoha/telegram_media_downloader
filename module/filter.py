@@ -230,7 +230,9 @@ class BaseFilter:
             if not isinstance(text, str):
                 p[0] = False
                 return
-            matched = re.fullmatch(pattern.re_string, text, re.MULTILINE) is not None
+            # Captions keep their line breaks, so "." has to match them too.
+            flags = re.MULTILINE | re.DOTALL
+            matched = re.fullmatch(pattern.re_string, text, flags) is not None
             p[0] = not matched if op == "!=" else matched
         else:
             p[0] = _COMPARISONS[op](left, right)
