@@ -136,7 +136,8 @@ export function useTaskQueue({ enabled, guard, notify, offline, toast, route, na
       } else speeds.current.delete(job.id);
       // A lost answer does not mean a lost action. Drop the complaint once the server shows it applied.
       const issue = issues.current.get(job.id);
-      if (issue && (!job.actions.includes(issue.action) || (old && old.state !== job.state)))
+      const applied = old && (old.state !== job.state || old.checks !== job.checks);
+      if (issue && (!job.actions.includes(issue.action) || applied))
         issues.current.delete(job.id);
       // Skip the ceremony for anything that happened while the page was away.
       if (!live.current || !old || old.state === job.state) continue;
@@ -290,7 +291,7 @@ export function useTaskQueue({ enabled, guard, notify, offline, toast, route, na
       track(receipt, j.id);
       await guard(pull);
       if (!gone.current.delete(receipt.id))
-        notify({ key: { stop: 'notice.stop', remove: 'notice.removed', retry: 'notice.retry' }[action], quiet: true });
+        notify({ key: { stop: 'notice.stop', remove: 'notice.removed', retry: 'notice.retry', check: 'notice.check' }[action], quiet: true });
       return true;
     } catch (e) {
       fault(e, issued, j.id, action);

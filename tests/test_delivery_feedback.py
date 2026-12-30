@@ -77,12 +77,13 @@ class DeliveryFeedbackTests(unittest.IsolatedAsyncioTestCase):
             last_read_message_id=3,
             end_message_id=3,
             limit=0,
+            follow=False,
         )
         app = NS(
             is_running=True,
             download_failed=False,
             chat_download_config={-100001: cfg},
-            task_registry=NS(attach=lambda node, _: setattr(node, "web_job", NS())),
+            task_registry=NS(attach=lambda node, _: setattr(node, "web_job", NS(history=None))),
         )
         with (
             patch.object(md, "app", app),

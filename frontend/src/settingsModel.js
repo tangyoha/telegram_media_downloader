@@ -32,7 +32,9 @@ export const peerOK = (s) =>
   /^(me|self)$/i.test(s.trim()) ||
   (/^(@?[a-zA-Z][a-zA-Z_\d]{3,31}|-?[1-9]\d{0,15})$/.test(s.trim()) &&
     (isNaN(Number(s)) || Number.isSafeInteger(Number(s))));
-export const newChannel = { id: '', from: '', to: '', limit: '', filter: '', dest: '' };
+export const newChannel = { id: '', from: '', to: '', limit: '', filter: '', dest: '', keep: false };
+// A rule with an end, or one that uploads, does not wait for new messages.
+export const canKeep = (row) => !+row.to && !row.dest.trim();
 
 // Keep the task preview aligned with TaskRegistry._spec and utils.format.extract_info_from_link.
 export function parseMessageLink(link) {
@@ -144,6 +146,8 @@ export function settingsText(t) {
   function validate(s, original = {}) {
     const changed = (key) => JSON.stringify(s[key]) !== JSON.stringify(original[key]);
     if (changed('proxy') && proxyIssue(s.proxy)) return ['proxy', proxyIssue(s.proxy)];
+    if (changed('interval') && !(/^\d{1,4}$/.test(s.interval) && +s.interval > 0 && +s.interval <= 1440))
+      return ['channels', t('validate.interval')];
     if (changed('save') && !s.save.trim()) return ['download', t('validate.folder')];
     if (changed('types') && !s.types.length) return ['download', t('validate.media')];
     for (const key of Object.keys(s.formats)) {

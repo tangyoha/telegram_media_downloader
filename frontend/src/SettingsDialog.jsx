@@ -16,7 +16,7 @@ export const phoneLayout = () => matchMedia(PHONE).matches;
 const fields = {
   account: ['lang', 'appId', 'apiHash', 'bind'],
   proxy: ['proxy'],
-  channels: ['chats'],
+  channels: ['chats', 'interval'],
   download: ['save', 'txt', 'types', 'formats'],
   naming: ['dir', 'topicMode', 'date', 'name', 'sep'],
   bot: ['bot', 'botToken', 'allow', 'botFilter', 'mode'],

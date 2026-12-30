@@ -206,6 +206,13 @@ class TaskNode:
         self.source_id = None
         self.listener_cursor = None
         self.missing_album_ids: list[int] = []
+        # Keep looking for new messages after the end of the channel.
+        self.follow = False
+        # Set while a followed channel waits. The user can start the check now.
+        self.check_now: asyncio.Event | None = None
+        # Finished checks, when the last one ended and how many messages it read.
+        self.checks = self.found = 0
+        self.checked: float | None = None
         self.listener_mode = None
         self.listener_needs_check = False
         self.listener_blocked = False
@@ -237,6 +244,23 @@ class TaskNode:
             stop.cancel()
             await asyncio.gather(timer, stop, return_exceptions=True)
 
+    async def next_check(self, app: "Application") -> bool:
+        """Wait until a followed channel is due again. Any other task ends here."""
+        if not self.follow or self.is_stop_transmission:
+            return False
+        self.check_now = asyncio.Event()
+        try:
+            await asyncio.wait_for(self.check_now.wait(), app.check_interval * 60)
+        except TimeoutError:
+            pass
+        finally:
+            self.check_now = None
+        await self.wait_resume()
+        self.scan_error = None
+        if self.web_job:
+            self.web_job.notice = None
+        return not self.is_stop_transmission
+
     def pause(self, flag):
         self.is_paused = flag
         if flag:
@@ -252,11 +276,17 @@ class TaskNode:
         """Stop task"""
         self.is_stop_transmission = True
         self._stopped.set()
+        if self.check_now:
+            self.check_now.set()
         self.pause(False)
 
     def scan_failed(self, code):
         self.scan_error = code
         if not self.web_job:
+            return
+        if self.follow:
+            # The next check tries again.
+            self.web_job.notice = code
             return
         # A producer may fail between pages. Files already accepted by the
         # workers must still be pausable until their final receipts arrive.
@@ -393,6 +423,7 @@ class ChatDownloadConfig:
         self.end_message_id = 0
         self.limit = 0
         self.upload_telegram_chat_id: Union[int, str] = None
+        self.follow = False
         self.node: TaskNode = TaskNode(0)
 
 
@@ -489,6 +520,8 @@ class Application:
         self.web_host: str = DEFAULT_WEB_HOST
         self.web_port: int = 5000
         self.max_download_task: int = 4
+        # Minutes between two checks of a followed channel.
+        self.check_interval = 10
         self.telegram_backend = "rust_ipc"
         self.telegram_schedule = "priority"
         self.telegram_user_id = None
@@ -766,6 +799,10 @@ class Application:
         self.bot_download_filter = self._checked_filter(
             _config.get("bot_download_filter"), "bot_download_filter"
         )
+        interval = _config.get("check_interval_minutes", 10)
+        if type(interval) is not int or not 1 <= interval <= 1440:
+            raise ConfigError("check_interval_minutes must be between 1 and 1440")
+        self.check_interval = interval
         rows = chat_rules(_config)
         self.chat_download_config.clear()
         for item in rows:
@@ -775,6 +812,11 @@ class Application:
             value.limit = item.get("limit", 0)
             value.skip_message_ids = retry_ids(item.get("skip_message_ids", []), "skip_message_ids")
             value.upload_telegram_chat_id = runtime_peer(item.get("upload_telegram_chat_id"))
+            follow = item.get("keep_downloading", False)
+            if type(follow) is not bool:
+                raise ConfigError("keep_downloading must be true or false")
+            # A fixed range gets no new messages. New uploads belong to a listener.
+            value.follow = follow and not value.end_message_id and not value.upload_telegram_chat_id
             value.download_filter = self._checked_filter(
                 item.get("download_filter"), "download_filter"
             )

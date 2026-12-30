@@ -5,6 +5,7 @@ import {
   Pause,
   Play,
   RotateCw,
+  RefreshCw,
   Clock3,
   ArrowDown,
   Check,
@@ -31,7 +32,7 @@ export function useMedia(query) {
   }, [query]);
   return match;
 }
-export const actionIcon = { pause: Pause, resume: Play, retry: RotateCw };
+export const actionIcon = { pause: Pause, resume: Play, retry: RotateCw, check: RefreshCw };
 // Keep the extension and the end of the stem together while retaining the
 // complete, selectable filename. Nested spans must not introduce whitespace.
 export function FileName({ name }) {
@@ -136,8 +137,8 @@ export function QuickAction({ job: j, change, blocked }) {
   const cmd = again || actionFor(j);
   if (!cmd) return null;
   const caption = again ? t('tasks.again', { action: actions[again] }) : actions[cmd];
-  const waiting = j.waitingFor === 'retry';
-  if (again || cmd === 'retry')
+  const waiting = j.waitingFor === cmd;
+  if (again || cmd === 'retry' || cmd === 'check')
     return (
       <Tip label={caption}>
         <button
@@ -148,7 +149,7 @@ export function QuickAction({ job: j, change, blocked }) {
           aria-busy={waiting || undefined}
           onClick={() => !j.waitingFor && change(j, cmd, true)}
         >
-          <Spin active={waiting} icon={RotateCw} size={16} />
+          <Spin active={waiting} icon={cmd === 'check' ? RefreshCw : RotateCw} size={16} />
         </button>
       </Tip>
     );

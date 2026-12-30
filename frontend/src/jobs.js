@@ -1,7 +1,7 @@
 export const taskKinds = ['all', 'download', 'forward', 'listen'];
 export const pc = (j) =>
   j.total ? Math.min(j.state === 'done' ? 100 : 99.9, (j.done / j.total) * 100) : 0;
-export const actionFor = (j) => ['retry', 'resume', 'pause'].find((action) => j.actions.includes(action));
+export const actionFor = (j) => ['retry', 'resume', 'pause', 'check'].find((action) => j.actions.includes(action));
 
 export function onlySkipped(j) {
   return (
@@ -19,7 +19,11 @@ export function onlySkipped(j) {
 export const isScan = (j) =>
   j.kind === 'download' &&
   (j.range === 'channel' || j.from === 'config' || (j.from === 'bot' && j.end > 0 && j.end !== j.msg));
+// Everything is read. The task stays in the queue and looks for new messages at an interval.
+export const watching = (j) => !!j.follow && j.state === 'waiting' && j.actions.includes('check');
 export const openTotal = (j) => isScan(j) && j.state !== 'done';
+// The records also count what a task saved before a restart.
+export const savedFiles = (j) => j.results?.saved ?? j.completed;
 // Nothing has arrived yet: say so instead of showing a speed of zero.
 // A paused queue is not waiting for data.
 export const idle = (j, held) => !!held && !(j.rate > 0);
@@ -47,9 +51,10 @@ export function jobText(t, locale) {
   const kindLabels = labels('kind', taskKinds);
   const stateLabels = labels('state', ['all', 'active', 'waiting', 'paused', 'failure', 'done', 'stopped']);
   const sourceLabels = { all: t('source.all'), bot: 'Bot', config: t('source.config'), web: 'Web' };
-  const actions = labels('common', ['pause', 'resume', 'retry', 'stop', 'remove']);
+  const actions = labels('common', ['pause', 'resume', 'retry', 'stop', 'remove', 'check']);
   function status(j) {
     if (j.state === 'done' && j.pendingRetry > 0) return t('records.pendingRetry', { n: j.pendingRetry });
+    if (watching(j)) return t('listener.ready');
     return j.state === 'active' ? t('state.' + j.kind) : stateLabels[j.state];
   }
   const decimal = (digits) =>
@@ -66,7 +71,7 @@ export function jobText(t, locale) {
   const pace = (j, held) => (noData(j) && !idle(j, held) ? t('tasks.noData') : speed(j.rate));
   // Files that were already on disk count towards the bytes, so the size would not match the count.
   const extra = (j) => {
-    if (j.results ? j.results.existing > 0 : j.skipped > 0) return t('tasks.skipped', { n: j.skipped });
+    if (j.skipped > 0 && (!j.results || j.results.existing > 0)) return t('tasks.skipped', { n: j.skipped });
     return j.done > 0 ? bytes(j.done) : '';
   };
   const percent = (j) => (j.total > 0 ? progress(pc(j)) + '%' : '—');
@@ -95,9 +100,9 @@ export function jobText(t, locale) {
     if (pendingVerification(j)) return t('tasks.verify');
     if (onlySkipped(j)) return t('tasks.skipped', { n: j.skipped });
     if (openTotal(j))
-      return j.state === 'waiting' && !j.completed && !j.done
+      return j.state === 'waiting' && !watching(j) && !savedFiles(j) && !j.done
         ? t('tasks.waitInfo')
-        : [t('tasks.got', { n: j.completed }), !brief && extra(j)].filter(Boolean).join(' · ');
+        : [t('tasks.got', { n: savedFiles(j) }), !brief && extra(j)].filter(Boolean).join(' · ');
     if (!j.total)
       return j.files ? t('tasks.files', { done: j.completed, total: j.files }) : t('tasks.waitInfo');
     const gib = j.total >= 2048;

@@ -814,5 +814,15 @@
   "tasks.startListen": "Forward new messages as they arrive",
   "tasks.got": "{n} downloaded",
   "tasks.noData": "No data yet",
-  "details.openTotal": "Messages are read as files download, so the total is known only at the end."
+  "details.openTotal": "Messages are read as files download, so the total is known only at the end.",
+  "common.check": "Check for new messages",
+  "notice.check": "Checking for new messages",
+  "tasks.noNew": "No new messages",
+  "details.found": "Last check · {time} · messages read: {n}",
+  "details.noNew": "Last check · {time} · no new messages",
+  "create.follow": "Keep downloading new messages",
+  "create.followHint": "After the existing messages, the downloader checks regularly and saves what is new.",
+  "channel.interval": "Minutes between checks",
+  "channel.intervalHint": "Applies to every channel or group that keeps downloading, including web tasks. Nothing is checked while the downloader is closed. The next start catches up.",
+  "validate.interval": "Enter a whole number of minutes from 1 to 1440."
 }

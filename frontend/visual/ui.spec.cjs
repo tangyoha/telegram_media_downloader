@@ -11,7 +11,7 @@ const settings = {
   proxy: { scheme: 'direct', hostname: '', port: '', auth: false },
   appId: '42', hasApiHash: true, chats: [], dir: [], name: ['file_name'],
   types: ['photo', 'video', 'document'], formats: { video: 'all', document: 'all' },
-  autoSchedule: true, prefetchLimit: 1, connectionLimit: 8, save: 'downloads', lang: 'EN',
+  autoSchedule: true, prefetchLimit: 1, connectionLimit: 8, save: 'downloads', lang: 'EN', interval: '10',
 };
 const states = {
   connected: { phase: 'connected', account: { name: 'Demo' } },

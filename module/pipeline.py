@@ -166,8 +166,9 @@ class Scan:
     forwarding = False
     # A one-shot task repeats what is left after these pauses, in seconds.
     DELAYS = (5, 30)
-    # A listener waits this long before it repeats a failure, then twice as long.
+    # A lasting task waits this long before it repeats a failure, then twice as long.
     PAUSE = 60
+    MAX_PAUSE = 3600
     # A known but unreadable member holds its album for this many attempts.
     TRIES = 3
     # A listener reads this many new messages before it returns to what is left.
@@ -183,6 +184,7 @@ class Scan:
         self.grouped = grouped
         self.skip = frozenset(skip)
         self.live = live
+        self.patient = live
         self.count = self.round = 0
         # Messages before this one were listed earlier, and may be finished.
         self._first = progress.next
@@ -237,7 +239,7 @@ class Scan:
                     raise
                 logger.warning("Scan interrupted, trying again ({})", user_problem(exc))
             else:
-                if not any(self._retryable(key) for key in self.failures):
+                if self.patient or not any(self._retryable(key) for key in self.failures):
                     break
         return [] if self.stopped() else self.unfinished()
 
@@ -279,6 +281,11 @@ class Scan:
             if self._in_range(row.mid) and self._key(row) not in self._growing
             and row.mid not in self._partial.get(self._key(row), ())
         ]
+
+    def hurry(self) -> None:
+        """The user asked to try again, so no failure has to wait any longer."""
+        for failure in self.failures.values():
+            failure.due = 0
 
     def problem(self) -> str | None:
         """Why messages are left over. One that cannot be read may simply be deleted."""
@@ -584,7 +591,7 @@ class Scan:
 
     def _fail(self, key: Key, code: str, absent: Collection[int] = (), *, refused: bool = False) -> None:
         tries = self.failures[key].tries + 1 if key in self.failures else 1
-        wait = min(3600, self.PAUSE * 2 ** min(tries - 1, 6)) if self.live else 0
+        wait = min(self.MAX_PAUSE, self.PAUSE * 2 ** min(tries - 1, 11)) if self.patient else 0
         if self.live and refused and tries >= self.TRIES:
             wait = math.inf
         self.failures[key] = _Failure(tries, self.round, time.monotonic() + wait, code, sorted(absent))
@@ -592,6 +599,9 @@ class Scan:
 
 class DownloadScan(Scan):
     """Files are queued here. The download workers report each result to settle()."""
+
+    # A large file that always fails must not be downloaded again every hour.
+    MAX_PAUSE = 86400
 
     def __init__(self, *args, enqueue: Callable[[UserMessage, TaskNode], Awaitable[bool]], **options) -> None:
         super().__init__(*args, **options)

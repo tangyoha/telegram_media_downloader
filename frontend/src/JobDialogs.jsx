@@ -1,7 +1,7 @@
 import { useI18n, Message } from './I18n';
 import React, { useState, useRef } from 'react';
 import { Download, Forward, Radio, RadioTower, MessageSquareText, Plus, ArrowRight } from 'lucide-react';
-import { Combo, Modal, Confirm, TextField, ErrorLine } from './Controls';
+import { Combo, Modal, Confirm, TextField, ErrorLine, Toggle } from './Controls';
 import { requestKey } from './api';
 import { hasTopicRule, isMessageId } from './filterRules';
 import { parseChatLink, parseMessageLink, peerOK } from './settingsModel';
@@ -30,6 +30,7 @@ export function NewTask({
 
   const [kind, pick] = useState(prefill?.kind || (prefill || initial === 'all' ? 'download' : initial)),
     [full, setFull] = useState(prefill?.range === 'channel'),
+    [follow, setFollow] = useState(!!prefill?.follow),
     [filter, setFilter] = useState(prefill?.filter || ''),
     [archiveChoice, setArchiveChoice] = useState({ peer: prefill?.peer, value: prefill?.archive }),
     [ruleSource, setRuleSource] = useState({ peer: prefill?.peer, chatId: prefill?.topicSource }),
@@ -103,7 +104,14 @@ export function NewTask({
   const send = () => {
     if (busy || issue || (d && stale)) return;
     const body = whole
-      ? { kind, peer: value, range: 'channel', confirm: true, ...(start && { msg: +start }) }
+      ? {
+          kind,
+          peer: value,
+          range: 'channel',
+          confirm: true,
+          ...(start && { msg: +start }),
+          ...(follow && { follow }),
+        }
       : parsed
         ? { kind, link: value }
         : {
@@ -196,13 +204,21 @@ export function NewTask({
           }}
         />
         {whole && (
-          <TextField
-            label={t('create.from')}
-            inputMode="numeric"
-            placeholder={t('create.fromFirst')}
-            value={start}
-            onChange={(e) => setFirst(e.target.value)}
-          />
+          <>
+            <TextField
+              label={t('create.from')}
+              inputMode="numeric"
+              placeholder={t('create.fromFirst')}
+              value={start}
+              onChange={(e) => setFirst(e.target.value)}
+            />
+            <Toggle
+              label={t('create.follow')}
+              description={t('create.followHint')}
+              value={follow}
+              onChange={setFollow}
+            />
+          </>
         )}
         {!live && !whole && !parsed && (
           <div className={d ? '' : 'pair'}>
@@ -307,6 +323,7 @@ export function NewTask({
             id={start ? 'filter.checkFrom' : 'filter.checkBody'}
             values={{ source: <bdi>{value}</bdi>, id: start }}
           />
+          {follow && <p className="df-confirm">{t('create.followHint')}</p>}
           <p className="df-confirm">{summary(filter, t, topics)}</p>
           {topics.forum && (
             <p className="df-confirm">

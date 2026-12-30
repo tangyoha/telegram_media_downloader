@@ -814,5 +814,15 @@
   "tasks.startListen": "新消息出现时自动转发",
   "tasks.got": "已下载 {n} 个",
   "tasks.noData": "等待数据",
-  "details.openTotal": "边读取消息边下载，完成后才有总数。"
+  "details.openTotal": "边读取消息边下载，完成后才有总数。",
+  "common.check": "检查新消息",
+  "notice.check": "正在检查新消息",
+  "tasks.noNew": "没有新消息",
+  "details.found": "上次检查 {time} · 读到 {n} 条消息",
+  "details.noNew": "上次检查 {time} · 没有新消息",
+  "create.follow": "持续下载新消息",
+  "create.followHint": "下载完现有内容后，会定时检查，有新消息就下载。",
+  "channel.interval": "检查间隔（分钟）",
+  "channel.intervalHint": "所有持续下载的频道和群组都按这个间隔检查，包括网页新建的任务。程序关闭期间不检查，下次启动时会补上。",
+  "validate.interval": "检查间隔应为 1 至 1440 之间的整数。"
 }

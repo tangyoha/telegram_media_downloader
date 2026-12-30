@@ -10,6 +10,7 @@ import stat
 import sys
 import tempfile
 import time
+from functools import partial
 from pathlib import Path
 from typing import List, Optional, Tuple, Union
 
@@ -749,8 +750,9 @@ async def download_chat_task(
     node: TaskNode,
     *,
     source=None,
+    progress: Progress | None = None,
 ):
-    """Download all task"""
+    """Read a chat to its end. The same node goes on where its last pass stopped."""
     if node.bot:
         source = await client.get_chat(node.chat_id)
     else:
@@ -778,24 +780,33 @@ async def download_chat_task(
     begin_history(node, source, expression, "channel")
     configured = not node.bot and node.web_origin == "config"
     node.download_filter = expression
-    scan = DownloadScan(
-        client, app, node,
-        configured_progress(client, node, chat_download_config, skip=skip) if configured
-        else Progress.temporary(chat_download_config.last_read_message_id),
-        # Only captions need the whole album. Files are otherwise independent.
-        grouped=needs_caption(app, expression),
-        skip=skip,
-        enqueue=add_download_task,
-    )
+    if node.scan is None:
+        if configured:
+            progress = configured_progress(client, node, chat_download_config, skip=skip)
+        DownloadScan(
+            client, app, node,
+            progress or Progress.temporary(chat_download_config.last_read_message_id),
+            # Only captions need the whole album. Files are otherwise independent.
+            grouped=needs_caption(app, expression),
+            skip=skip,
+            enqueue=add_download_task,
+        )
+    scan = node.scan
+    scan.patient = node.follow
+    # The limit of a rule applies to each pass.
+    scan.count = 0
     if await scan.run():
         code = scan.problem()
-        if configured:
+        if configured or progress:
             # What cannot be read now stays on the list. That alone is no failure.
-            app.download_failed |= code is not None
+            app.download_failed |= configured and code is not None and not node.follow
         else:
             code = code or scan.unreadable()
-        if code and not node.failed_download_task:
+        if code and (node.follow or not node.failed_download_task):
             node.scan_failed(code)
+    if not scan.stopped():
+        node.checks += 1
+        node.checked, node.found = time.time(), scan.count
     node.is_running = True
 
 
@@ -803,27 +814,34 @@ async def download_all_chat(client: pyrogram.Client):
     """Each rule can discover its next file while other rules download or send."""
 
     async def scan(value):
-        try:
-            if getattr(app, "task_registry", None):
-                app.task_registry.attach(value.node, "config")
-            await download_chat_task(client, value, value.node)
-        except Exception as e:
-            value.node.scan_failed(user_problem(e))
-            app.download_failed = True
-            logger.warning("History task failed {}", delivery_feedback(e))
-        finally:
-            count = len(value.node.pending_retry_ids)
-            if count:
-                logger.warning(
-                    "{} messages are unfinished. Sends awaiting review stay paused. "
-                    "Use skip_message_ids to skip unwanted messages.", count
-                )
-                job = value.node.web_job
+        node, reported = value.node, 0
+        if getattr(app, "task_registry", None):
+            job = app.task_registry.attach(node, "config")
+            if not value.upload_telegram_chat_id:
+                job.again = partial(scan, value)
+        while True:
+            try:
+                await download_chat_task(client, value, node)
+            except Exception as e:
+                node.scan_failed(user_problem(e))
+                app.download_failed |= not node.follow
+                logger.warning("History task failed {}", delivery_feedback(e))
+            finally:
+                count = len(node.pending_retry_ids)
+                if count and count != reported:
+                    logger.warning(
+                        "{} messages are unfinished. Sends awaiting review stay paused. "
+                        "Use skip_message_ids to skip unwanted messages.", count
+                    )
+                reported = count
+                job = node.web_job
                 if job and job.history:
                     try:
                         job.ledger.set_pending_retry(job.history, count)
                     except Exception as exc:
                         job.history_error(exc)
+            if not await node.next_check(app):
+                return
 
     async with asyncio.TaskGroup() as group:
         for key, value in app.chat_download_config.items():
@@ -836,6 +854,7 @@ async def download_all_chat(client: pyrogram.Client):
                 end_offset_id=value.end_message_id,
                 limit=value.limit,
             )
+            value.node.follow = value.follow
             group.create_task(scan(value))
 
 

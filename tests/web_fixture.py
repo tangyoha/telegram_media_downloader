@@ -204,7 +204,7 @@ async def run(root):
         await controller.connect(client)
         if controller.stopping:
             return
-        async def scan(client, rule, node, *, source):
+        async def scan(client, rule, node, *, source, progress):
             # Use the real producer, naming logic and result ledger, with an
             # isolated fake transfer receipt in place of Telegram and the disk.
             import media_downloader as md
@@ -226,7 +226,7 @@ async def run(root):
             # A scan waits for the receipts of the files it queued.
             async with asyncio.TaskGroup() as group:
                 consumer = group.create_task(worker())
-                await md.download_chat_task(client, rule, node, source=source)
+                await md.download_chat_task(client, rule, node, source=source, progress=progress)
                 consumer.cancel()
 
         registry = TaskRegistry(app, client, enqueue, scan)

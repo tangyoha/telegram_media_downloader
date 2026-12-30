@@ -29,6 +29,7 @@ COLUMNS = {
     "limit": "limit",
     "filter": "download_filter",
     "dest": "upload_telegram_chat_id",
+    "keep": "keep_downloading",
 }
 STRINGS = {
     "save": "save_path",
@@ -70,6 +71,7 @@ WRITABLE = (
         "appId",
         "bind",
         "webPort",
+        "interval",
         "bot",
         "chats",
         "botFilter",
@@ -125,7 +127,8 @@ def unique_strings(items, options, *, allow_empty=False):
 
 
 def _channel(row):
-    return {name: str(row.get(key) or "") for name, key in COLUMNS.items()}
+    values = {name: str(row.get(key) or "") for name, key in COLUMNS.items()}
+    return dict(values, keep=bool(row.get("keep_downloading")))
 
 
 def _view(doc):
@@ -172,6 +175,7 @@ def _view(doc):
         bind=str(app.telegram_user_id or ""),
         appId=str(app.api_id or ""),
         chats=[_channel(c) for c in chat_rules(doc)],
+        interval=str(app.check_interval),
         web=app.enable_web,
         host=app.web_host,
         webPort=str(app.web_port),
@@ -193,6 +197,7 @@ def preview(doc):
         | set(FLAGS.values())
         | {
             "web_port",
+            "check_interval_minutes",
             "media_types",
             "file_path_prefix",
             "topic_folder_format",
@@ -305,8 +310,13 @@ def _channels(doc, rows):
             v = edit[name]
             if name == "id" or before.get(name) == v:
                 continue
+            if name == "keep":
+                require(type(v) is bool)
+                v = v or None
             if v in ("", None):
                 row.pop(field, None)
+            elif name == "keep":
+                row[field] = v
             elif name == "filter":
                 row[field] = text(v, 2048)
             elif name == "dest":
@@ -471,6 +481,8 @@ def apply_patch(doc, changes, *, effective=None):
             doc["telegram_user_id"] = integer(patch["bind"], 2**63 - 1)
     if "webPort" in patch:
         doc["web_port"] = integer(patch["webPort"], 65535)
+    if "interval" in patch:
+        doc["check_interval_minutes"] = integer(patch["interval"], 1440)
     if "allow" in patch:
         ids = [
             integer(v, 2**63 - 1)
