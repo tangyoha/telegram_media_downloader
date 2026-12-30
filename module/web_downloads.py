@@ -1,13 +1,14 @@
-"""Durable intent for local, one-message Web downloads only.
+"""Durable intent for Web downloads: local single messages and whole channels.
 
-The Rust worker owns part maps and final file verification. This table only
-says what to ask for again. Paused byte counts are for display only.
+The Rust worker owns part maps and final file verification. These tables only
+say what to ask for again. Paused byte counts are for display only.
 """
 
 import hashlib
 import json
 import os
 import sqlite3
+from collections.abc import Iterable
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -16,8 +17,10 @@ from loguru import logger
 
 from module.config_yaml import ConfigError, peer_key
 from module.download_stat import DownloadState, get_download_state
+from module.progress import Progress, task_key
 from module.web_login import WebError
 from module.web_settings import peer
+from module.forum_topics import archive_spec, valid_archive
 
 
 def digest(value):
@@ -27,6 +30,8 @@ def digest(value):
 def task_fingerprint(spec: dict) -> bytes:
     """Normalize only the route. Topic, range, method and request kind stay distinct."""
     values = dict(spec)
+    # Following a channel or not, it is the same task.
+    values.pop("follow", None)
     for key in ("peer", "dest"):
         if key in values:
             values[key] = peer_key(values[key])
@@ -38,14 +43,19 @@ def _path(name):
     return (os.path.normcase(str(path)), os.path.normcase(str(path.resolve())))
 
 
-def _policy(app):
+def _policy(app, archive=None):
+    # A Web task can already use a newly saved archive while the running
+    # process still has the previous global defaults.
+    order = archive["order"] if archive else getattr(app, "file_path_prefix", None)
     return digest(
         [
             _path(getattr(app, "save_path", ".")),
+            # Preserve pre-topic recovery digests for unchanged installations.
+            *([(archive or archive_spec(app))["mode"]] if order and "topic" in order else []),
+            order,
             *[
                 getattr(app, name, None)
                 for name in (
-                    "file_path_prefix",
                     "file_name_prefix",
                     "file_name_prefix_split",
                     "date_format",
@@ -62,7 +72,11 @@ def _valid_request(spec):
     fields = {"kind", "peer", "msg", "end"}
     return (
         isinstance(spec, dict)
-        and set(spec) in (fields, fields | {"topic"})
+        and fields <= set(spec) <= fields | {"topic", "filter", "archive"}
+        and ("archive" not in spec or valid_archive(spec["archive"]))
+        and ("filter" not in spec or (
+            isinstance(spec["filter"], str) and 0 < len(spec["filter"]) <= 2048
+        ))
         and spec["kind"] == "download"
         and peer(spec["peer"]) == spec["peer"]
         and all(type(spec[k]) is int and 0 < spec[k] < 2**31 for k in ("msg", "end"))
@@ -224,7 +238,7 @@ class WebDownloads:
                     """UPDATE web_downloads SET policy=?,tries=?,paused=0,global_pause=?,
                        source=NULL,output=NULL,blocked=NULL WHERE owner=? AND token=?""",
                     (
-                        _policy(self.app),
+                        _policy(self.app, spec.get("archive")),
                         tries,
                         int(get_download_state() == DownloadState.StopDownload),
                         self.owner,
@@ -247,7 +261,7 @@ class WebDownloads:
                     self.owner,
                     json.dumps(spec, sort_keys=True),
                     task_fingerprint(spec),
-                    _policy(self.app),
+                    _policy(self.app, spec.get("archive")),
                     tries,
                     int(paused),
                 ),
@@ -268,7 +282,9 @@ class WebDownloads:
             if changed.rowcount != 1:
                 raise WebError("task_changed", 409)
 
-    def set_pause(self, paused, snapshots, *, token=None):
+    def set_pause(
+        self, paused: bool, snapshots: Iterable[tuple[int, int, int]], *, token: int | None = None
+    ) -> None:
         """Commit the control and its display snapshot together, before pausing the worker."""
         with self._write():
             if token is None:
@@ -335,9 +351,10 @@ class WebDownloads:
                 total,
             ) in rows:
                 try:
+                    # A filter and an archive fit in this. Larger rows are not ours.
                     spec = (
                         json.loads(raw)
-                        if isinstance(raw, str) and len(raw) <= 512
+                        if isinstance(raw, str) and len(raw) <= 26000
                         else None
                     )
                     valid = (
@@ -361,8 +378,12 @@ class WebDownloads:
                     logger.warning("Ignored invalid local Web download record")
                     self._delete(token)
                     continue
+                # v3.0.2 requests have no archive. Give them the default one, so
+                # that the same request finds this task again.
+                if "archive" not in spec:
+                    spec["archive"] = archive_spec(self.app)
                 fingerprint = task_fingerprint(spec)
-                if not self.local or saved != policy:
+                if not self.local or saved not in (policy, _policy(self.app, spec["archive"])):
                     blocked = "recovery_changed"
                 # Older workers could persist several spellings of one route.
                 # Coalesce before starting producers or updating the unique index.
@@ -392,13 +413,110 @@ class WebDownloads:
                     else:
                         capacity -= 1
                 self.db.execute(
-                    """UPDATE web_downloads SET fingerprint=?,paused=?,global_pause=0,
+                    """UPDATE web_downloads SET spec=?,fingerprint=?,paused=?,global_pause=0,
                        blocked=?,tries=? WHERE owner=? AND token=?""",
-                    (fingerprint, int(pending.paused), pending.blocked, pending.tries,
-                     self.owner, pending.token),
+                    (json.dumps(pending.spec, sort_keys=True), fingerprint,
+                     int(pending.paused), pending.blocked, pending.tries, self.owner, pending.token),
                 )
             keys = self.db.execute(
                 "SELECT request_key,token FROM web_download_keys WHERE owner=? ORDER BY rowid",
                 (self.owner,),
             ).fetchall()
         return list(restored.values()), keys
+
+
+@dataclass
+class SavedChannel:
+    """A whole channel on the task list. Its progress says where it stands."""
+
+    token: str
+    spec: dict
+    progress: Progress
+    paused: bool = False
+    # Read to the end. It starts again only when the user asks, or when it follows the channel.
+    done: bool = False
+
+
+def _valid_channel(spec):
+    return (
+        isinstance(spec, dict)
+        and (spec.get("kind"), spec.get("range")) == ("download", "channel")
+        and type(spec.get("msg")) is int
+        and 0 <= spec["msg"] < 2**31
+        and peer(spec.get("peer")) == spec["peer"]
+        and valid_archive(spec.get("archive"))
+        and isinstance(spec.get("filter", ""), str)
+        and type(spec.get("follow", False)) is bool
+    )
+
+
+class WebChannels:
+    """Whole-channel downloads. Each one stays on the list until the user removes it."""
+
+    def __init__(self, downloads: WebDownloads) -> None:
+        self._write, self.db, self.owner = downloads._write, downloads.db, downloads.owner
+        with self._write():
+            self.db.execute("""CREATE TABLE IF NOT EXISTS web_channels(
+                owner INTEGER NOT NULL, token TEXT NOT NULL, spec TEXT NOT NULL,
+                paused INTEGER NOT NULL DEFAULT 0, global_pause INTEGER NOT NULL DEFAULT 0,
+                done INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(owner, token))""")
+
+    def _open(self, token: str, spec: dict, **state: bool) -> SavedChannel:
+        progress = Progress(self.db, task_key(self.owner, "channel", token), spec["msg"])
+        return SavedChannel(token, spec, progress, **state)
+
+    def add(self, token: str, spec: dict) -> SavedChannel:
+        held = get_download_state() == DownloadState.StopDownload
+        with self._write():
+            self.db.execute(
+                "INSERT INTO web_channels(owner,token,spec,global_pause) VALUES(?,?,?,?)",
+                (self.owner, token, json.dumps(spec, sort_keys=True), int(held)),
+            )
+            return self._open(token, spec)
+
+    def update(self, token: str, **values: object) -> None:
+        columns = ",".join(f"{name}=?" for name in values)
+        with self._write():
+            self.db.execute(
+                f"UPDATE web_channels SET {columns} WHERE owner=? AND token=?",
+                (*values.values(), self.owner, token),
+            )
+
+    def hold(self, paused: bool) -> None:
+        """Remember a pause of the whole queue."""
+        with self._write():
+            self.db.execute(
+                "UPDATE web_channels SET global_pause=? WHERE owner=?", (int(paused), self.owner)
+            )
+
+    def remove(self, channel: SavedChannel) -> None:
+        with self._write():
+            self.db.execute(
+                "DELETE FROM web_channels WHERE owner=? AND token=?", (self.owner, channel.token)
+            )
+            channel.progress.remove()
+        # A stopped task may still have a request in flight. It must not write again.
+        channel.progress.closed = True
+
+    def restore(self) -> list[SavedChannel]:
+        """After a restart, a pause of the whole queue is a pause of each task."""
+        result = []
+        with self._write():
+            self.db.execute(
+                "UPDATE web_channels SET paused=MAX(paused,global_pause),global_pause=0 WHERE owner=?",
+                (self.owner,),
+            )
+            for token, raw, paused, done in self.db.execute(
+                "SELECT token,spec,paused,done FROM web_channels WHERE owner=? ORDER BY rowid",
+                (self.owner,),
+            ).fetchall():
+                try:
+                    spec = json.loads(raw)
+                    valid = _valid_channel(spec)
+                except (ValueError, TypeError, ConfigError, RecursionError):
+                    valid = False
+                if valid:
+                    result.append(self._open(token, spec, paused=bool(paused), done=bool(done)))
+                else:
+                    logger.warning("Ignored invalid local Web channel record")
+        return result

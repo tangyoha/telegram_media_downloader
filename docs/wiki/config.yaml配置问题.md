@@ -1,6 +1,6 @@
-# config.yaml 配置问题 · 3.0.2
+# config.yaml 配置问题 · 3.0.3
 
-[最小配置](https://github.com/tangyoha/telegram_media_downloader/blob/v3.0.2/examples/config.example.yaml) · [完整配置参考](https://github.com/tangyoha/telegram_media_downloader/blob/v3.0.2/examples/config.full.example.yaml) · [进度模板](https://github.com/tangyoha/telegram_media_downloader/blob/v3.0.2/examples/data.example.yaml) · [历史版本](https://github.com/tangyoha/telegram_media_downloader/wiki/config.yaml配置问题/_history)
+[最小配置](https://github.com/tangyoha/telegram_media_downloader/blob/v3.0.3/examples/config.example.yaml) · [完整配置参考](https://github.com/tangyoha/telegram_media_downloader/blob/v3.0.3/examples/config.full.example.yaml) · [进度模板](https://github.com/tangyoha/telegram_media_downloader/blob/v3.0.3/examples/data.example.yaml) · [历史版本](https://github.com/tangyoha/telegram_media_downloader/wiki/config.yaml配置问题/_history)
 
 ## Docker 启动前要准备什么
 
@@ -26,13 +26,13 @@ Bot 会同时检查能匹配到的频道 `download_filter` 和命令自带的条
 
 ## 下载gif
 
-旧教程建议添加 `animation`。**3.0.2 的 `media_types` 不接受这个值**，启动时会提示 `Unsupported media_types entry`。省略该字段会使用以下六种类型。
+旧教程建议添加 `animation`。**3.0.3 的 `media_types` 不接受这个值**，启动时会提示 `Unsupported media_types entry`。省略该字段会使用以下六种类型。
 
 ```yaml
 media_types: [audio, photo, video, document, voice, video_note]
 ```
 
-如果 GIF 是作为普通文件发送的，且 Telegram 将它识别为 `document`，可保留 `document` 类型。若同时设置了格式限制，确认它包含所需格式，或使用 `file_formats: {document: [all]}`。这不能让独立的 `animation` 类型变成文档。详见[发布版配置校验](https://github.com/tangyoha/telegram_media_downloader/blob/v3.0.2/module/config_yaml.py#L28-L79)。
+如果 GIF 是作为普通文件发送的，且 Telegram 将它识别为 `document`，可保留 `document` 类型。若同时设置了格式限制，确认它包含所需格式，或使用 `file_formats: {document: [all]}`。这不能让独立的 `animation` 类型变成文档。详见[发布版配置校验](https://github.com/tangyoha/telegram_media_downloader/blob/v3.0.3/module/config_yaml.py#L28-L79)。
 
 ## 修改配置后
 

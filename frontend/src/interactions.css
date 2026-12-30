@@ -6,8 +6,8 @@ button,
     background-color var(--feedback-duration) ease,
     color var(--feedback-duration) ease,
     box-shadow var(--feedback-duration) ease,
-    transform 155ms var(--out),
-    opacity 140ms ease;
+    transform var(--pop-duration) var(--out),
+    opacity var(--fade-duration) ease;
 }
 button:enabled:active {
   transition-duration: var(--press-duration);
@@ -22,7 +22,6 @@ button:enabled:active {
     .mast-settings,
     .profile-open,
     .net-link,
-    .back-link,
     .brand-home,
     .status-trigger,
     .pocket-rate,
@@ -34,7 +33,6 @@ button:enabled:active {
     .transfer-body,
     .fold,
     .filter-state,
-    .pref-rail button,
     .task-tabs button,
     .bare,
     .link-btn
@@ -42,37 +40,34 @@ button:enabled:active {
   opacity: 0.67;
 }
 .task-tabs[data-positioned] .sliding-ink {
-  transition: transform var(--tab-duration) var(--drawer);
+  transition: transform var(--move-duration) var(--drawer);
 }
 .switch-glyph svg,
 .fold-icon,
 .combo-arrow {
   transition:
     opacity var(--feedback-duration) ease,
-    transform 190ms var(--out);
-}
-.bar-track > span {
-  transition: transform 420ms linear;
+    transform var(--pop-duration) var(--out);
 }
 .transfer::before {
-  transition: background-color 0.15s ease;
+  transition: background-color var(--fade-duration) ease;
 }
 .finder {
-  transition: box-shadow 0.15s ease;
+  transition: box-shadow var(--fade-duration) ease;
 }
 .tip-box,
 .account-menu,
 .choices {
   transition:
-    opacity 0.12s ease,
-    transform 0.18s var(--out);
+    opacity var(--feedback-duration) ease,
+    transform var(--pop-duration) var(--out);
 }
 .tip-box[data-starting-style],
 .tip-box[data-ending-style],
 .account-menu[data-starting-style],
 .account-menu[data-ending-style] {
   opacity: 0;
-  transform: scale(0.965);
+  transform: scale(0.96);
 }
 .tip-box[data-instant],
 .tip-float[data-instant] .tip-box,
@@ -81,29 +76,29 @@ button:enabled:active {
 }
 .notice {
   transition:
-    transform 230ms var(--out),
-    opacity 160ms ease,
-    visibility 0s 230ms;
+    transform var(--move-duration) var(--out),
+    opacity var(--fade-duration) ease,
+    visibility 0s var(--fade-duration);
 }
 .notice.shown {
   transition-delay: 0s;
 }
 .inspector .detail-scroll,
 .rail-inner {
-  transition: opacity 160ms ease;
+  transition: opacity var(--fade-duration) ease;
 }
 .modal[open] {
   transition:
-    opacity 0.14s ease,
-    transform 0.22s var(--out);
+    opacity var(--fade-duration) ease,
+    transform var(--move-duration) var(--out);
 }
 .modal[open]::backdrop {
-  transition: opacity 0.18s ease;
+  transition: opacity var(--fade-duration) ease;
 }
 @starting-style {
   .choices {
     opacity: 0;
-    transform: scale(0.975);
+    transform: scale(0.96);
   }
   .inspector .detail-scroll,
   .rail-inner {
@@ -118,7 +113,7 @@ button:enabled:active {
   }
 }
 .sheet-dim {
-  transition: opacity 430ms var(--drawer);
+  transition: opacity var(--sheet-duration) var(--drawer);
 }
 .bottom-dialog {
   transition: transform var(--sheet-duration) var(--drawer);
@@ -133,11 +128,39 @@ button:enabled:active {
 }
 .bottom-dialog[data-ending-style],
 .sheet-dim[data-ending-style] {
-  transition-duration: calc(var(--drawer-swipe-strength, 1) * 385ms);
+  transition-duration: calc(var(--drawer-swipe-strength, 1) * 0.85 * var(--sheet-duration));
 }
 .sheet-dim[data-swiping],
 .bottom-dialog[data-swiping] {
   transition: none;
+}
+/* Content that goes on past an edge fades out there. motion.js knows when it does.
+   A border image may reach over the padding without adding anything to scroll. */
+[data-edges]::before,
+[data-edges]::after {
+  content: '';
+  display: block;
+  flex: none;
+  position: sticky;
+  z-index: 2;
+  height: 20px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--fade-duration) ease;
+}
+[data-edges]::before {
+  top: var(--above, 0);
+  margin-bottom: -20px;
+  border-image: linear-gradient(#fff, #fff0) 0 fill / 0 / 0 30px;
+}
+[data-edges]::after {
+  bottom: var(--below, 0);
+  margin-top: -20px;
+  border-image: linear-gradient(#fff0, #fff) 0 fill / 0 / 0 30px;
+}
+[data-above]::before,
+[data-below]::after {
+  opacity: 1;
 }
 html[data-keys] *,
 html[data-keys] *::before,
@@ -151,9 +174,30 @@ html[data-keys] dialog::backdrop {
   *::before,
   *::after,
   dialog::backdrop {
-    transition: none !important;
     animation: none !important;
     scroll-behavior: auto !important;
+  }
+  /* These end somewhere else or smaller. They fade in place instead. */
+  .tip-box,
+  .account-menu,
+  .choices,
+  .notice,
+  .modal[open]:not([data-held]),
+  .inspect-rail > .inspector,
+  .busy-icon > *,
+  .switch-glyph svg {
+    transform: none !important;
+  }
+  .sheet-dim,
+  .bottom-dialog,
+  .bottom-dialog[data-ending-style],
+  .sheet-dim[data-ending-style] {
+    transition: opacity var(--fade-duration) ease;
+  }
+  .bottom-dialog[data-starting-style],
+  .bottom-dialog[data-ending-style] {
+    transform: translateY(var(--drawer-swipe-movement-y, 0px));
+    opacity: 0;
   }
   button:enabled:active {
     transform: none !important;
@@ -161,6 +205,10 @@ html[data-keys] dialog::backdrop {
   }
 }
 @media (forced-colors: active) {
+  [data-edges]::before,
+  [data-edges]::after {
+    display: none;
+  }
   .btn,
   .quick,
   .origin-filter .combo-open,
@@ -174,8 +222,7 @@ html[data-keys] dialog::backdrop {
     border: 1px solid ButtonText;
   }
   .bar-track > span,
-  .sliding-ink,
-  .meter-four .used {
+  .sliding-ink {
     background: Highlight;
     forced-color-adjust: none;
   }

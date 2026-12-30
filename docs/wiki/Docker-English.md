@@ -4,21 +4,21 @@
 
 **Already running the downloader? Read the [upgrade guide](https://github.com/tangyoha/telegram_media_downloader/wiki/Upgrade-3.0-EN)** and keep the original directory, project name, volumes and network mode. Use the quick start below only for new installations.
 
-## New installation with the 3.0.2 image
+## New installation with the 3.0.3 image
 
 Use Linux x86_64, arm64 or Docker Desktop running Linux containers. Check that `docker compose version` reports Compose v2.
 
-Open a terminal in an **empty private directory**. Save the [3.0.2 quick start file](https://raw.githubusercontent.com/tangyoha/telegram_media_downloader/v3.0.2/docker/quick.yaml) as `docker-compose.yaml` or use the first command below to download it. Continue only after each command succeeds.
+Open a terminal in an **empty private directory**. Save the [3.0.3 quick start file](https://raw.githubusercontent.com/tangyoha/telegram_media_downloader/v3.0.3/docker/quick.yaml) as `docker-compose.yaml` or use the first command below to download it. Continue only after each command succeeds.
 
 ```sh
-curl -fL https://raw.githubusercontent.com/tangyoha/telegram_media_downloader/v3.0.2/docker/quick.yaml -o docker-compose.yaml
+curl -fL https://raw.githubusercontent.com/tangyoha/telegram_media_downloader/v3.0.3/docker/quick.yaml -o docker-compose.yaml
 docker compose config --quiet
 docker compose pull
 docker compose up -d --no-build
 docker compose logs --tail=60 telegram_media_downloader
 ```
 
-This file pins `tangyoha/telegram_media_downloader:3.0.2` from [Docker Hub](https://hub.docker.com/r/tangyoha/telegram_media_downloader). To follow stable releases, use `image: tangyoha/telegram_media_downloader:latest`. Back up before running `pull` and `up` for each update. The file includes a `build:` section for source builds. Use `--no-build` when you have only this file.
+This file pins `tangyoha/telegram_media_downloader:3.0.3` from [Docker Hub](https://hub.docker.com/r/tangyoha/telegram_media_downloader). To follow stable releases, use `image: tangyoha/telegram_media_downloader:latest`. Back up before running `pull` and `up` for each update. The file includes a `build:` section for source builds. Use `--no-build` when you have only this file.
 
 On first start, the downloader creates `config.yaml` and `data.yaml` under `./settings/` in this directory. The startup logs tell you the address and where to find the password.
 
@@ -62,7 +62,7 @@ docker compose stop
 docker compose start
 ```
 
-Choose one line to check status, stop or start again. The configuration and progress files generated under `settings/` are reused after a restart. If the downloader finds existing data without its configuration, restore the original configuration before proceeding.
+Choose one line to check status, stop or start again. The configuration generated under `settings/` is reused after a restart. Versions up to 3.0.2 also keep progress there. Later versions keep it in `user-v2.db` on the `sessions` volume. If the downloader finds existing data without its configuration, restore the original configuration before proceeding.
 
 ## Optional local build from source
 
@@ -76,9 +76,9 @@ docker compose --project-directory . -f docker/quick.yaml logs --tail=60 telegra
 ## Keep your existing installation intact
 
 - **Stop the original Compose service and back up first.** Keep your directory, project name, original `-f` arguments, mounts and `TMD_CONFIG_DIR`. Avoid switching directories or creating a separate configuration to try the quick start. Do not run `docker compose down -v`, which deletes project volumes. Run a single instance that writes to this data.
-- Back up both YAML files, the user profile and recovery records at `/state`, the matching key at `/keys`, bot sessions and task records at `/app/sessions`, and `downloads/` including hidden `.tdl-*` files. If a recreated container asks you to sign in again, check the original volume mounts first.
-- **Upgrading from 3.0.0?** Keep the original `network_mode: host` and port settings. Change only `image:` to `tangyoha/telegram_media_downloader:3.0.2`. Run `docker compose pull` and `docker compose up -d --no-build` in the original project. For 2.x, follow the [migration guide](https://github.com/tangyoha/telegram_media_downloader/wiki/Upgrade-3.0-EN) first.
-- The 3.0.2 source files `docker-compose.yaml` (bridge) and `docker/host.yaml` (host) still use two individual file mounts. For standalone host networking, use `docker compose --project-directory . -f docker/host.yaml` from the project root. Preserve any existing custom directory mounts. Keep the records under `/state` if a single-file write was interrupted.
+- Back up both YAML files, the user profile and recovery records at `/state`, the matching key at `/keys`, bot sessions, task records and, after 3.0.2, progress at `/app/sessions`, and `downloads/` including hidden `.tdl-*` files. If a recreated container asks you to sign in again, check the original volume mounts first.
+- **Upgrading from 3.0.0?** Keep the original `network_mode: host` and port settings. Change only `image:` to `tangyoha/telegram_media_downloader:3.0.3`. Run `docker compose pull` and `docker compose up -d --no-build` in the original project. For 2.x, follow the [migration guide](https://github.com/tangyoha/telegram_media_downloader/wiki/Upgrade-3.0-EN) first.
+- The 3.0.3 source files `docker-compose.yaml` (bridge) and `docker/host.yaml` (host) still use two individual file mounts. For standalone host networking, use `docker compose --project-directory . -f docker/host.yaml` from the project root. Preserve any existing custom directory mounts. Keep the records under `/state` if a single-file write was interrupted.
 - If the download folder supports neither exclusive rename nor hard links, stop, back up and migrate files and checkpoints before switching to the matching volume override. In a source checkout, append `-f docker/media.yaml` after your original base file. For a standalone file, see the [recovery guide](https://github.com/tangyoha/telegram_media_downloader/wiki/Recovery-EN). Keep the same combination on every command. Existing files do not move to the named volume automatically.
 
 <details>

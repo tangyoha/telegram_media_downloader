@@ -18,23 +18,11 @@ def _revision(raw):
     return hashlib.sha256(raw).hexdigest()
 
 
-def _rows(doc):
+def chat_rows(doc):
     rules = chat_rules(doc)
     if doc.get("chat_id") is not None:
         return {peer_key(doc["chat_id"]): doc}
     return {peer_key(row["chat_id"]): row for row in rules}
-
-
-def _scope(row):
-    return tuple(
-        row.get(k)
-        for k in (
-            "download_filter",
-            "end_message_id",
-            "limit",
-            "upload_telegram_chat_id",
-        )
-    )
 
 
 class ConfigStore:
@@ -81,11 +69,10 @@ class ConfigStore:
             doc, current = self.read(path)
             return doc, current, True
 
-    def checkpoint(self, path, fallback, cursors, language, persist, write):
-        """Called under lock after data.yaml has been persisted.
+    def checkpoint(self, path, fallback, language, persist, write, *, imported=frozenset()):
+        """Save the language and drop retry lists that the journal now holds.
 
-        Keep manual edits. A changed source scope or intentionally rewound
-        cursor belongs to the next run. Never reuse a row's old list index.
+        Called under lock. Everything else in the file belongs to the user.
         """
         from_disk = bool(path and Path(path).is_file())
         if from_disk:
@@ -96,59 +83,26 @@ class ConfigStore:
             # Also support callers using assign_config() to create a file.
             doc, revision = copy.deepcopy(fallback), None
         baseline = self.source if self.path is not None else copy.deepcopy(fallback)
-        source, rows = _rows(baseline), _rows(doc)
-        dirty = False
-        cleared = []
-        for peer, row in rows.items():
-            if peer not in source:
-                continue
-            old = source[peer]
-            current = row.get("last_read_message_id", 0)
-            if (
-                type(current) is not int
-                or current != old.get("last_read_message_id", 0)
-                or _scope(old) != _scope(row)
-            ):
-                continue
-            if cursors.get(peer, 0) > current:
-                row["last_read_message_id"] = cursors[peer]
-                dirty = True
-            if "ids_to_retry" in row and row["ids_to_retry"] == old.get("ids_to_retry"):
-                row.pop("ids_to_retry")
-                cleared.append(old)
-                dirty = True
-        if (
-            # A legacy single-chat document is itself the scoped row above.
-            # Never clear its retries when the cursor or scope was edited.
-            doc.get("chat_id") is None
-            and "ids_to_retry" in doc
-            and doc["ids_to_retry"] == baseline.get("ids_to_retry")
-            and set(source) == set(rows)
-        ):
-            doc.pop("ids_to_retry")
-            cleared.append(baseline)
-            dirty = True
-        if (
-            language
-            and doc.get("language") == baseline.get("language")
-            and language != doc.get("language")
-        ):
+        source, rows = chat_rows(baseline), chat_rows(doc)
+        before = copy.deepcopy(doc)
+        # A list edited since it was read stays. A single-chat file is its own row.
+        old = [(row, source[peer]) for peer, row in rows.items() if peer in imported and peer in source]
+        if doc.get("chat_id") is None and set(rows) == set(source) and rows and set(rows) <= imported:
+            old.append((doc, baseline))
+        cleared = [
+            (row, known) for row, known in old
+            if "ids_to_retry" in row and row["ids_to_retry"] == known.get("ids_to_retry")
+        ]
+        for row, _ in cleared:
+            row.pop("ids_to_retry", None)
+        if language and doc.get("language") == baseline.get("language"):
             doc["language"] = language
-            dirty = True
-        if persist and (dirty or not from_disk):
+        if persist and (doc != before or not from_disk):
             if revision is not None:
                 self._check(path, revision)
             write(doc)
-            for previous in cleared:
-                previous.pop("ids_to_retry", None)
-            for peer, row in rows.items():
-                if (
-                    peer in source
-                    and peer in cursors
-                    and row.get("last_read_message_id") == cursors[peer]
-                    and _scope(source[peer]) == _scope(row)
-                ):
-                    source[peer]["last_read_message_id"] = cursors[peer]
+            for _, known in cleared:
+                known.pop("ids_to_retry", None)
             if language and doc.get("language") == language:
                 baseline["language"] = language
         return doc

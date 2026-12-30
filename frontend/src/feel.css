@@ -1,0 +1,696 @@
+/* Waiting: one quiet indicator in the place where the action happened. */
+.spin,
+.busy-icon {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+}
+.busy-icon > * {
+  grid-area: 1 / 1;
+  transition:
+    opacity var(--fade-duration) ease,
+    transform var(--pop-duration) var(--out);
+}
+.busy-icon > .spin,
+.busy-icon.waiting > svg {
+  opacity: 0;
+  transform: scale(0.7);
+}
+.busy-icon.waiting > .spin {
+  opacity: 1;
+  transform: none;
+}
+[aria-busy='true']:is(button) {
+  cursor: progress;
+}
+
+.skeleton {
+  position: relative;
+  overflow: hidden;
+}
+.skeleton::after {
+  content: '';
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 320px;
+  background: linear-gradient(90deg, #fff0, #ffffffbf 50%, #fff0);
+  transform: translateX(-320px);
+  animation: sweep 1.2s linear infinite;
+}
+@keyframes sweep {
+  to {
+    transform: translateX(100cqw);
+  }
+}
+.bone {
+  display: block;
+  height: 12px;
+  border-radius: 6px;
+  background: #eff0f3;
+}
+.bone.thin {
+  height: 9px;
+}
+.bone.round {
+  width: 31px;
+  height: 31px;
+  border-radius: 50%;
+}
+.bone.art {
+  height: 43px;
+  border-radius: 11px;
+}
+.bone-head {
+  width: 72px;
+  margin: 10px 0;
+}
+.skeleton .file-lines {
+  flex: 1;
+  gap: 10px;
+}
+.skeleton .progress-cell {
+  gap: 10px;
+}
+.skeleton .pace .bone {
+  align-self: end;
+}
+.skeleton.lines > div {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 56px;
+}
+.skeleton.lines .art {
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+}
+.skeleton.lines span {
+  flex: 1;
+  display: grid;
+  gap: 9px;
+}
+.rec-wait {
+  align-self: stretch;
+  width: 100%;
+  min-height: 168px;
+}
+.speed-bones {
+  display: grid;
+  align-content: start;
+  gap: 16px;
+  height: 172px;
+  padding-top: 16px;
+}
+.speed-bones .bone:first-child {
+  width: 120px;
+  height: 28px;
+}
+.speed-bones .bone:last-child {
+  height: 84px;
+}
+:is(.filter-state, .capacity) .bone {
+  width: 18px;
+  margin-left: auto;
+}
+
+/* Progress: samples arrive once a second, so the bar spends that second travelling.
+   --p is the share the server reported. Nothing here moves the bar on its own. */
+.bar-track {
+  height: 6px;
+}
+.bar-track > span {
+  position: relative;
+  overflow: hidden;
+  background: linear-gradient(95deg, #1076ee, #40a8ff);
+  transform: scaleX(var(--p, 0));
+  /* Undo the horizontal squeeze, so the end of the bar stays round. */
+  border-radius: calc(8px / max(var(--p, 1), 0.02)) / 8px;
+  transition: transform 930ms linear;
+}
+.bar-track.stopped > span {
+  background: #9ca7b6;
+}
+.bar-track.failure > span {
+  background: #e0564c;
+}
+.detail-meter:has(.bar-track:not(.active)) .detail-numbers b {
+  color: var(--ink);
+}
+/* The light is part of the filled share and is clipped with it. */
+.bar-track.active:not(.unknown) > span::after,
+.bar-track.landed.done > span::after {
+  content: '';
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 46%;
+  background: linear-gradient(104deg, #fff0 8%, #ffffff8c 50%, #fff0 92%);
+  transform: translateX(-100%);
+  animation: sheen 2.25s ease-in-out infinite;
+}
+.bar-track.landed.done > span::after {
+  animation: gleam 900ms 450ms ease-out;
+}
+@keyframes sheen {
+  75%,
+  to {
+    transform: translateX(218%);
+  }
+}
+@keyframes gleam {
+  to {
+    transform: translateX(218%);
+  }
+}
+/* The current file changes every few seconds. One line keeps the panel from jumping. */
+.scan-file {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* Without a percentage the bar keeps the length and height it has in every other row. */
+.track-line:not(:has(b))::after {
+  content: '\200b';
+  min-width: 48px;
+  font-size: 13px;
+}
+.bar-track.unknown > span {
+  width: 34%;
+  animation: seek 1.5s cubic-bezier(0.45, 0, 0.55, 1) infinite;
+}
+@keyframes seek {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(295%);
+  }
+}
+.transfer .pace b.landed {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--green);
+}
+.landed path:last-child {
+  stroke-dasharray: 9;
+  animation: draw 320ms 120ms var(--out) backwards;
+}
+@keyframes draw {
+  from {
+    stroke-dashoffset: 9;
+  }
+}
+.outlook {
+  display: grid;
+  gap: 8px;
+  margin: 0 0 16px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.outlook > span:first-child {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+}
+.outlook b {
+  color: var(--text);
+  font-weight: 550;
+}
+.outlook .bar-track {
+  width: 100%;
+}
+.undone .inline-value {
+  font-weight: 560;
+}
+.progress-cell.undone {
+  grid-column: 2 / -1;
+}
+
+/* Rows */
+.all-batches {
+  position: relative;
+}
+/* A shaking row or message must not open a sideways scrollbar. */
+.all-batches,
+.queue-messages,
+.rail-inner {
+  overflow-x: hidden;
+}
+.row-ghosts {
+  pointer-events: none;
+}
+.transfer.selected::before,
+.transfer.arrived::before {
+  background: #edf5ff;
+}
+.transfer::before {
+  transition: background-color var(--fade-duration) ease;
+}
+@property --turn {
+  syntax: '<angle>';
+  inherits: false;
+  initial-value: -60deg;
+}
+.arrival {
+  position: absolute;
+  inset: 2px 0;
+  padding: 1px;
+  border-radius: 13px;
+  opacity: 0;
+  pointer-events: none;
+  background: conic-gradient(
+    from var(--turn),
+    #0000 0 200deg,
+    #6e96ff 240deg,
+    #b482ff 272deg,
+    #ff82be 304deg,
+    #ffb48c 336deg,
+    #0000 360deg
+  );
+  mask:
+    linear-gradient(#000 0 0) content-box exclude,
+    linear-gradient(#000 0 0);
+  animation: arrive 900ms linear both;
+}
+@keyframes arrive {
+  0% {
+    --turn: -60deg;
+    opacity: 0;
+  }
+  25%,
+  75% {
+    opacity: 0.9;
+  }
+  100% {
+    --turn: 300deg;
+    opacity: 0;
+  }
+}
+mark {
+  color: inherit;
+  background: #d5e8ff;
+  border-radius: 3px;
+  box-shadow: 0 0 0 1px #d5e8ff;
+}
+.queue-foot .refresh {
+  position: relative;
+  gap: 6px;
+  min-height: 28px;
+  margin: -4px -7px;
+  padding: 0 7px;
+  border-radius: 7px;
+  font-size: inherit;
+}
+.queue-foot .refresh::after {
+  content: '';
+  position: absolute;
+  inset: -9px -6px 0;
+}
+.queue-foot .refresh svg {
+  color: #8a929e;
+}
+/* Without the history link this button ends the row, so nothing may reach past the edge. */
+.queue-summary:last-child .refresh {
+  margin-right: 0;
+}
+.queue-summary:last-child .refresh::after {
+  right: 0;
+}
+.task-error {
+  margin-top: 10px;
+  padding: 5px 6px 5px 14px;
+  border-radius: 9px;
+  background: #fff3f2;
+  font-size: 13px;
+  justify-content: start;
+}
+.task-error .link-btn {
+  flex: none;
+  white-space: nowrap;
+}
+.sheet-body > .task-error {
+  flex: none;
+  margin: 0;
+  padding-inline: 20px 12px;
+  border-radius: 0;
+}
+.task-error > span {
+  margin-right: auto;
+}
+.pause-global.failed {
+  box-shadow: inset 0 0 0 1px #e4a8a0;
+}
+
+/* First use */
+.first-use h2 {
+  margin: 0;
+}
+.starters {
+  width: min(440px, 100%);
+  margin-top: 6px;
+  border-radius: 14px;
+  box-shadow: var(--lift);
+  overflow: hidden;
+}
+.starters button {
+  position: relative;
+  width: 100%;
+  min-height: 66px;
+  justify-content: start;
+  gap: 13px;
+  padding: 11px 16px;
+  text-align: left;
+}
+.starters button + button::before {
+  content: '';
+  position: absolute;
+  inset: 0 16px auto 68px;
+  height: 1px;
+  background: var(--hair);
+}
+.starters button > span:nth-child(2) {
+  flex: 1;
+  min-width: 0;
+}
+.starters .art {
+  width: 39px;
+  height: 39px;
+}
+.starters strong {
+  display: block;
+  font-size: 14.5px;
+  color: var(--ink);
+}
+.starters small {
+  display: block;
+  line-height: 1.45;
+}
+.starters button > svg {
+  color: #a3abb6;
+  transition: transform var(--pop-duration) var(--out);
+}
+
+/* The detail panel slides over the overview, which keeps its chart and scroll position. */
+.inspect-rail {
+  position: relative;
+}
+.rail-inner {
+  transition: opacity var(--fade-duration) ease;
+}
+.rail-inner[inert] {
+  opacity: 0;
+}
+.inspect-rail > .inspector {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  transform: translateX(14px);
+  transition:
+    opacity var(--fade-duration) ease,
+    transform var(--move-duration) var(--out);
+}
+.inspect-rail > .inspector[data-shown] {
+  opacity: 1;
+  transform: none;
+}
+@starting-style {
+  .inspect-rail > .inspector[data-shown] {
+    opacity: 0;
+    transform: translateX(14px);
+  }
+}
+
+/* Controls */
+/* The ring answers to Tab alone. Someone using a mouse never asked for it. */
+html:not([data-tabbing]) :focus-visible,
+dialog:focus-visible {
+  outline: none !important;
+}
+/* Text fields light up their own border instead. */
+:is(textarea, input:not([type='checkbox'], [type='radio'])):focus-visible {
+  outline: none;
+}
+html:not([data-tabbing]) .field:has(.combo-open[aria-expanded='false']:focus) > :is(label, .field-label) {
+  color: #3b4857;
+}
+/* Text buttons have square corners and no padding, so their ring needs both. */
+html[data-tabbing] :is(.net-link, .channel-title, .switch-row, .df-title button, .diagnostic summary):focus-visible {
+  border-radius: 6px;
+  outline-offset: 4px;
+}
+/* These clip whatever reaches past their own edge. */
+html[data-tabbing] :is(.all-batches, .detail-scroll, .modal-content, .code-block):focus-visible {
+  border-radius: 8px;
+  outline-offset: -2px;
+}
+.switch span {
+  transition:
+    transform var(--pop-duration) var(--out),
+    width var(--pop-duration) var(--out);
+}
+.switch-row:enabled:active .switch span {
+  width: 21px;
+}
+.switch-row[aria-checked='true']:enabled:active .switch span {
+  transform: translateX(15px);
+}
+.tick i {
+  transition:
+    background-color var(--feedback-duration) ease,
+    border-color var(--feedback-duration) ease,
+    transform var(--pop-duration) var(--out);
+}
+.tick:enabled:active i {
+  transform: scale(0.88);
+}
+.tick i svg path {
+  stroke-dasharray: 24;
+  animation: tick 200ms var(--out);
+}
+@keyframes tick {
+  from {
+    stroke-dashoffset: 24;
+  }
+}
+.field-in:focus-within,
+.combo-open[aria-expanded='true'],
+html[data-tabbing] .combo-open:focus-visible {
+  box-shadow:
+    inset 0 0 0 1px var(--primary),
+    0 0 0 3px #277deb1c;
+}
+.language-switch .combo-open[aria-expanded='true'],
+html[data-tabbing] .language-switch .combo-open:focus-visible {
+  box-shadow: none;
+}
+html[data-tabbing] .language-switch .combo-open:focus-visible {
+  outline: 1.5px solid var(--bright);
+}
+.field.invalid .field-in {
+  box-shadow: 0 0 0 3px #bf402e14;
+}
+
+/* Notices */
+.notice > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.notice.alert > svg {
+  color: #ffb09f;
+}
+.network-notice {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: max-content;
+  max-width: calc(100% - 28px);
+  padding: 7px 8px 7px 15px;
+  box-shadow: var(--panel);
+  animation: rise var(--move-duration) var(--out);
+}
+.network-notice button {
+  flex: none;
+  min-height: 32px;
+  padding: 0 10px;
+  border-radius: 8px;
+  font-weight: 600;
+  background: #ffffff8c;
+}
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 10px);
+  }
+}
+.leaving .scroll-bar {
+  display: none;
+}
+.leaving,
+.leaving-shade {
+  position: fixed;
+  z-index: 3000;
+  pointer-events: none;
+  transition: none;
+  animation: none;
+}
+.leaving-shade {
+  inset: 0;
+}
+@media (hover: hover) and (pointer: fine) {
+  .starters button:enabled:hover {
+    background: #f7f9fc;
+  }
+  .starters button:enabled:hover > svg {
+    transform: translateX(3px);
+  }
+  .queue-foot .refresh:enabled:hover {
+    background: var(--soft);
+    color: var(--ink);
+  }
+  .network-notice button:hover {
+    background: #fff;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .bar-track > span {
+    transition: none;
+  }
+  .bar-track > span::after {
+    display: none;
+  }
+  .bar-track.unknown > span {
+    width: 100%;
+    opacity: 0.35;
+  }
+}
+@media (max-width: 670px) {
+  .track-line:not(:has(b))::after {
+    min-width: 42px;
+  }
+  .queue-foot:has(.pocket) .queue-summary {
+    flex: 1 1 0;
+  }
+  .queue-foot .pocket {
+    flex: none;
+  }
+  .queue-foot .refresh {
+    justify-content: start;
+    min-height: 22px;
+    max-width: 100%;
+    margin: 0;
+    padding: 0;
+    gap: 4px;
+  }
+  .queue-foot .refresh > span:last-child {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .queue-foot .queue-summary > span {
+    white-space: nowrap;
+  }
+}
+/* The full product name needs more room beside Russian and Ukrainian tab labels. */
+@media (min-width: 671px) and (max-width: 1340px) {
+  html:is([lang='ru'], [lang='uk']) .brand strong span {
+    display: none;
+  }
+}
+/* The words matter more than the miniature chart once they no longer fit side by side. */
+@media (max-width: 440px) {
+  html:not([lang^='zh']) .pocket .wave {
+    display: none;
+  }
+}
+@media (max-width: 367px) {
+  html:not([lang^='zh']) .queue-foot:has(.pocket) .queue-summary {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  html:not([lang^='zh']) .refresh > span:last-child {
+    display: none;
+  }
+}
+
+/* A failed history refresh explains itself beside the rows it could not replace. */
+.rec-stale {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: var(--danger-soft, #fff1f0);
+  color: var(--danger, #c0392b);
+  font-size: 13px;
+}
+.rec-stale span {
+  flex: 1;
+  min-width: 0;
+}
+/* The search shortcut was fainter than body text allows. */
+.finder kbd {
+  color: #666d78;
+}
+
+/* The overview fits the window. When height runs short the speed curve gives way first,
+   so the column scrolls only in a window too short for its smallest form. */
+@media (min-width: 880px) and (min-height: 461px) {
+  .rail-inner,
+  .rail-inner > .speed-block {
+    display: flex;
+    flex-direction: column;
+  }
+  .rail-inner > *,
+  .speed-block > * {
+    flex: none;
+  }
+  .rail-inner > .speed-block {
+    flex: 0 1 auto;
+    min-height: 0;
+  }
+  .speed-block > .speed-chart {
+    flex: 0 1 auto;
+    min-height: 30px;
+  }
+}
+@media (min-width: 880px) and (max-height: 720px) {
+  /* The status list below repeats this count. */
+  .speed-block:has(.outlook) .capacity {
+    display: none;
+  }
+}
+@media (min-width: 880px) and (max-height: 720px) {
+  .inspector .detail-scroll {
+    padding-bottom: 6px;
+  }
+  .inspector .detail-id {
+    padding: 14px 0 12px;
+  }
+  .inspector .detail-meter {
+    padding-block: 12px;
+  }
+  .inspector .keyvals {
+    padding-block: 6px;
+  }
+  .inspector .keyvals > div {
+    padding-block: 5px;
+  }
+}
+@media (min-width: 880px) and (max-height: 650px) {
+  .recent button {
+    min-height: 38px;
+    padding-block: 5px;
+  }
+}
+@media (forced-colors: active) {
+  .bar-track > span {
+    background: Highlight;
+  }
+  .bar-track > span::after {
+    display: none;
+  }
+}

@@ -49,35 +49,123 @@ assert Path("/app/downloads/tmd-runtime-check/Unicode 测试").is_dir()
 
 
 RCLONE = """
-import asyncio, os, tempfile
+import asyncio, os, secrets, subprocess, tempfile
 from pathlib import Path
+from zipfile import ZipFile
 from module.cloud_drive import CloudDrive, CloudDriveConfig
 
 async def smoke():
-    os.environ["RCLONE_CONFIG"] = os.devnull
     with tempfile.TemporaryDirectory() as folder:
         base=Path(folder)
-        source=base/"local"
+        config=base/"rclone.conf"
+        source=base/"shares"/"downloads"
         remote=base/"remote"
-        source.mkdir()
+        source.mkdir(parents=True)
+        remote.mkdir()
+        password=secrets.token_hex(24)
+        encoded=subprocess.check_output(["rclone","obscure","-"],input=password,text=True).strip()
+        config.write_text(
+            f"[aliaslocal]\\ntype = alias\\nremote = {source}\\n"
+            f"[merged]\\ntype = union\\nupstreams = {source} {remote}\\n"
+            f"[chunks]\\ntype = chunker\\nremote = {source}\\n"
+            "[same]\\ntype = hasher\\nremote = aliaslocal:\\n"
+            f"[backup]\\ntype = alias\\nremote = {remote}\\n"
+            f"[hashed]\\ntype = hasher\\nremote = {remote}\\n"
+            f"[split]\\ntype = chunker\\nremote = {remote}\\nchunk_size = 128k\\n"
+            f"[secret]\\ntype = crypt\\nremote = {remote}\\npassword = {encoded}\\n"
+            f"[self]\\ntype = sftp\\nhost = 127.0.0.1\\nport = 23804\\nuser = test\\npass = {encoded}\\n"
+        )
+        os.environ["RCLONE_CONFIG"]=str(config)
         cfg=CloudDriveConfig(enable_upload_file=True,remote_dir=str(remote))
         original=source/"title & 测试.bin"
         copy=remote/original.name
         async def upload():
             return await CloudDrive.upload_file(cfg, str(source), str(original))
         original.write_bytes(b"first")
+        alias=base/"alias"
+        alias.symlink_to(source,target_is_directory=True)
+        cfg.after_upload_file_delete=True
+        # Every one of these shows the original itself.
+        for dest in (str(source),str(alias),"aliaslocal:","merged:","chunks:","same:",f"backup,remote={source}:"):
+            cfg.remote_dir=dest
+            await upload()
+            assert original.read_bytes()==b"first", dest
+        cfg.remote_dir=str(remote)
+        os.environ["RCLONE_DRY_RUN"]="true"
+        for zipped in (False,True):
+            cfg.before_upload_file_zip=zipped
+            assert not await upload()
+            assert original.read_bytes()==b"first" and not any(remote.iterdir())
+        del os.environ["RCLONE_DRY_RUN"]
+        cfg.before_upload_file_zip=False
+        cfg.after_upload_file_delete=False
+        cfg.total_upload_success_file_count=0
         assert await upload()
         assert copy.read_bytes()==original.read_bytes()==b"first"
         assert await upload()
+        cfg.before_upload_file_zip=True
+        sibling=original.with_suffix(".zip")
+        sibling.write_bytes(b"local archive")
+        assert await upload()
+        assert await upload()
+        with ZipFile(remote/sibling.name) as archive:
+            assert archive.namelist()==[original.name]
+            assert archive.read(original.name)==original.read_bytes()==b"first"
+        assert sibling.read_bytes()==b"local archive"
+        cfg.before_upload_file_zip=False
+        # A file that was already there never allows a deletion.
         cfg.after_upload_file_delete=True
+        assert await upload()
+        assert copy.read_bytes()==original.read_bytes()==b"first"
         original.write_bytes(b"other")
         assert not await upload()
         assert copy.read_bytes()==b"first" and original.read_bytes()==b"other"
-        original=source/"next.bin"
-        original.write_bytes(b"next")
-        assert await upload() and not original.exists()
-        assert (remote/original.name).read_bytes()==b"next"
-        assert cfg.total_upload_success_file_count==3
+        assert cfg.total_upload_success_file_count==5
+
+        # A new copy does, whatever the type of the remote.
+        payload=b"0123456789abcdefg"*10000
+        for dest in (str(remote)+"/","backup:","hashed:","split:","secret:"):
+            cfg.remote_dir=dest
+            original=source/(dest.strip("/:").rpartition("/")[2]+"-new.bin")
+            original.write_bytes(payload)
+            assert await upload() and not original.exists(), dest
+            assert subprocess.check_output(["rclone","cat",dest+original.name])==payload, dest
+
+        # The same directory can also be exposed over a network filesystem.
+        with subprocess.Popen([
+            "rclone","serve","sftp",str(source.parent),"--user","test","--pass",password,
+            "--dir-cache-time","0s","--addr","127.0.0.1:23804",
+        ]) as server:
+            try:
+                async with asyncio.timeout(30):
+                    while server.poll() is None:
+                        ready=subprocess.run([
+                            "rclone","lsd","self:","--retries","1","--low-level-retries","1",
+                        ],capture_output=True,timeout=5)
+                        if ready.returncode==0:
+                            break
+                        await asyncio.sleep(0.1)
+                    else:
+                        raise RuntimeError("Local SFTP server stopped")
+                original=source/"report.bin"
+                original.write_bytes(b"original")
+                cfg.remote_dir="self:/downloads"
+                await upload()
+                assert original.read_bytes()==b"original"
+                cfg.remote_dir="self:/fresh"
+                assert await upload() and not original.exists()
+                assert (source.parent/"fresh"/original.name).read_bytes()==b"original"
+                # Ambient options must not bypass the no-overwrite guarantee.
+                os.environ["RCLONE_NO_CHECK_DEST"]="true"
+                original.write_bytes(b"unrelated")
+                for dest,target in ((str(remote),remote),("backup:",remote),("self:/fresh",source.parent/"fresh")):
+                    cfg.remote_dir=dest
+                    occupied=target/original.name
+                    occupied.write_bytes(b"occupied!")
+                    assert not await upload(),dest
+                    assert occupied.read_bytes()==b"occupied!" and original.read_bytes()==b"unrelated"
+            finally:
+                server.terminate()
 asyncio.run(smoke())
 """
 
@@ -371,21 +459,21 @@ def compose_check(image, platform):
                 "-c",
                 CHECK
                 + """
+from tmd_grammers import Journal
 from module.app import Application
+from module.language import Language
+from module.progress import Pending, Progress
 from module.web_tasks import TaskRegistry
 app = Application("config.yaml","data.yaml","compose-test")
 app.load_config()
 assert not app.bot_token and not app.enable_web
 assert app.web_host == "0.0.0.0" and app.web_port == 5000
 assert app.telegram_backend == "rust_ipc"
-rule = next(iter(app.chat_download_config.values()))
-rule.last_read_message_id=17
-rule.finish_task=True
-rule.ids_to_retry=[9]
+app.set_language(Language.ZH)
 app.update_config()
-app.load_config()
-rule = next(iter(app.chat_download_config.values()))
-assert rule.last_read_message_id==18 and rule.ids_to_retry==[9]
+journal = Journal(Path(app.session_file_path) / "user-v2.db")
+Progress(journal.db, "compose-test", 8).add([Pending(9)], 18)
+journal.close()
 """,
             )
             # Exit during the real EBUSY fallback. A fresh --rm container must
@@ -421,11 +509,15 @@ state_files.atomic_yaml(config_yaml(), {"web_port": 6000, "chat": []}, "config.y
                 "-c",
                 """
 from pathlib import Path
+from tmd_grammers import Journal
 from module.app import Application
+from module.language import Language
+from module.progress import Progress
 app = Application("config.yaml","data.yaml","compose-recovered")
 app.load_config()
-rule = next(iter(app.chat_download_config.values()))
-assert rule.last_read_message_id == 18 and rule.ids_to_retry == [9]
+assert app.language is Language.ZH and list(app.chat_download_config) == [-1001234567]
+progress = Progress(Journal(Path(app.session_file_path) / "user-v2.db").db, "compose-test", 8)
+assert progress.next == 18 and [row.mid for row in progress.pending()] == [9]
 assert not list(Path("/state").glob(".yaml-*.pending"))
 """,
             )
@@ -509,7 +601,7 @@ def check(image, arch, wheels=None):
     launch("python", "-c", RCLONE)
     print(
         platform,
-        "offline rclone copy, retry, collision and deletion policy passed",
+        "offline rclone copy, ZIP, retry, collision and deletion policy passed",
         flush=True,
     )
     print(launch("rclone", "version").splitlines()[0], flush=True)

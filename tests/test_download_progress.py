@@ -362,18 +362,6 @@ class DownloadProgressTests(unittest.IsolatedAsyncioTestCase):
         stats.record_download_progress(1, 4, 22, "old", 0, other, late)
         self.assertNotIn(other.chat_id, stats._download_result)
 
-    def test_only_config_keeps_terminal_status_until_its_checkpoint(self):
-        for origin in ("bot", "web", "config"):
-            node = TaskNode(-123)
-            node.web_origin = origin
-            node.record_download(3, DownloadStatus.FailedDownload)
-            node.record_download(3, DownloadStatus.Downloading)
-            for mid in range(5, 1005):
-                node.record_download(mid, DownloadStatus.FailedDownload)
-            self.assertIs(node.download_status[3], DownloadStatus.Downloading)
-            self.assertIn(1004, node.download_status)
-            self.assertEqual(len(node.download_status), 1001 if origin == "config" else 257)
-
     def test_snapshot_survives_concurrent_add_and_unusual_filename(self):
         def add(mid, name):
             stats.record_download_progress(1, 4, mid, name, 1, self.node)

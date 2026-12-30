@@ -30,8 +30,7 @@ class BotDownloadFilters(IpcFixture):
         await bot.download_from_bot(
             self.bot, self.command(f"/download https://t.me/source 8 10 {expression}")
         )
-        await asyncio.gather(*self.download_bot.producers)
-        return self.queued_ids()
+        return await self.queued(*self.download_bot.producers)
 
     async def test_single_link_matches_id_username_and_link_alias_only(self):
         for peer in [SRC, str(SRC), "@ChAnNeL", "@Source", DST]:
@@ -55,7 +54,7 @@ class BotDownloadFilters(IpcFixture):
         self.assertEqual(rule.download_filter, "file_size <= 100MB")
 
     async def test_link_and_batch_filter_the_same_album_caption(self):
-        self.rule(download_filter="caption != 'blocked_album'")
+        self.rule(download_filter="caption != 'blocked/album'")
         self.engine.content = [
             row(8, group_id="a", text="blocked/album"),
             row(9, group_id="a", text=""),
@@ -63,6 +62,21 @@ class BotDownloadFilters(IpcFixture):
         self.assertEqual(await self.batch(), [])
         await bot.download_from_link(self.bot, self.command("https://t.me/source/9"))
         self.assertEqual(self.queued_ids(), [])
+
+        # Only the file name gets the underscore, even for a sibling without a caption.
+        self.rule(download_filter="caption != 'blocked_album'")
+        self.app.file_name_prefix = ["message_id", "caption"]
+        await bot.download_from_bot(self.bot, self.command("/download https://t.me/source 8 10"))
+        for mid in (8, 9):
+            message, node = await asyncio.wait_for(md.queue.get(), 2)
+            md.queue.task_done()
+            node.scan.settle(mid, True)
+            self.assertEqual(message.id, mid)
+            self.assertEqual(message.download_caption, "blocked/album")
+            target, _, _ = await md._get_media_meta(
+                node.chat_id, message, message.media_info, message.media_info.kind
+            )
+            self.assertIn("blocked_album", target)
 
     async def test_forward_filters_the_original_post_and_queues_the_bot_copy(self):
         self.app.assign_config(
@@ -100,8 +114,7 @@ class BotDownloadFilters(IpcFixture):
             )
         )
         self.assertEqual(await self.batch(), [10])
-        await md.download_all_chat(self.client)
-        self.assertEqual(self.queued_ids(), [8, 10])
+        self.assertEqual(await self.queued(md.download_all_chat(self.client)), [8, 10])
 
     async def test_attachment_and_forward_use_only_visible_source(self):
         self.app.assign_config(

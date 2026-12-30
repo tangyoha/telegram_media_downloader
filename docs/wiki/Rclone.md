@@ -1,4 +1,4 @@
-# Rclone cloud uploads · 3.0.2
+# Rclone cloud uploads · 3.0.3
 
 [中文](https://github.com/tangyoha/telegram_media_downloader/wiki/如何使用Rclone上传网盘) · [Docker setup](https://github.com/tangyoha/telegram_media_downloader/wiki/Docker-English) · [Previous guide](https://github.com/tangyoha/telegram_media_downloader/wiki/Rclone/_history)
 
@@ -51,7 +51,8 @@ The release image includes rclone. Follow the Docker guide for the first launch.
   ```
 
 - The default keeps local copies. A remote file with the same name will not be overwritten. If the application cannot confirm a match, it retains the local file. Check both copies before retrying.
-- With cloud uploads enabled, individual web downloads do not replay automatically after restart. The separate `after_upload_telegram_delete` setting applies to uploads to Telegram.
+- With automatic deletion enabled, the app deletes the original only after it has uploaded a new copy and checked it. If the target already had a file with that name, the original stays, because an alias, a union, a mount or a shared folder may be showing the original itself. The upload then counts as complete only if the remote reports a matching SHA-1 or SHA-256 hash. Check the target before you delete such originals yourself.
+- With cloud uploads enabled, individual web downloads do not replay automatically after restart. Telegram uploads always keep local files. Cloud drive cleanup settings apply independently.
 
 ## Native installation
 

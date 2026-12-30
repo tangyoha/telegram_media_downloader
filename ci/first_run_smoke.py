@@ -85,8 +85,9 @@ if __name__ == "__main__":
     group.add_argument("--exe", type=Path)
     group.add_argument("--script", type=Path)
     args = parser.parse_args()
-    with tempfile.TemporaryDirectory() as tmp:
-        root = Path(tmp)
+    scratch = tempfile.TemporaryDirectory()
+    try:
+        root = Path(scratch.name)
         if args.exe:
             exe = args.exe.resolve()
             check(exe.parent, [str(exe)], root)
@@ -94,3 +95,15 @@ if __name__ == "__main__":
             folder = root / "TMD 测试 (local) & 100%!"
             folder.mkdir()
             check(folder, [sys.executable, str(args.script.resolve())], folder)
+    finally:
+        # The Windows venv launcher can exit shortly before the child releases
+        # its log file. Only retry sharing violations in our disposable profile.
+        deadline = time.monotonic() + 5
+        while True:
+            try:
+                scratch.cleanup()
+                break
+            except PermissionError as exc:
+                if getattr(exc, "winerror", None) != 32 or time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.1)

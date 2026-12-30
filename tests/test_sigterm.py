@@ -3,17 +3,19 @@
 import asyncio
 import os
 import signal
+import sqlite3
 import subprocess
 import sys
 import tempfile
 import unittest
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import media_downloader as md
-from module.app import Application, DownloadStatus
+from module.app import Application
+from module.progress import Pending, configured_progress
 from module.web_login import Controller
 from tests.web_fixture import Client
 
@@ -31,9 +33,10 @@ def _interrupt_scan(root):
     handlers = {}
 
     async def scan(client, rule, node):
-        node.record_download(8, DownloadStatus.SuccessDownload)
-        app.set_download_id(node, 8, DownloadStatus.SuccessDownload)
-        node.record_download(9, DownloadStatus.Downloading)
+        node.source_id = -100123
+        progress = configured_progress(client, node, rule)
+        progress.add([Pending(8), Pending(9)], 10)
+        progress.finish([8])
         if os.name == "posix":
             os.kill(os.getpid(), signal.SIGTERM)
         else:
@@ -72,6 +75,7 @@ class StopCheckpointTests(unittest.TestCase):
                     encoding="utf-8",
                 )
                 data.write_text("chat:\n- chat_id: -100123\n  ids_to_retry: [6, 8]\n", encoding="utf-8")
+                before = data.read_bytes()
                 result = subprocess.run(
                     [
                         sys.executable, "-c",
@@ -84,8 +88,10 @@ class StopCheckpointTests(unittest.TestCase):
                     timeout=20,
                 )
                 self.assertEqual(result.returncode, 0, result.stderr.decode(errors="replace"))
-                restarted = Application(str(cfg), str(data), runtime=False)
-                restarted.load_config()
-                rule = restarted.chat_download_config[-100123]
-                self.assertEqual(rule.last_read_message_id, 9)
-                self.assertEqual(rule.ids_to_retry, [6, 9])
+                with closing(sqlite3.connect(Path(tmp) / "test.sqlite3")) as db:
+                    listed = [mid for mid, in db.execute("SELECT mid FROM scan_pending ORDER BY mid")]
+                    self.assertEqual(listed, [6, 9])
+                    self.assertEqual(db.execute("SELECT next FROM scan_progress").fetchall(), [(10,)])
+                # The files of the user are not where progress is kept.
+                self.assertIn("last_read_message_id: 8\n", cfg.read_text(encoding="utf-8"))
+                self.assertEqual(data.read_bytes(), before)
