@@ -425,10 +425,15 @@ class WebFilterTests(IpcFixture):
         )
         self.assertEqual(job.snapshot()["results"]["saved"], 1)
 
+    async def test_channel_download_can_start_at_a_message(self):
+        self.engine.content = [row(8), row(9), row(10)]
+        job = await self.produce(range="channel", confirm=True, msg=9)
+        self.assertEqual((job.first_mid, job.snapshot()["results"]["saved"]), (9, 2))
+
     async def test_invalid_or_ambiguous_request_cannot_scan(self):
         for changes in [
             dict(range="channel"),
-            dict(range="channel", confirm=True, msg=7),
+            dict(range="channel", confirm=True, msg=0),
             dict(range="channel", confirm=1),
             dict(range="other"),
             dict(msg=8, filter="bad_name > 1"),

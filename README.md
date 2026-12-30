@@ -144,7 +144,7 @@ Leave `chat: []` for individual links. The app saves your Telegram authorization
 
 ### Download filters and task details (v3.0.3)
 
-In **New task**, choose a single message or an entire channel. Open **Download filter** to pick a preset or edit conditions. The rule applies to this task only. Use channel or bot settings for a persistent rule. A whole-channel scan requires confirmation, leaves configured channel checkpoints alone and does not resume automatically after a restart.
+In **New task**, choose a single message, or an entire channel or group. Open **Download filter** to pick a preset or edit conditions. The rule applies to this task only. Use channel or bot settings for a persistent rule. For an entire channel or group, a message link starts at that message. Clear **First message ID** to start at the first one. A whole-channel scan requires confirmation, leaves configured channel checkpoints alone and does not resume automatically after a restart.
 
 Open **Filtered out** in task details to search by reason, filename or message ID, view the original, export CSV or download up to 20 selected messages. Global media and format restrictions still apply. Editing a filter in task details prepares a new task for confirmation.
 
@@ -190,7 +190,7 @@ An rclone dry run does not count as a successful upload. The app skips existing 
 
 ### Forum topic selection and archiving
 
-Choose an entire channel in the new download dialog and enter a forum group. Search topics by name or ID and select across pages. Enter `2026` to match titles containing those digits as well as topic ID 2026. Enter `#2026` to look up the ID alone. All topics are included by default. Combine a selection with other download filters. If Telegram cannot list topics, enter IDs manually. Single messages use their source topic.
+Choose **Entire channel or group** in the new download dialog and enter a forum group. Search topics by name or ID and select across pages. Enter `2026` to match titles containing those digits as well as topic ID 2026. Enter `#2026` to look up the ID alone. All topics are included by default. Combine a selection with other download filters. If Telegram cannot list topics, enter IDs manually. Single messages use their source topic.
 
 Each Web download keeps the directory order and topic naming mode confirmed at creation, even if you later change the defaults. Enable topic folders for one task, or change the default layout in settings. Topic folders are off by default. This example produces paths such as `Photography/Landscapes (42)/2026_12/`. Ordinary channels skip the topic level.
 

@@ -490,6 +490,7 @@ class TaskRegistry:
                 if job.scope == "channel":
                     rule = ChatDownloadConfig()
                     rule.download_filter = job.expression
+                    rule.last_read_message_id = n.start_offset_id
                     await self.scan(self.client, rule, n, source=src)
                     return
                 if job.recovered and job.expression:
@@ -603,10 +604,11 @@ class TaskRegistry:
                 if kind != "download" or body["range"] not in ("one", "channel"):
                     raise WebError("invalid_task")
                 if body["range"] == "channel":
-                    if (set(body) != {"key", "kind", "peer", "confirm", "range"}
+                    if (set(body) - {"msg"} != {"key", "kind", "peer", "confirm", "range"}
                             or body["confirm"] is not True):
                         raise WebError("confirmation_required")
-                    return dict(kind=kind, peer=peer(body["peer"]), msg=0, end=0, range="channel")
+                    start = integer(body["msg"]) if "msg" in body else 0
+                    return dict(kind=kind, peer=peer(body["peer"]), msg=start, end=0, range="channel")
             if kind == "download" and body.get("link"):
                 url = body["link"]
                 if not isinstance(url, str) or not re.fullmatch(

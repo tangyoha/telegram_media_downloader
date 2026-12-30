@@ -717,12 +717,16 @@ async function test() {
     await get('option', /仅话题名称/).click();
     assert.equal(await page.locator('.arc-branch b').innerText(), 'Topic_42 (9)');
     await page.keyboard.press('Escape');
-    await btn('整个频道');
+    await btn('整个频道或群组');
     assert.equal(await page.locator('dialog input').first().inputValue(), '-1000000123456');
     await btn('单条消息');
     await field('消息链接或频道').fill('https://t.me/c/12345678901/14');
-    await btn('整个频道');
+    await btn('整个频道或群组');
     assert.equal(await page.locator('dialog input').first().inputValue(), '-1012345678901');
+    // A message link also says where to begin. A plain chat link starts at the first message.
+    assert.equal(await field('起始消息 ID').inputValue(), '14');
+    await field('来源频道或群组').fill('https://t.me/c/12345678901');
+    assert.equal(await field('起始消息 ID').inputValue(), '');
     // The topic catalog was loaded before the username moved to another forum.
     // The real create endpoint must reject the stale selection and keep the form open.
     const applyDialog = () => page.locator('dialog').last().locator('.modal-foot .primary').click();
@@ -795,7 +799,7 @@ async function test() {
     await page.keyboard.press('Escape');
     await page.keyboard.press('Escape');
     await btn('新建任务');
-    await btn('整个频道');
+    await btn('整个频道或群组');
     // A manual rule is allowed while discovery is offline. Switching peers
     // must require review even before the first successful lookup.
     await page.route('**/api/tasks/topics', (route) =>
@@ -883,7 +887,7 @@ async function test() {
     await page.keyboard.press('Escape');
     await page.keyboard.press('Escape');
     await btn('新建任务');
-    await btn('整个频道');
+    await btn('整个频道或群组');
     // Real forum detection, filter producer and SQLite archive over HTTP.
     await page.locator('dialog input').first().fill('nature_archive');
     await page.getByText('下载话题', { exact: true }).click();
