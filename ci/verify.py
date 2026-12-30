@@ -88,6 +88,20 @@ def check_docker_modules():
         )
 
 
+def check_release_notes():
+    """Fail in the pull request, because a pushed version tag cannot be deleted."""
+    notes = ROOT / f"docs/releases/v{APP}.md"
+    text = notes.read_text("utf-8") if notes.is_file() else ""
+    files = [bundles.archive_name(APP, target) for target in bundles.TARGETS]
+    links = [f"/releases/download/v{APP}/{name})" for name in (*files, "SHA256SUMS")]
+    sections = ("\n## 中文更新说明\n", "\n## English release notes\n")
+    if any(part not in text for part in (*sections, *links)):
+        raise SystemExit(
+            f"docs/releases/v{APP}.md needs a Chinese section, an English section "
+            "and links to this version's archives and SHA256SUMS"
+        )
+
+
 def stage(folder):
     tree = folder / "app"
     tree.mkdir()
@@ -235,6 +249,8 @@ def main():
         "utf-8"
     ).strip() != "tmd-grammers==" + ENGINE:
         raise SystemExit("Mismatched engine pin")
+    if args.phase in ("check-tag", "collect"):
+        check_release_notes()
     if args.phase == "check-tag":
         if args.tag != "v" + APP:
             raise SystemExit("Mismatched release tag")

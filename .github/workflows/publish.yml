@@ -170,4 +170,9 @@ jobs:
           head=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/master" --jq '.object.sha')
           [[ "$head" =~ ^[0-9a-f]{40}$ ]]
           if [[ "$head" != "$COMMIT" && "$GITHUB_REF_NAME" != *-* ]]; then flags+=(--latest=false); fi
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes "${flags[@]}" "${bundles[@]}" SHA256SUMS
+          notes="$RUNNER_TEMP/release-notes.md"
+          gh api -H 'Accept: application/vnd.github.raw+json' \
+            "repos/$GITHUB_REPOSITORY/contents/docs/releases/$GITHUB_REF_NAME.md?ref=$COMMIT" > "$notes"
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "$GITHUB_REF_NAME, $(date -u +%F)" --notes-file "$notes" \
+            "${flags[@]}" "${bundles[@]}" SHA256SUMS
