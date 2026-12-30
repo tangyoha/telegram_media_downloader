@@ -31,6 +31,7 @@ setup(
     name="telegram-media-downloader",
     version=runpy.run_path(str(ROOT / "utils/__init__.py"))["__version__"],
     author="tangyoha",
+    author_email="tangyoha@gmail.com",
     description="Download Telegram media with a Rust user session and optional Python Bot",
     url="https://github.com/tangyoha/telegram_media_downloader",
     license="MIT",
