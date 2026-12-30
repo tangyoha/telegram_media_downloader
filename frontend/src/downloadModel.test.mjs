@@ -29,3 +29,9 @@ test('finished downloads without history report skipped files even without a fil
   for (const patch of [{ completed: 1 }, { state: 'waiting' }, { history: 'saved' }, { pendingRetry: 1 }])
     assert.equal(pair({ ...job, ...patch }), 'tasks.files');
 });
+
+test('a chat link gives its username or ID', () => {
+  assert.equal(model.parseChatLink('https://t.me/c/2153483156'), '-1002153483156');
+  assert.equal(model.parseChatLink('https://t.me/minios_news/'), 'minios_news');
+  assert.equal(model.parseChatLink('https://t.me/+AbCdEf123'), undefined);
+});

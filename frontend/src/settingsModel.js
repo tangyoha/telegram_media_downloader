@@ -52,6 +52,9 @@ export function parseMessageLink(link) {
   return { peer, msg: Number(msg), topic: topic ? Number(topic) : null };
 }
 
+// The username or ID behind a chat link without a message.
+export const parseChatLink = (link) => parseMessageLink(link.replace(/\/?$/, '/1'))?.peer;
+
 export function cleanTitle(text) {
   const title = (text || '').normalize('NFC').replace(/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g, '').trim();
   const safe = title.replace(/[<>:"/\\|?*]/g, '_');
