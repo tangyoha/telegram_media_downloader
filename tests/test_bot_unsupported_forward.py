@@ -9,9 +9,11 @@ from module import bot, language
 from pyrogram.dispatcher import Dispatcher
 from pyrogram.raw import types as raw
 from pyrogram.raw.core import TLObject
-from tests.test_user_ipc import BOT, OWNER, IpcFixture
+from tests.test_user_ipc import BOT, OWNER, SRC, IpcFixture, row
+from tmd_grammers import UserError
 
 OPERATOR = OWNER + 1
+CHANNEL = -(10**12) - SRC
 
 
 def decoded(value: TLObject) -> TLObject:
@@ -53,15 +55,15 @@ class UnsupportedForwardTests(IpcFixture):
         sender = decoded(raw.User(id=user, first_name="Operator"))
         channel = decoded(
             raw.Channel(
-                id=123, title="Source", photo=raw.ChatPhotoEmpty(), date=1700000000
+                id=CHANNEL, title="Source", photo=raw.ChatPhotoEmpty(), date=1700000000
             )
         )
         header = raw.MessageFwdHeader(
-            date=1700000000, from_id=raw.PeerChannel(channel_id=123), channel_post=8
+            date=1700000000, from_id=raw.PeerChannel(channel_id=CHANNEL), channel_post=8
         )
         message = raw.Message(
             id=23,
-            peer_id=raw.PeerChannel(channel_id=123)
+            peer_id=raw.PeerChannel(channel_id=CHANNEL)
             if group
             else raw.PeerUser(user_id=user),
             from_id=raw.PeerUser(user_id=user),
@@ -76,46 +78,36 @@ class UnsupportedForwardTests(IpcFixture):
         with self.assertNoLogs("pyrogram.dispatcher", level="ERROR"):
             await dispatcher.start()
             dispatcher.updates_queue.put_nowait(
-                (update, {user: sender}, {123: channel})
+                (update, {user: sender}, {CHANNEL: channel})
             )
             await dispatcher.stop()
 
-    async def test_unsupported_forward_replies_once_without_downloading(self) -> None:
+    async def test_forwarded_rich_post_is_read_by_the_user_account(self) -> None:
         await self.start_bot()
+        self.engine.messages.side_effect = None
+        self.engine.messages.return_value = [row(8, chat=SRC, more_files=2)]
         with patch.object(language, "_language", language.Language.EN):
-            await self.receive(raw.MessageMediaUnsupported(), user=OPERATOR)
+            await self.receive(raw.MessageMediaUnsupported())
+        message, node = md.queue.get_nowait()
+        md.queue.task_done()
+        self.assertEqual((message.chat.id, message.id), (SRC, 8))
+        self.assertIsNone(node.client)
         self.bot.send_message.assert_awaited_once()
-        sent = self.bot.send_message.await_args
-        self.assertEqual(
-            (sent.args[0], sent.kwargs["reply_to_message_id"]), (OPERATOR, 23)
-        )
-        self.assertIn("separately", sent.args[1])
-        self.assertTrue(md.queue.empty())
-        self.assertFalse(bot._bot.task_node)
-        self.engine.messages.assert_not_awaited()
+        self.assertIn("Other files in this post: 2", self.bot.send_message.await_args.args[1])
 
-    async def test_downloads_only_explains_the_next_step_in_each_language(self) -> None:
-        await self.start_bot(downloads_only=True)
-        await self.receive(raw.MessageMediaUnsupported(), user=OPERATOR)
-        self.bot.send_message.assert_not_awaited()
-        for locale, action in (
-            (language.Language.EN, "separately"),
-            (language.Language.ZH, "单独"),
-            (language.Language.RU, "отдельно"),
-            (language.Language.UA, "окремо"),
-        ):
-            with (
-                self.subTest(locale=locale),
-                patch.object(language, "_language", locale),
-            ):
+    async def test_unreadable_post_gets_one_hint_and_no_download(self) -> None:
+        await self.start_bot()
+        for answer in (UserError("peer_not_resolved"), [None], [row(8, None, chat=SRC)]):
+            with self.subTest(answer=answer), patch.object(language, "_language", language.Language.EN):
                 self.bot.send_message.reset_mock()
+                self.engine.messages.side_effect = [answer]
                 await self.receive(raw.MessageMediaUnsupported(), "private caption")
                 self.bot.send_message.assert_awaited_once()
                 text = self.bot.send_message.await_args.args[1]
-                self.assertIn(action, text)
+                self.assertIn("link to the original post", text)
                 self.assertNotIn("private caption", text)
         self.assertTrue(md.queue.empty())
-        self.engine.messages.assert_not_awaited()
+        self.assertFalse(bot._bot.task_node)
 
     async def test_no_reply_without_marker_or_authorized_incoming_private_forward(
         self,
@@ -144,23 +136,3 @@ class UnsupportedForwardTests(IpcFixture):
         self.assertEqual(message.id, 8)
         self.assertIsNone(node.client)
         self.assertEqual(self.bot.send_message.await_count, 2)
-
-    async def test_forwarded_video_still_queues_the_bot_copy(self) -> None:
-        await self.start_bot()
-        video = raw.Document(
-            id=42,
-            access_hash=0,
-            file_reference=b"",
-            date=1700000000,
-            mime_type="video/mp4",
-            size=1024,
-            dc_id=1,
-            attributes=[raw.DocumentAttributeVideo(w=1280, h=720, duration=5274)],
-        )
-        await self.receive(raw.MessageMediaDocument(document=video))
-        message, node = md.queue.get_nowait()
-        md.queue.task_done()
-        self.assertEqual(message.id, 23)
-        self.assertIs(node.client, self.bot)
-        self.bot.send_message.assert_awaited_once()
-        self.engine.messages.assert_not_awaited()

@@ -120,7 +120,7 @@ class DownloadBot:
                 download_from_bot,
                 download_from_link,
                 download_forward_media,
-                explain_unsupported_forward,
+                download_forwarded_post,
                 stop,
                 set_language,
                 add_filter,
@@ -513,7 +513,7 @@ class DownloadBot:
         # Keep commands and links ahead of this fallback, even for forwarded text.
         self.bot.add_handler(
             self.message_handler(
-                explain_unsupported_forward,
+                download_forwarded_post,
                 filters=pyrogram.filters.user(self.allowed_user_ids)
                 & pyrogram.filters.incoming
                 & pyrogram.filters.forwarded
@@ -903,6 +903,8 @@ async def direct_download(
         node.attachment_check = check_attachment
 
     replay_message = "Direct download..."
+    if more := getattr(download_message, "more_files", 0):
+        replay_message += f"\n{_t('Only the main file is downloaded. Other files in this post')}: {more}"
     last_reply_message = await download_bot.bot.send_message(
         message.from_user.id, replay_message, reply_to_message_id=message.id
     )
@@ -929,14 +931,29 @@ async def _unsupported_media(_, __, message: pyrogram.types.Message) -> bool:
     )
 
 
-async def explain_unsupported_forward(
+async def download_forwarded_post(
     client: pyrogram.Client, message: pyrogram.types.Message
 ) -> None:
+    """The Bot library cannot read rich messages. The signed-in account reads the original post."""
+    source, post = message.forward_from_chat, None
+    if source and message.forward_from_message_id:
+        try:
+            source = await _bot.client.get_chat(source.id)
+            if not await _bot.may_read(source, message.from_user.id):
+                return
+            post = await _bot.client.get_messages(source.id, message.forward_from_message_id)
+        except Exception as exc:
+            logger.warning("The forwarded post could not be read ({})", user_problem(exc))
+    if post and post.media:
+        await direct_download(
+            _bot, source.id, message, post, source=source, link_peer=source.id
+        )
+        return
     await client.send_message(
         message.from_user.id,
         _t(
-            "I can't download media from this forwarded message. "
-            "Please send the video, photo or file separately."
+            "I can't read the media in this forwarded message. "
+            "Please send the link to the original post, or send the file separately."
         ),
         reply_to_message_id=message.id,
     )

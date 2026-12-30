@@ -221,7 +221,7 @@ topic_folder_format: title_id
 
 **How do I limit Bot downloads to 100 MB?** Set `bot_download_filter: "file_size <= 100MB"` at the top level of `config.yaml` and restart. This covers links, `/download` and files sent to the Bot. The Bot also applies the matching chat's `download_filter` when the source is visible. A filter in the command can narrow the results further.
 
-**Why didn't the Bot download a video embedded in a forwarded post?** The Bot can't extract videos or photos embedded in a Telegram `RichMessage`. If Telegram marks the forwarded media as unsupported, the Bot replies with a hint. Send the video or photo separately as an attachment.
+**What about videos inside a rich text post?** TMD downloads one file from each post: the first video, audio or document, or the first photo if there is none. When you forward such a post to the Bot, your signed-in account reads the original in the source channel. If it can't, the Bot asks for the link or the file.
 
 **Can't open the web app?** Check the port printed at startup. Inside a bridge container, `127.0.0.1` points to the container itself. See [networking](https://github.com/tangyoha/telegram_media_downloader/wiki/Network-EN) for host proxies.
 
