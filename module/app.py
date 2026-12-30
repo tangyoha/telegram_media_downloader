@@ -154,6 +154,8 @@ class TaskNode:
         self.upload_telegram_chat_id = upload_telegram_chat_id
         self.reply_message_id = reply_message_id
         self.scan_error = None
+        # Shown below the progress in the Bot reply.
+        self.note = ""
         self.reply_message = replay_message
         self.has_protected_content = has_protected_content
         self.download_filter = download_filter

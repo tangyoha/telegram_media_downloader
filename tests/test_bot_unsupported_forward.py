@@ -6,13 +6,13 @@ from unittest.mock import patch
 
 import media_downloader as md
 from module import bot, language
+from module.pyrogram_extension import report_bot_status
 from pyrogram.dispatcher import Dispatcher
 from pyrogram.raw import types as raw
 from pyrogram.raw.core import TLObject
 from tests.test_user_ipc import BOT, OWNER, SRC, IpcFixture, row
 from tmd_grammers import UserError
 
-OPERATOR = OWNER + 1
 CHANNEL = -(10**12) - SRC
 
 
@@ -21,12 +21,10 @@ def decoded(value: TLObject) -> TLObject:
 
 
 class UnsupportedForwardTests(IpcFixture):
-    async def start_bot(self, *, downloads_only: bool = False) -> None:
+    async def start_bot(self) -> None:
         await self.connected()
-        bot._bot.downloads_only = downloads_only
         bot._bot.config_path = str(self.root / "bot.yaml")
         self.app.bot_token = f"{BOT}:fixture"
-        self.app.allowed_user_ids = [OPERATOR]
         self.bot.me = SimpleNamespace(id=BOT, username="fixture_bot")
         self.bot.message_cache = {}
         self.bot.no_updates = False
@@ -88,10 +86,13 @@ class UnsupportedForwardTests(IpcFixture):
             await self.receive(raw.MessageMediaUnsupported())
         message, node = md.queue.get_nowait()
         md.queue.task_done()
+        await report_bot_status(self.bot, node, immediate_reply=True)
         self.assertEqual((message.chat.id, message.id), (SRC, 8))
         self.assertIsNone(node.client)
         self.bot.send_message.assert_awaited_once()
-        self.assertIn("Other files in this post: 2", self.bot.send_message.await_args.args[1])
+        # The progress replaces the first reply. The notice must stay.
+        for reply in (self.bot.send_message, self.bot.edit_message_text):
+            self.assertIn("Other files in this post: 2", reply.await_args.args[-1])
 
     async def test_unreadable_post_gets_one_hint_and_no_download(self) -> None:
         await self.start_bot()

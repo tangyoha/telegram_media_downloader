@@ -903,7 +903,8 @@ async def direct_download(
 
     replay_message = "Direct download..."
     if more := getattr(download_message, "more_files", 0):
-        replay_message += f"\n{_t('Only the main file is downloaded. Other files in this post')}: {more}"
+        node.note = f"\n{_t('Only the main file is downloaded. Other files in this post')}: {more}"
+        replay_message += node.note
     last_reply_message = await download_bot.bot.send_message(
         message.from_user.id, replay_message, reply_to_message_id=message.id
     )
