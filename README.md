@@ -184,7 +184,7 @@ Replacing the username in `chat_id` with the number of the same chat keeps the p
 
 When upgrading from v3.0.2 or earlier, the first run of each chat imports `ids_to_retry` from `data.yaml` once. The file is not imported again or written after that. To handle certain messages again at any time, add `ids_to_retry: [message_id]` to the chat entry in `config.yaml` and restart. The app records them, removes the entry from the file, and does not resend what is confirmed as delivered. If `data.yaml` is damaged, chats that have not run yet stop until you repair or remove it. The old file does not say where those messages were meant to go, so do not change the destination during the upgrade. Back up `config.yaml`, `data.yaml` and `sessions/user-v2.db` before upgrading or moving an instance.
 
-`caption` filters read the original caption, including URLs and line breaks. File names still replace unsafe path characters. Update any expressions that relied on underscores replacing punctuation.
+`caption` filters read the original caption, including URLs and line breaks. In a regular expression, `.` also matches a line break. File names still replace unsafe path characters. Update any expressions that relied on underscores replacing punctuation.
 
 An rclone dry run does not count as a successful upload. The app skips existing targets even when the environment sets `RCLONE_NO_CHECK_DEST`. With deletion enabled, the app deletes the original after it has uploaded a new copy and checked it. If the remote already had the same file, the app keeps the original.
 

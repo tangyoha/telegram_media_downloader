@@ -75,8 +75,8 @@ class WebFilterTests(IpcFixture):
         self.engine.content = [
             row(8, text=text, group_id="45"), row(9, text="", group_id="45"),
         ]
-        include = "caption == r'(?s).*https://.*'"
-        exclude = "caption != r'(?s).*https://.*'"
+        include = "caption == r'.*https://.*'"
+        exclude = "caption != r'.*https://.*'"
         single = await self.produce(msg=9, filter=include)
         await self.drain()
         channel = await self.produce(range="channel", confirm=True, filter=exclude)
