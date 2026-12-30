@@ -735,6 +735,7 @@ class UserTests(IpcFixture):
     async def test_config_album_requires_all_receipts_and_commits_after_delivery(self):
         e = await self.connected()
         rule = self.rule(upload_telegram_chat_id="target")
+        self.app.use_message_time = True
         first, second = row(8, "photo", group_id="92"), row(9, "video", group_id="92")
         e.content = [first, second]
 
@@ -763,9 +764,8 @@ class UserTests(IpcFixture):
         self.assertEqual(request.args[1:3], (SRC, DST))
         self.assertEqual([m["message_id"] for m in request.args[3]], [8, 9])
         for member in request.args[3]:
-            self.assertTrue(
-                (Path(self.app.save_path) / member["file"]["path"]).is_file()
-            )
+            file = Path(self.app.save_path) / member["file"]["path"]
+            self.assertEqual(file.stat().st_mtime, UserMessage(first).date.timestamp())
             self.assertEqual(
                 member["file"]["sha256"], hashlib.sha256(b"test").hexdigest()
             )

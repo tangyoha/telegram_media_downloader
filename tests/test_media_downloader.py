@@ -772,11 +772,11 @@ class MediaDownloaderTestCase(unittest.TestCase):
             self.assertEqual(target.read_text(encoding="utf-8"),"different message")
 
     def test_use_message_time(self):
-        message = MockMessage(id=325, date=datetime(2024, 1, 2, 3, 4, 5))
+        sent, posted = datetime(2024, 1, 2, 3, 4, 5), datetime(2023, 1, 2, 3, 4, 5)
+        message = MockMessage(id=325, date=sent)
         target = self.root / "downloaded.bin"
-        sent = message.date.timestamp()
 
-        def download(enabled, status=DownloadStatus.SuccessDownload):
+        def download(enabled=True, status=DownloadStatus.SuccessDownload):
             target.write_bytes(b"data")
             with (
                 mock.patch.object(app, "use_message_time", enabled),
@@ -787,11 +787,13 @@ class MediaDownloaderTestCase(unittest.TestCase):
             self.assertIs(receipt.call_args.args[3], status)
             return target.stat().st_mtime
 
-        self.assertEqual(download(True), sent)
-        self.assertNotEqual(download(False), sent)
-        self.assertNotEqual(download(True, DownloadStatus.SkipDownload), sent)
-        with mock.patch("media_downloader.os.utime", side_effect=PermissionError):
-            download(True)
+        self.assertEqual(download(), sent.timestamp())
+        self.assertNotEqual(download(False), sent.timestamp())
+        self.assertNotEqual(download(status=DownloadStatus.SkipDownload), sent.timestamp())
+        message.forward_date = posted
+        self.assertEqual(download(), posted.timestamp())
+        message.forward_date = datetime.min
+        download()
 
     @mock.patch("media_downloader.RETRY_TIME_OUT", new=0)
     def test_issues_311(self):

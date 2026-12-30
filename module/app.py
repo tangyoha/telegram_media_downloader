@@ -966,6 +966,17 @@ class Application:
 
         return True
 
+    def set_file_time(self, message, path) -> None:
+        """Give a new file the time of its post, if the user chose that."""
+        if not self.use_message_time or not path:
+            return
+        try:
+            # A forward in the Bot's inbox has its own date. Use the original one.
+            sent = (getattr(message, "forward_date", None) or message.date).timestamp()
+            os.utime(path, (sent, sent))
+        except (AttributeError, OSError, OverflowError, ValueError) as exc:
+            logger.warning("File time not set ({})", type(exc).__name__)
+
     def skipped_ids(self, chat: "Chat", *aliases: int | str) -> set[int]:
         """The messages of this source that the user gave up, whichever command names it."""
         peers = {peer_key(peer) for peer in (chat.id, chat.username, *aliases) if peer is not None}
