@@ -222,6 +222,8 @@ topic_folder_format: title_id
 
 **怎么让 Bot 跳过超过 100 MB 的文件？** 在 `config.yaml` 顶层设置 `bot_download_filter: "file_size <= 100MB"` 后重启。这个限制适用于发给 Bot 的消息链接、`/download` 和附件。能识别来源时，Bot 还会应用对应频道的 `download_filter`。命令末尾的条件可以进一步缩小范围。
 
+**富文本帖子里的视频能下载吗？** 可以，每条帖子下载一个文件：优先第一个视频、音频或文件，没有时下载第一张图片。把这种帖子转发给 Bot 时，TMD 会用你登录的账号读取来源频道的原帖。读不到时，Bot 会请你发送链接或文件。转发到其他聊天时，默认的 `telegram_forward_mode: copy` 只发送这个文件，不带正文。想保留整条帖子，请改成 `forward`。
+
 **打不开管理页？** 核对启动输出的端口。容器里的 `127.0.0.1` 指容器本身。需要访问宿主机代理时请看[网络配置](https://github.com/tangyoha/telegram_media_downloader/wiki/Network)。
 
 **升级后又要扫码？** 2.x 的个人账号授权需要重新登录一次。3.x 重建后若再次要求登录，先检查原用户、授权目录和密钥。[按平台检查](https://github.com/tangyoha/telegram_media_downloader/wiki/Upgrade-3.0)
