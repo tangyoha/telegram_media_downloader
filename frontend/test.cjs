@@ -595,7 +595,7 @@ async function test() {
     await btn('设置');
     await btn('移除 channel_two');
     answer();
-    await page.getByText('channel_one', { exact: true }).waitFor({ state: 'detached' });
+    await prefs.getByText('channel_one', { exact: true }).waitFor({ state: 'detached' });
     await text('从自动下载列表移除 channel_two？已下载的文件会保留。');
     await btn('取消');
     await closeSettings();
