@@ -818,7 +818,7 @@
   "common.check": "Check for new messages",
   "notice.check": "Checking for new messages",
   "notice.noNew": "No new messages",
-  "details.found": "Last check · {time} · {n} messages read",
+  "details.found": "Last check · {time} · messages read: {n}",
   "details.noNew": "Last check · {time} · no new messages",
   "create.follow": "Keep downloading new messages",
   "create.followHint": "After the existing messages, the downloader checks regularly and saves what is new.",

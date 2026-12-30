@@ -162,6 +162,21 @@ class ChannelTasks(ScanWorld):
                 self.assertEqual(sorted(self.world.downloads), [8, 9, 10, 11, 12])
                 self.control(job, "remove")
 
+    async def test_message_deleted_before_its_turn_does_not_hold_the_channel_open(self):
+        reached = asyncio.Event()
+        self.engine.download.side_effect = self.stuck_at(9, reached)
+        await self.create()
+        await reached.wait()
+        del self.world.rows[2]
+        await self.restart()
+        job, = self.registry.jobs.values()
+        await self.settled(job)
+        self.assertEqual(job.snapshot()["actions"], ["remove", "check"])
+        self.world.rows += [single(13)]
+        await self.restart()
+        await asyncio.sleep(0.02)
+        self.assertEqual(self.world.downloads, [8, 9, 11, 12])
+
     def break_file(self, mid):
         self.tries = 0
 

@@ -181,7 +181,7 @@ function Info({ job: j, restored, held }) {
             <CheckCircle2 size={14} />
             {skipped ? pair(j) : t('tasks.complete')}
           </span>
-          {!skipped && <span>{j.total > 0 ? bytes(j.total) : pair(j)}</span>}
+          {!skipped && (j.total > 0 || j.files > 0) && <span>{j.total > 0 ? bytes(j.total) : pair(j)}</span>}
         </span>
         <span className="pace">
           <b>{t('state.done')}</b>

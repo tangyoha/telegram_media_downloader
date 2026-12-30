@@ -400,8 +400,6 @@ class TaskRegistry:
     async def start(self):
         for node in self.listeners.restore():
             self.attach(node, "web")
-        for saved in self.channels.restore():
-            self._open_channel(saved, restored=True)
         records, keys = self.downloads.restore(MAX_WEB_TASKS - len(self._active()))
         recovered = {}
         for pending in records:
@@ -411,6 +409,8 @@ class TaskRegistry:
             if token in recovered:
                 job = recovered[token]
                 self.requests[key] = (job.fingerprint, job.id)
+        for saved in self.channels.restore():
+            self._open_channel(saved, restored=True)
         self._run(self._monitor())
         self._run(self._sample())
 
@@ -601,7 +601,7 @@ class TaskRegistry:
         while True:
             checks = node.checks
             await self._produce(job)
-            if node.checks > checks and job.saved and not node.pending_retry_ids:
+            if node.checks > checks and job.saved and job.state == "done":
                 # If this cannot be saved, a restart only looks for new messages once more.
                 with suppress(WebError):
                     self.channels.update(job.saved.token, done=1)

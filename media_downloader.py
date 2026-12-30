@@ -797,9 +797,9 @@ async def download_chat_task(
     scan.count = 0
     if await scan.run():
         code = scan.problem()
-        if configured or node.follow:
+        if configured or progress:
             # What cannot be read now stays on the list. That alone is no failure.
-            app.download_failed |= code is not None and not node.follow
+            app.download_failed |= configured and code is not None and not node.follow
         else:
             code = code or scan.unreadable()
         if code and (node.follow or not node.failed_download_task):
