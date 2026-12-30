@@ -37,6 +37,15 @@ function readPreference() {
   return 'auto';
 }
 
+// Different causes that mean the same to the user.
+const sameError = {
+  no_channel: 'peer_not_resolved',
+  channel_invalid: 'peer_not_resolved',
+  invalid_peer: 'peer_not_resolved',
+  rpc_call_fail: 'rpc_server',
+  sender_dropped: 'rpc_server',
+  timeout: 'rpc_server',
+};
 const placeholder = /\{([a-zA-Z]\w*)\}/g;
 function translations(language) {
   const locale = languages.find((item) => item.code === language).locale;
@@ -54,7 +63,7 @@ function translations(language) {
     if (!code) return '';
     if (code === 'album_incomplete') return t('error.album_incomplete_no_ids');
     if (typeof code !== 'string' || !/^[a-z_0-9]{1,48}$/.test(code)) return t('error.generic');
-    const key = 'error.' + code;
+    const key = 'error.' + (sameError[code] || code);
     return Object.hasOwn(en, key) ? t(key) : t('error.unknown', { code });
   }
   function describeJob(job) {
