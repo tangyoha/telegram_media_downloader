@@ -462,6 +462,7 @@ class TaskTests(unittest.IsolatedAsyncioTestCase):
         self.app.cloud_drive_config = NS(enable_upload_file=False)
         self.app.enable_download_txt = True
         self.app.hide_file_name = False
+        self.app.use_message_time = False
         self.app.upload_file = AsyncMock(return_value=False)
         msg = NS(id=1, media=None, text="test", receipt=None)
         for cloud in [False, True]:

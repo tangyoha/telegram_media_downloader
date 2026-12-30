@@ -61,6 +61,8 @@ topic_folder_format: title_id  # title_id | title | id
 file_name_prefix: [message_id, file_name]
 file_name_prefix_split: " - "
 date_format: "%Y_%m"
+# Give new files the time of their Telegram message instead of the download time.
+use_message_time: false
 enable_download_txt: false
 # Telegram uploads always keep local files. These settings apply to cloud storage only.
 upload_drive:

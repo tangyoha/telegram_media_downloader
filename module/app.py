@@ -537,6 +537,7 @@ class Application:
             []
         )
         self.date_format: str = "%Y_%m"
+        self.use_message_time: bool = False
         self.drop_no_audio_video: bool = False
         self.enable_download_txt: bool = False
         self.filter_advertisement_list: yaml.comments.CommentedSeq = (
@@ -752,6 +753,10 @@ class Application:
             "date_format",
             self.date_format,
             str,
+        )
+
+        self.use_message_time = get_config(
+            _config, "use_message_time", self.use_message_time, bool
         )
 
         self.drop_no_audio_video = get_config(
