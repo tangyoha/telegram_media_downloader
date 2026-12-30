@@ -817,7 +817,7 @@
   "details.openTotal": "边读取消息边下载，完成后才有总数。",
   "common.check": "检查新消息",
   "notice.check": "正在检查新消息",
-  "notice.noNew": "没有新消息",
+  "tasks.noNew": "没有新消息",
   "details.found": "上次检查 {time} · 读到 {n} 条消息",
   "details.noNew": "上次检查 {time} · 没有新消息",
   "create.follow": "持续下载新消息",

@@ -219,7 +219,7 @@ export default function Details({
             {history && metadata}
             {file && (
               <Row k={t('details.files')}>
-                {open ? savedFiles(j) : j.completed + ' / ' + j.files}
+                {scan ? savedFiles(j) : j.completed + ' / ' + j.files}
               </Row>
             )}
             <Row k={t('details.retries')}>{t('details.retryCount', { n: j.tries })}</Row>

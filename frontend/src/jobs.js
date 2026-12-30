@@ -100,7 +100,7 @@ export function jobText(t, locale) {
     if (pendingVerification(j)) return t('tasks.verify');
     if (onlySkipped(j)) return t('tasks.skipped', { n: j.skipped });
     if (openTotal(j))
-      return j.state === 'waiting' && !savedFiles(j) && !j.done
+      return j.state === 'waiting' && !watching(j) && !savedFiles(j) && !j.done
         ? t('tasks.waitInfo')
         : [t('tasks.got', { n: savedFiles(j) }), !brief && extra(j)].filter(Boolean).join(' · ');
     if (!j.total)

@@ -61,6 +61,7 @@ test('a followed channel waits for new messages only after a whole pass', () => 
   assert.equal(actionFor(follow), 'pause');
   // Files from before a restart are only in the records.
   assert.equal(text.pair({ ...follow, completed: 0, done: 0, results: { saved: 5, existing: 0 } }), 'tasks.got:5');
+  assert.equal(text.pair({ ...follow, completed: 0, done: 0 }), 'tasks.got:0');
   const queued = { ...follow, actions: ['pause', 'stop'] };
   assert.ok(!watching(queued));
   assert.equal(text.status(queued), 'state.waiting');

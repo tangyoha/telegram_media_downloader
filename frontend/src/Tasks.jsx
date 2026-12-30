@@ -59,6 +59,7 @@ function Info({ job: j, restored, held }) {
   // The narrow column has room for the count. The size goes below the speed.
   const brief = pair(j, true);
   const still = restored || idle(j, held);
+  const nothingNew = j.checked != null && !j.found;
   if (j.issue)
     return (
       <span className="progress-cell fail-info undone">
@@ -168,7 +169,7 @@ function Info({ job: j, restored, held }) {
         </span>
         <span className="pace">
           <b>{status(j)}</b>
-          <span>{t('records.filtered')} · {j.results.filtered}</span>
+          <span>{nothingNew ? t('tasks.noNew') : `${t('records.filtered')} · ${j.results.filtered}`}</span>
         </span>
       </>
     );
@@ -185,6 +186,7 @@ function Info({ job: j, restored, held }) {
         </span>
         <span className="pace">
           <b>{t('state.done')}</b>
+          {nothingNew && <span>{t('tasks.noNew')}</span>}
         </span>
       </>
     );

@@ -817,7 +817,7 @@
   "details.openTotal": "Messages are read as files download, so the total is known only at the end.",
   "common.check": "Check for new messages",
   "notice.check": "Checking for new messages",
-  "notice.noNew": "No new messages",
+  "tasks.noNew": "No new messages",
   "details.found": "Last check · {time} · messages read: {n}",
   "details.noNew": "Last check · {time} · no new messages",
   "create.follow": "Keep downloading new messages",
