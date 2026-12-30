@@ -157,6 +157,8 @@ class TaskNode:
         # Shown below the progress in the Bot reply.
         self.note = ""
         self.reply_message = replay_message
+        # The message a result answers when there is no progress reply to edit.
+        self.request_message_id = 0
         self.has_protected_content = has_protected_content
         self.download_filter = download_filter
         self.limit = limit
@@ -503,6 +505,7 @@ class Application:
         self.api_id: str = ""
         self.api_hash: str = ""
         self.bot_token: str = ""
+        self.bot_download_notifications: str = "progress"
         self.media_types: List[str] = []
         self.file_formats: dict = {}
         self.proxy: dict = {}
@@ -630,6 +633,10 @@ class Application:
         self.api_id = _config.get("api_id")
         self.api_hash = _config.get("api_hash")
         self.bot_token = _config.get("bot_token", "")
+        notifications = _config.get("bot_download_notifications", "progress")
+        if notifications not in ("progress", "final"):
+            raise ConfigError("bot_download_notifications must be progress or final")
+        self.bot_download_notifications = notifications
         if self.api_id is not None and (
             isinstance(self.api_id, bool)
             or not str(self.api_id).isascii()

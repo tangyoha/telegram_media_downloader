@@ -18,6 +18,8 @@ web_port: 5000
 # telegram_user_id: 123456789
 # bot_token: "token_from_BotFather"
 # allowed_user_ids: [123456789]
+# Use final for one result per Bot download. The default, progress, updates a reply.
+# bot_download_notifications: final
 # Optional limit for Bot links, /download and incoming files, including forwards
 # without a visible source. Matching chat and command filters also apply.
 # bot_download_filter: "file_size <= 100MB"

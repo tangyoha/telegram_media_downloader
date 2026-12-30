@@ -193,7 +193,10 @@ async def _report_bot_status(
     Returns:
         None
     """
-    if not node.reply_message_id or not node.bot:
+    if not node.bot:
+        return
+    # Without a progress reply, the request gets one answer when it is finished.
+    if not node.reply_message_id and not (node.request_message_id and node.is_finish()):
         return
 
     if immediate_reply or node.can_reply():
@@ -290,14 +293,25 @@ async def _report_bot_status(
         if new_msg_str != node.last_edit_msg:
             reply = node.reply_message_id
             try:
-                await client.edit_message_text(
-                    node.from_user_id,
-                    reply,
-                    new_msg_str,
-                    parse_mode=pyrogram.enums.ParseMode.MARKDOWN,
-                )
+                if reply:
+                    await client.edit_message_text(
+                        node.from_user_id,
+                        reply,
+                        new_msg_str,
+                        parse_mode=pyrogram.enums.ParseMode.MARKDOWN,
+                    )
+                else:
+                    sent = await client.send_message(
+                        node.from_user_id,
+                        new_msg_str,
+                        reply_to_message_id=node.request_message_id,
+                        parse_mode=pyrogram.enums.ParseMode.MARKDOWN,
+                    )
+                    node.reply_message_id = reply = sent.id
             except pyrogram.errors.BadRequest:
-                pass  # It already shows this, or the user deleted it. Repeating cannot help.
+                if not reply:
+                    raise  # The only result message. The caller retries and logs it.
+                # It already shows this, or the user deleted it. Repeating cannot help.
             if node.reply_message_id == reply:
                 node.last_edit_msg = new_msg_str
 

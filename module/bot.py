@@ -181,6 +181,19 @@ class DownloadBot:
         self.task_id += 1
         return self.task_id
 
+    async def announce_download(self, node: TaskNode, request_id: int) -> None:
+        """Feedback is best effort. A rate limit must not reject the download."""
+        node.request_message_id = request_id
+        if self.app.bot_download_notifications == "final":
+            return
+        try:
+            reply = await self.bot.send_message(
+                node.from_user_id, node.reply_message, reply_to_message_id=request_id
+            )
+            node.reply_message_id = reply.id
+        except Exception as exc:
+            logger.warning("Bot download reply failed ({})", type(exc).__name__)
+
     def add_task_node(self, node: TaskNode):
         """Add task node"""
         self.task_node[node.task_id] = node
@@ -905,13 +918,9 @@ async def direct_download(
     if more := getattr(download_message, "more_files", 0):
         node.note = f"\n{_t('Only the main file is downloaded. Other files in this post')}: {more}"
         replay_message += node.note
-    last_reply_message = await download_bot.bot.send_message(
-        message.from_user.id, replay_message, reply_to_message_id=message.id
-    )
-
-    node.reply_message_id = last_reply_message.id
     node.reply_message = replay_message
     node.task_id = download_bot.gen_task_id()
+    await download_bot.announce_download(node, message.id)
     download_bot.add_task_node(node)
     if linked:
         begin_history(node, source, rule.download_filter, "one")
@@ -1120,13 +1129,9 @@ async def download_from_bot(client: pyrogram.Client, message: pyrogram.types.Mes
             reply_message += (
                 f"download message id = {start_offset_id} - {end_offset_id} !"
             )
-            last_reply_message = await client.send_message(
-                message.from_user.id, reply_message, reply_to_message_id=message.id
-            )
             node = TaskNode(
                 chat_id=entity.id,
                 from_user_id=message.from_user.id,
-                reply_message_id=last_reply_message.id,
                 replay_message=reply_message,
                 limit=limit,
                 start_offset_id=start_offset_id,
@@ -1135,6 +1140,7 @@ async def download_from_bot(client: pyrogram.Client, message: pyrogram.types.Mes
                 task_id=_bot.gen_task_id(),
             )
             node.source_topic_id = source_topic
+            await _bot.announce_download(node, message.id)
             _bot.add_task_node(node)
             _bot.run_producer(chat_download_config, node)
     except Exception as e:

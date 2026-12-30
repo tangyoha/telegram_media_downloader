@@ -218,6 +218,8 @@ topic_folder_format: title_id
 | Configure a proxy, enable remote access or troubleshoot HTTP 403 | [Networking](https://github.com/tangyoha/telegram_media_downloader/wiki/Network-EN) |
 | Migrate or resume interrupted tasks | [Upgrade to 3.0](https://github.com/tangyoha/telegram_media_downloader/wiki/Upgrade-3.0-EN) · [Recovery](https://github.com/tangyoha/telegram_media_downloader/wiki/Recovery-EN) |
 
+**Bot download notifications.** Set `bot_download_notifications: final` at the top level of `config.yaml` and restart to receive one result reply after each attachment, link or `/download` request finishes. The default `progress` mode replies first and keeps updating that message. If the reply cannot be sent, the download still starts. Telegram rate limits can delay or prevent notifications. The results stay available on the Web page.
+
 ## FAQ
 
 **How do I limit Bot downloads to 100 MB?** Set `bot_download_filter: "file_size <= 100MB"` at the top level of `config.yaml` and restart. This covers links, `/download` and files sent to the Bot. The Bot also applies the matching chat's `download_filter` when the source is visible. A filter in the command can narrow the results further.
