@@ -309,7 +309,9 @@ async def _report_bot_status(
                     )
                     node.reply_message_id = reply = sent.id
             except pyrogram.errors.BadRequest:
-                pass  # It already shows this, or the user deleted it. Repeating cannot help.
+                if not reply:
+                    raise  # The only result message. The caller retries and logs it.
+                # It already shows this, or the user deleted it. Repeating cannot help.
             if node.reply_message_id == reply:
                 node.last_edit_msg = new_msg_str
 

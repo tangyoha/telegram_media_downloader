@@ -32,10 +32,11 @@ class BotDownloadNotifications(IpcFixture):
         await self.attachment()
         _, node = md.queue.get_nowait()
         node.stat(DownloadStatus.SuccessDownload)
-        self.bot.send_message.side_effect = None
-        self.bot.send_message.return_value = NS(id=42)
+        self.bot.send_message.side_effect = [bot.pyrogram.errors.BadRequest(), NS(id=42)]
         await self.poll()
-        self.assertEqual(self.bot.send_message.await_count, 2)
+        await self.poll()
+        await self.poll()
+        self.assertEqual(self.bot.send_message.await_count, 3)
         self.assertEqual(self.bot.send_message.await_args.kwargs["reply_to_message_id"], 21)
         self.assertIn("Success: 1", self.bot.send_message.await_args.args[1])
 
