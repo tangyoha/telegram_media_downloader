@@ -515,7 +515,6 @@ class DownloadBot:
             self.message_handler(
                 download_forwarded_post,
                 filters=pyrogram.filters.user(self.allowed_user_ids)
-                & pyrogram.filters.incoming
                 & pyrogram.filters.forwarded
                 & pyrogram.filters.create(_unsupported_media),
             )
@@ -926,9 +925,7 @@ async def direct_download(
 
 async def _unsupported_media(_, __, message: pyrogram.types.Message) -> bool:
     # Pyrogram leaves the unsupported marker on the raw message only.
-    return message.media is None and isinstance(
-        getattr(message.raw, "media", None), pyrogram.raw.types.MessageMediaUnsupported
-    )
+    return isinstance(message.raw.media, pyrogram.raw.types.MessageMediaUnsupported)
 
 
 async def download_forwarded_post(
@@ -943,7 +940,8 @@ async def download_forwarded_post(
                 return
             post = await _bot.client.get_messages(source.id, message.forward_from_message_id)
         except Exception as exc:
-            logger.warning("The forwarded post could not be read ({})", user_problem(exc))
+            if user_problem(exc) not in ("peer_not_resolved", "channel_private"):
+                raise
     if post and post.media:
         await direct_download(
             _bot, source.id, message, post, source=source, link_peer=source.id

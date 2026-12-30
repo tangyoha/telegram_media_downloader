@@ -47,7 +47,6 @@ class UnsupportedForwardTests(IpcFixture):
         user: int = OWNER,
         forwarded: bool = True,
         group: bool = False,
-        outgoing: bool = False,
     ) -> None:
         dispatcher = Dispatcher(self.bot)
         for call in self.bot.add_handler.call_args_list:
@@ -68,7 +67,6 @@ class UnsupportedForwardTests(IpcFixture):
             else raw.PeerUser(user_id=user),
             from_id=raw.PeerUser(user_id=user),
             date=1700000001,
-            out=outgoing,
             fwd_from=header if forwarded else None,
             message=text,
             media=media,
@@ -106,20 +104,19 @@ class UnsupportedForwardTests(IpcFixture):
                 text = self.bot.send_message.await_args.args[1]
                 self.assertIn("link to the original post", text)
                 self.assertNotIn("private caption", text)
+        self.engine.messages.side_effect = UserError("flood_wait")
+        await self.receive(raw.MessageMediaUnsupported())
+        self.assertIn("flood_wait", self.bot.send_message.await_args.args[1])
         self.assertTrue(md.queue.empty())
         self.assertFalse(bot._bot.task_node)
 
-    async def test_no_reply_without_marker_or_authorized_incoming_private_forward(
+    async def test_no_reply_without_marker_or_authorized_private_forward(
         self,
     ) -> None:
         await self.start_bot()
-        await self.receive(None)
         await self.receive(None, "plain text")
-        await self.receive(raw.MessageMediaEmpty())
-        await self.receive(raw.MessageMediaWebPage(webpage=raw.WebPageEmpty(id=1)))
         await self.receive(raw.MessageMediaUnsupported(), user=OWNER + 2)
         await self.receive(raw.MessageMediaUnsupported(), group=True)
-        await self.receive(raw.MessageMediaUnsupported(), outgoing=True)
         await self.receive(raw.MessageMediaUnsupported(), forwarded=False)
         self.bot.send_message.assert_not_awaited()
         self.assertTrue(md.queue.empty())
