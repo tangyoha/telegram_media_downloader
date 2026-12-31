@@ -280,9 +280,14 @@ class DeliveryScan(Scan):
         elif len(rows) > 1 and (
             code in REFUSED or code in ("caption_too_long", "text_too_long", "invalid_entity")
         ):
-            # One refused member must not hold back the others.
+            # One refused member must not hold back the others. One without a
+            # result does, until the user has checked it.
+            ids = {row.id for row in rows}
             for row in rows:
-                await self._send([row], mode)
+                if self._review.intersection(ids):
+                    self.settle(row.id, False, "send_review")
+                else:
+                    await self._send([row], mode)
             return
         for row in rows:
             self.settle(row.id, False, code)

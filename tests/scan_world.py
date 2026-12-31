@@ -231,7 +231,7 @@ class Route:
 
 class ConfigRoute(Route):
     async def begin(self) -> None:
-        rule = {k: v for k, v in self.options.items() if k in ("download_filter", "skip_message_ids")}
+        rule = {k: v for k, v in self.options.items() if k in ("download_filter", "skip_message_ids", "limit")}
         self.test.rule(**{"end_message_id": 0, **self.target, **rule})
         self.test.app.update_config()
 

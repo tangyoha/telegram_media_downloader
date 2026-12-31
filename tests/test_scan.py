@@ -113,6 +113,22 @@ class SharedRules(ScanWorld):
         await finish(route, turns=1)
         self.assertCountEqual(self.world.sent, [[8, 9], [10]])
 
+    @on("download", rows=[*map(photo, range(8, 13)), single(13)], limit=2, skip_message_ids=[10],
+        download_filter="caption != 'no'")
+    async def test_limit_inside_an_album_does_not_repeat_the_rest_of_it_after_a_restart(self, route):
+        def fail(ids):
+            if ids == [11]:
+                raise ConnectionError
+
+        self.world.before = fail
+        with patch.object(Scan, "DELAYS", ()):
+            await route.turn()
+        self.assertEqual((route.got(), self.pending()), ([8, 9, 12], [11]))
+        self.world.before = lambda ids: None
+        await route.restart()
+        await route.turn()
+        self.assertCountEqual(route.got(), [8, 9, 11, 12, 13])
+
     @on(*SAVED, rows=[photo(8), photo(9), single(10), single(11)])
     async def test_unreadable_member_stops_holding_the_album_and_follows_later(self, route):
         # Read once, then unreadable while everything else still is.
@@ -385,11 +401,11 @@ class ReviewProtection(ScanWorld):
         self.world.before = refuse
         self.world.after = self.lose_first
         await route.turn()
-        self.assertEqual(self.world.sent, [[8], [9], [10]])
-        self.assertEqual(self.pending(), [8])
+        self.assertEqual(self.world.sent, [[8], [10]])
+        self.assertEqual(self.pending(), [8, 9])
         await route.restart()
         await route.turn()
-        self.assertEqual(self.world.sent, [[8], [9], [10]])
+        self.assertEqual(self.world.sent, [[8], [10]])
 
 
 class Interruptions(ScanWorld):
