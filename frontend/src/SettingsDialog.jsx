@@ -17,9 +17,9 @@ const fields = {
   account: ['lang', 'appId', 'apiHash', 'bind'],
   proxy: ['proxy'],
   channels: ['chats', 'interval'],
-  download: ['save', 'txt', 'types', 'formats'],
+  download: ['save', 'txt', 'msgTime', 'types', 'formats'],
   naming: ['dir', 'topicMode', 'date', 'name', 'sep'],
-  bot: ['bot', 'botToken', 'allow', 'botFilter', 'mode'],
+  bot: ['bot', 'botToken', 'allow', 'botFilter', 'botFinal', 'mode'],
   cloud: ['drive', 'adapter', 'remote', 'zip', 'clean'],
   web: ['web', 'host', 'webPort', 'webSecret'],
 };

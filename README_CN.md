@@ -205,7 +205,7 @@ topic_folder_format: title_id
 
 - `title_id` 使用名称和 ID，`title` 仅使用名称，同名时追加 ID，`id` 使用 `Topic_42`。取不到名称时回退到 ID。
 - 在 YAML 中可用 `date_format: "%Y/%m"` 按年、月分层。如果日期路径含盘符、根路径或 `..` 目录，程序会改用 `%Y_%m`，让文件留在下载目录中。
-- 在 YAML 中设置 `use_message_time: true` 后，新下载的文件使用 Telegram 消息的时间作为修改时间，不再使用下载时间。转发给 Bot 的消息使用原帖时间。已有文件不变。
+- 在 YAML 中设置 `use_message_time: true` 后，新下载的文件使用 Telegram 消息的时间作为修改时间，不再使用下载时间。转发给 Bot 的消息使用原帖时间。已有文件不变。也可在网页设置的“下载与筛选”中开启。
 - 过滤掉的消息不占用目录名。首次下载确定的目录名按账号、群组、话题 ID 和命名方式保存在本地数据库。话题改名后复用原目录。切换命名方式或调整目录顺序不会搬动旧文件。
 - 同一账号、同一群内，不同命名方式也会检查重名，两个话题不会共用一个目录。
 - 在任务详情中点击话题可按结果查看消息。过滤和失败明细中的预计路径不代表文件存在。清除历史不删除文件或目录映射。
@@ -220,7 +220,7 @@ topic_folder_format: title_id
 | 配置代理、远程访问或排查 403 | [网络与代理](https://github.com/tangyoha/telegram_media_downloader/wiki/Network) |
 | 更新旧版、找回进度或恢复中断任务 | [升级到 3.0](https://github.com/tangyoha/telegram_media_downloader/wiki/Upgrade-3.0) · [恢复与排错](https://github.com/tangyoha/telegram_media_downloader/wiki/Recovery) |
 
-**Bot 下载通知**。在 `config.yaml` 顶层设置 `bot_download_notifications: final` 后重启，附件、消息链接和 `/download` 请求完成后各发送一次结果回复。默认的 `progress` 模式会先回复一条消息并持续更新进度，这条消息发不出去时文件照常下载。Telegram 限流可能导致通知延迟或无法送达，下载结果仍可在网页查看。
+**Bot 下载通知**。在 `config.yaml` 顶层设置 `bot_download_notifications: final` 后重启，附件、消息链接和 `/download` 请求完成后各发送一次结果回复。默认的 `progress` 模式会先回复一条消息并持续更新进度，这条消息发不出去时文件照常下载。Telegram 限流可能导致通知延迟或无法送达，下载结果仍可在网页查看。也可在网页设置的“Bot 与转发”中开启。
 
 ## 常见问题
 

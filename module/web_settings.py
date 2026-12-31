@@ -41,6 +41,7 @@ STRINGS = {
 }
 FLAGS = {
     "txt": "enable_download_txt",
+    "msgTime": "use_message_time",
     "web": "enable_web",
 }
 DRIVE = {
@@ -75,6 +76,7 @@ WRITABLE = (
         "bot",
         "chats",
         "botFilter",
+        "botFinal",
     }
 )
 LANGUAGES = ("ZH", "EN", "RU", "UA")
@@ -164,6 +166,7 @@ def _view(doc):
         types=list(app.media_types),
         formats={k: ", ".join(app.file_formats.get(k) or ["all"]) for k in FILE_TYPES},
         txt=app.enable_download_txt,
+        msgTime=app.use_message_time,
         dir=archive["order"],
         topicMode=archive["mode"],
         name=list(app.file_name_prefix),
@@ -171,6 +174,7 @@ def _view(doc):
         date=app.date_format,
         bot=bool(app.bot_token),
         botFilter=doc.get("bot_download_filter") or "",
+        botFinal=app.bot_download_notifications == "final",
         allow=", ".join(str(n) for n in app.allowed_user_ids),
         bind=str(app.telegram_user_id or ""),
         appId=str(app.api_id or ""),
@@ -204,6 +208,7 @@ def preview(doc):
             "file_name_prefix",
             "allowed_user_ids",
             "bot_download_filter",
+            "bot_download_notifications",
             "telegram_user_id",
             "api_id",
             "max_download_task",
@@ -496,6 +501,12 @@ def apply_patch(doc, changes, *, effective=None):
             doc.pop("bot_token", None)
         else:
             require(doc.get("bot_token"), "missing_bot_token")
+    if "botFinal" in patch:
+        require(type(patch["botFinal"]) is bool)
+        if patch["botFinal"]:
+            doc["bot_download_notifications"] = "final"
+        else:
+            doc.pop("bot_download_notifications", None)
     if "topicMode" in patch:
         require(patch["topicMode"] in tuple(FORMATS))
         doc["topic_folder_format"] = FORMATS[patch["topicMode"]]

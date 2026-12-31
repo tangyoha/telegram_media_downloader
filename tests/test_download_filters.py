@@ -1032,3 +1032,19 @@ class WebFilterTests(IpcFixture):
         self.assertEqual(doc, dict(original, bot_download_filter=expr))
         apply_patch(doc, {"botFilter": ""})
         self.assertEqual(doc, original)
+
+    def test_web_switches_only_update_the_requested_key(self):
+        doc = settings(unknown="kept")
+        original = doc.copy()
+        apply_patch(doc, {"msgTime": True})
+        self.assertTrue(_view(doc)["msgTime"])
+        self.assertEqual(doc, dict(original, use_message_time=True))
+        apply_patch(doc, {"botFinal": True})
+        self.assertTrue(_view(doc)["botFinal"])
+        self.assertEqual(doc, dict(original, use_message_time=True, bot_download_notifications="final"))
+        apply_patch(doc, {"botFinal": False})
+        self.assertEqual(doc, dict(original, use_message_time=True))
+        with self.assertRaises(ConfigError):
+            apply_patch(doc, {"msgTime": "true"})
+        with self.assertRaises(ConfigError):
+            apply_patch(doc, {"botFinal": "final"})
