@@ -108,7 +108,7 @@ export function ProxyDialog({ value, save, close, full, busy, error, conflict, c
             {t('proxy.all')}
             <ChevronRight size={15} />
           </button>
-          <button className="btn plain" onClick={close}>
+          <button className="btn plain" disabled={busy} onClick={close}>
             {t('common.cancel')}
           </button>
           <BusyButton className="btn primary" icon={Check} busy={busy} onClick={commit}>

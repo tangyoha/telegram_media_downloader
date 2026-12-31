@@ -204,18 +204,22 @@ async function test() {
     await get('switch', /使用身份验证/).click();
     await snap('03-proxy');
     await languages.proxy();
+    let refuse;
+    const refused = new Promise((resolve) => (refuse = resolve));
     await page.route(
       '**/api/settings',
       async (route) => {
-        await new Promise((resolve) => setTimeout(resolve, 300));
+        await refused;
         await route.fulfill({ status: 500, json: { error: 'request_failed' } });
       },
       { times: 1 },
     );
     await btn('保存');
-    await page.waitForTimeout(50);
-    assert.ok(await field('服务器地址').isDisabled());
-    assert.ok(await page.getByRole('button', { name: '全部设置', exact: true }).isDisabled());
+    await page.locator('.proxy-fields:disabled').waitFor();
+    await page.keyboard.press('Escape');
+    for (const name of ['全部设置', '取消'])
+      assert.ok(await page.getByRole('button', { name, exact: true }).isDisabled());
+    refuse();
     await text('无法处理请求，请检查服务状态。');
     assert.equal(await field('服务器地址').inputValue(), '127.0.0.1');
     assert.equal(await field('端口').inputValue(), '12345');
