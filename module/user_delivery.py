@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 import time
-from collections.abc import Callable, Collection
+from collections.abc import Collection
 from functools import partial
 from html.parser import HTMLParser
 from itertools import groupby
@@ -174,8 +174,6 @@ class DeliveryScan(Scan):
             operator_can_access(peer, node.from_user_id, self.client.me.id) for peer in (self.source, self.target)
         ):
             raise ValueError("invalid_delivery_peer")
-        if node.has_protected_content:
-            raise ValueError("content_protected")
         # The engine never repeats a send without a result. The owner has to check these.
         self._review: set[int] = set()
         self._unanswered_round: int | None = None
@@ -228,10 +226,69 @@ class DeliveryScan(Scan):
         self.node.stat_forward(ForwardStatus.SkipForward)
 
     async def _start(self, key: Key, rows: list[UserMessage]) -> None:
-        for group in families(rows):
-            await self._send(group, self.mode)
+        # A source that forbids forwarding only allows new messages.
+        if self.mode == "upload" or any(row.has_protected_content for row in rows):
+            await self._upload(key, rows)
+        else:
+            for group in families(rows):
+                await self._send(group, self.mode)
         if self.node.bot:
             await report_bot_status(self.node.bot, self.node)
+
+    async def _fetch(self, row: UserMessage) -> bool | None:
+        """Return whether the message can be sent, or None if there is nothing to send."""
+        client, app, node = self.client, self.app, self.node
+        if row.media:
+            start = partial(app.download_media, client, row, app.media_types, app.file_formats, node)
+            transfers = getattr(app, "web_transfers", None)
+            result = await transfers.submit(node, start) if transfers is not None else await start()
+            state, path = result or (DownloadStatus.FailedDownload, None)
+        else:
+            state = DownloadStatus.SkipDownload
+            if row.text and app.enable_download_txt:
+                await prepare_topic(client, app, node, row, reserve=True)
+                state, path = await app.save_text(app, node.chat_id, row)
+        if state not in (DownloadStatus.SuccessDownload, DownloadStatus.SkipDownload):
+            return False
+        if state is DownloadStatus.SuccessDownload:
+            app.total_download_task += 1
+            app.set_file_time(row, path)
+        return True if row.receipt or not row.media else None
+
+    async def _upload(self, key: Key, rows: list[UserMessage]) -> None:
+        """Download the files of one album, then send them as new messages."""
+        ready, failed = [], {}
+        for row in rows:
+            await self.node.wait_resume()
+            if self.stopped():
+                return
+            try:
+                found = await self._fetch(row)
+            except Exception as exc:
+                if self.stopped():
+                    return
+                code = user_problem(exc)
+                logger.warning("Download for upload failed ({})", code)
+                if code == "flood_wait":
+                    await self._cool_down()
+                found, failed[row.id] = False, code
+            if self.stopped():
+                return
+            if found:
+                ready.append(row)
+            elif found is None:
+                self.node.stat_forward(ForwardStatus.SkipForward)
+                self.settle(row.id, True)
+            else:
+                failed.setdefault(row.id, "download_failed")
+        if not REFUSED.issuperset(failed.values()) and ("flood_wait" in failed.values() or not self._last_try(key)):
+            # Keep the album together while another attempt may complete it.
+            failed.update((row.id, "download_failed") for row in ready)
+            ready = []
+        for mid, code in failed.items():
+            self.settle(mid, False, code)
+        for group in families(ready):
+            await self._send(group, "upload" if group[0].media else "copy")
 
     async def _send(self, rows: list[UserMessage], mode: str) -> None:
         """Send one group and settle each member by its receipt."""
@@ -301,7 +358,7 @@ class DeliveryScan(Scan):
     def _requests(self, rows: list[UserMessage], mode: str) -> list[dict]:
         if any(
             not isinstance(row, UserMessage) or row.chat.id != self.source
-            or not in_source(self.node, row) or row.has_protected_content
+            or not in_source(self.node, row)
             for row in rows
         ):
             raise ValueError("content_protected")
@@ -350,68 +407,6 @@ class DeliveryScan(Scan):
                 node.upload_stat_dict.pop(row.id, None)
 
 
-class UploadScan(DeliveryScan):
-    """Download the files of one album, then send them as new messages."""
-
-    def __init__(self, *args, download: Callable, save_text: Callable, **options) -> None:
-        super().__init__(*args, mode="upload", **options)
-        self.download, self.save_text = download, save_text
-
-    async def _fetch(self, row: UserMessage) -> bool | None:
-        """Return whether the message can be sent, or None if there is nothing to send."""
-        client, app, node = self.client, self.app, self.node
-        if row.media:
-            start = partial(self.download, client, row, app.media_types, app.file_formats, node)
-            transfers = getattr(app, "web_transfers", None)
-            result = await transfers.submit(node, start) if transfers is not None else await start()
-            state, path = result or (DownloadStatus.FailedDownload, None)
-        else:
-            state = DownloadStatus.SkipDownload
-            if row.text and app.enable_download_txt and not row.has_protected_content:
-                await prepare_topic(client, app, node, row, reserve=True)
-                state, path = await self.save_text(app, node.chat_id, row)
-        if state not in (DownloadStatus.SuccessDownload, DownloadStatus.SkipDownload):
-            return False
-        if state is DownloadStatus.SuccessDownload:
-            app.total_download_task += 1
-            app.set_file_time(row, path)
-        return True if row.receipt or not row.media else None
-
-    async def _start(self, key: Key, rows: list[UserMessage]) -> None:
-        ready, failed = [], {}
-        for row in rows:
-            await self.node.wait_resume()
-            if self.stopped():
-                return
-            try:
-                found = await self._fetch(row)
-            except Exception as exc:
-                if self.stopped():
-                    return
-                code = user_problem(exc)
-                logger.warning("Download for upload failed ({})", code)
-                if code == "flood_wait":
-                    await self._cool_down()
-                found, failed[row.id] = False, code
-            if self.stopped():
-                return
-            if found:
-                ready.append(row)
-            elif found is None:
-                self.node.stat_forward(ForwardStatus.SkipForward)
-                self.settle(row.id, True)
-            else:
-                failed.setdefault(row.id, "download_failed")
-        if not REFUSED.issuperset(failed.values()) and ("flood_wait" in failed.values() or not self._last_try(key)):
-            # Keep the album together while another attempt may complete it.
-            failed.update((row.id, "download_failed") for row in ready)
-            ready = []
-        for mid, code in failed.items():
-            self.settle(mid, False, code)
-        for group in families(ready):
-            await self._send(group, "upload" if group[0].media else "copy")
-
-
 async def forward_range(
     client: RustUserClient, app: Application, node: TaskNode, source: Chat, mode: str
 ) -> None:
@@ -425,7 +420,7 @@ async def forward_range(
 
 async def run_upload_history(
     client: RustUserClient, app: Application, node: TaskNode, rule: ChatDownloadConfig,
-    download: Callable, save_text: Callable, skip: Collection[int] = (),
+    skip: Collection[int] = (),
 ) -> None:
     """Continue one configured route from its saved position."""
     if node.bot:
@@ -438,9 +433,8 @@ async def run_upload_history(
     node.upload_user = client
     node.upload_telegram_chat_id = dest.id
     node.download_filter = rule.download_filter
-    scan = UploadScan(
-        client, app, node, configured_progress(client, node, rule, skip=skip),
-        download=download, save_text=save_text, skip=skip,
+    scan = DeliveryScan(
+        client, app, node, configured_progress(client, node, rule, skip=skip), mode="upload", skip=skip
     )
     if await scan.run() and (code := scan.problem()):
         raise Unfinished(code)

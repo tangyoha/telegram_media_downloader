@@ -715,13 +715,12 @@ class UserTests(IpcFixture):
                 await parse_link(self.client, malformed), (None, None, None)
             )
 
-    async def test_restricted_or_filtered_messages_are_never_reuploaded(self):
+    async def test_filtered_messages_are_never_reuploaded(self):
         e = await self.connected()
         self.attach_bot()
         node = TaskNode(SRC, upload_telegram_chat_id=DST)
         node.upload_user = self.client
         node.source_id = SRC
-        await self.forward(node, row(protected=True))
         self.app.filter_advertisement_list = ["fixture"]
         await self.forward(node, row())
         self.app.filter_advertisement_list = []

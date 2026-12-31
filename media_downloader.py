@@ -533,9 +533,6 @@ async def download_media(
                     message.filter_reason = "format"
                     return DownloadStatus.SkipDownload, None
                 reading_for_upload = bool(node.upload_telegram_chat_id)
-                if reading_for_upload and message.has_protected_content:
-                    # It may not be sent, so do not download it either.
-                    raise ValueError("content_protected")
                 await prepare_topic(client, app, node, message, reserve=True)
             file_name, temp_file_name, file_format = await _get_media_meta(
                 node.chat_id, message, _media, _type
@@ -765,7 +762,6 @@ async def download_chat_task(
             source = await client.configured_chat(node.chat_id, "source")
         if node.source_id is not None and source.id != node.source_id:
             raise ValueError("wrong_peer")
-        node.has_protected_content = source.has_protected_content
     node.source_id = source.id
     skip = app.skipped_ids(source, node.chat_id)
     if node.upload_telegram_chat_id:
@@ -776,8 +772,6 @@ async def download_chat_task(
             app,
             node,
             chat_download_config,
-            download_media,
-            save_msg_to_file,
             skip,
         )
     expression = chat_download_config.download_filter
@@ -929,6 +923,8 @@ async def _shutdown(client, control_tasks, workers, controller=None):
 
 def create_user_client():
     """Select the user account owner once. Startup failures never switch it."""
+    # Forwards need them too, but nothing can import this module: it runs as __main__.
+    app.download_media, app.save_text = download_media, save_msg_to_file
     return RustUserClient(app)
 
 

@@ -240,7 +240,7 @@ class TaskTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaisesRegex(WebError, "invalid_link"):
                 TaskRegistry._spec(request(link=link))
 
-    async def test_explicit_forward_consent_and_protected_sources(self):
+    async def test_explicit_forward_consent(self):
         for kind in ["forward", "listen"]:
             with self.assertRaisesRegex(WebError, "confirmation_required"):
                 await self.create(
@@ -251,26 +251,6 @@ class TaskTests(unittest.IsolatedAsyncioTestCase):
         for source in [777000]:
             j = await self.create(request(peer=source, msg=1))
             self.assertEqual(j.error, "invalid_delivery_peer")
-        original = self.client.configured_chat
-
-        async def protected(peer, role):
-            chat = await original(peer, role)
-            chat.has_protected_content = role == "source"
-            return chat
-
-        with patch.object(self.client, "configured_chat", side_effect=protected):
-            j = await self.create(
-                request(
-                    "forward",
-                    peer="minios_news",
-                    dest="archive",
-                    msg=10,
-                    confirm=True,
-                    mode="copy",
-                )
-            )
-            self.assertEqual(j.error, "content_protected")
-            self.assertNotIn("retry", j.snapshot()["actions"])
 
     async def test_listener_pause_cycle_read_failure_and_stop(self):
         spec = dict(peer="minios_news", dest="archive", confirm=True, mode="forward")

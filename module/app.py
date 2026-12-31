@@ -139,7 +139,6 @@ class TaskNode:
         reply_message_id: int = 0,
         replay_message: str = None,
         upload_telegram_chat_id: Union[int, str] = None,
-        has_protected_content: bool = False,
         download_filter: str = None,
         limit: int = 0,
         start_offset_id: int = 0,
@@ -159,7 +158,6 @@ class TaskNode:
         self.reply_message = replay_message
         # The message a result answers when there is no progress reply to edit.
         self.request_message_id = 0
-        self.has_protected_content = has_protected_content
         self.download_filter = download_filter
         self.limit = limit
         self.start_offset_id = start_offset_id

@@ -66,8 +66,7 @@ def album_caption(
     texts = {other: text for other, text in (saved or {}).items() if text and other not in album}
     texts |= {
         m.id: m.caption for m in album.values()
-        if m.caption and (row is None or album_key(m) == album_key(row))
-        and (not forwarding or not m.has_protected_content) and eligible(node, m)
+        if m.caption and (row is None or album_key(m) == album_key(row)) and eligible(node, m)
     }
     if not texts and saved and not any(m.edit_timestamp for m in album.values()):
         # Without an edit nobody removed a caption, so its source is gone and only lent it.
@@ -322,8 +321,8 @@ class Scan:
     def _entry(self, row: UserMessage) -> Pending:
         if not self.grouped or not row.media_group_id:
             return Pending(row.id)
-        usable = eligible(self.node, row) and not (self.forwarding and row.has_protected_content)
-        return Pending(row.id, "{}/{}".format(*album_key(row)), row.caption or "" if usable else "")
+        caption = row.caption or "" if eligible(self.node, row) else ""
+        return Pending(row.id, "{}/{}".format(*album_key(row)), caption)
 
     def _list(self, rows: Collection[UserMessage], following: int | None = None) -> set[int]:
         """Record rows before working on them. Return those that still need work."""
