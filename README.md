@@ -23,7 +23,7 @@ Paste a Telegram message link into the web app to save photos, videos and files.
 
 **[Windows](#windows) · [Docker](#docker) · [Linux and macOS](#linux-and-macos) · [Source](#from-source) · [First download](#first-download) · [Upgrade to 3.0](https://github.com/tangyoha/telegram_media_downloader/wiki/Upgrade-3.0-EN) · [Guides](https://github.com/tangyoha/telegram_media_downloader/wiki/Home)**
 
-> [Download 3.0.4](https://github.com/tangyoha/telegram_media_downloader/releases/tag/v3.0.4) for Windows, Linux and macOS or [install with Docker](#docker). New installations create their own configuration on first launch.
+> [Download 3.0.5](https://github.com/tangyoha/telegram_media_downloader/releases/tag/v3.0.5) for Windows, Linux and macOS or [install with Docker](#docker). New installations create their own configuration on first launch.
 
 <table>
   <tr>
@@ -49,7 +49,7 @@ Pick one option for a fresh install. Access is local by default. The Windows des
 
 ### Windows
 
-Download the [Windows x64 ZIP](https://github.com/tangyoha/telegram_media_downloader/releases/download/v3.0.4/telegram-media-downloader-3.0.4-windows-x64.zip), verify it and extract the entire archive to a writable folder. Double-click **`tdl.exe`** and keep its console open.
+Download the [Windows x64 ZIP](https://github.com/tangyoha/telegram_media_downloader/releases/download/v3.0.5/telegram-media-downloader-3.0.5-windows-x64.zip), verify it and extract the entire archive to a writable folder. Double-click **`tdl.exe`** and keep its console open.
 
 - **Fresh installs** open a setup page in your browser. Enter a web password of at least 8 characters twice. Choose **Save and continue** to go straight to Telegram setup. Use a separate password for Telegram two-step verification.
 - **Interrupted setup** can be resumed by restarting `tdl.exe`. The setup link expires after 10 minutes. If the browser cannot open automatically, use the address and configuration path printed in the console to unlock with the temporary password. You can change it in Settings and restart to apply the change.
@@ -60,10 +60,10 @@ Download the [Windows x64 ZIP](https://github.com/tangyoha/telegram_media_downlo
 <details>
 <summary>Verify the ZIP with SHA256SUMS in PowerShell</summary>
 
-Save [SHA256SUMS](https://github.com/tangyoha/telegram_media_downloader/releases/download/v3.0.4/SHA256SUMS) beside the ZIP and run this before extracting.
+Save [SHA256SUMS](https://github.com/tangyoha/telegram_media_downloader/releases/download/v3.0.5/SHA256SUMS) beside the ZIP and run this before extracting.
 
 ```powershell
-$zip = 'telegram-media-downloader-3.0.4-windows-x64.zip'
+$zip = 'telegram-media-downloader-3.0.5-windows-x64.zip'
 $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash
 $entry = @(Get-Content -LiteralPath .\SHA256SUMS | Where-Object { $_.EndsWith("  $zip") })
 if ($entry.Count -eq 1 -and $entry[0] -eq "$hash  $zip") { 'SHA-256 OK' } else { throw 'SHA-256 mismatch' }
@@ -73,17 +73,17 @@ if ($entry.Count -eq 1 -and $entry[0] -eq "$hash  $zip") { 'SHA-256 OK' } else {
 
 ### Linux and macOS
 
-The archives include Python and the Rust worker. Choose your package below and download [SHA256SUMS](https://github.com/tangyoha/telegram_media_downloader/releases/download/v3.0.4/SHA256SUMS). [Check your architecture and installation steps](https://github.com/tangyoha/telegram_media_downloader/wiki/Native-Packages-EN)
+The archives include Python and the Rust worker. Choose your package below and download [SHA256SUMS](https://github.com/tangyoha/telegram_media_downloader/releases/download/v3.0.5/SHA256SUMS). [Check your architecture and installation steps](https://github.com/tangyoha/telegram_media_downloader/wiki/Native-Packages-EN)
 
 | System | x64 (Intel or AMD) | ARM64 |
 | --- | --- | --- |
-| Linux, glibc 2.28+ | [linux-x64.tar.gz](https://github.com/tangyoha/telegram_media_downloader/releases/download/v3.0.4/telegram-media-downloader-3.0.4-linux-x64.tar.gz) | [linux-arm64.tar.gz](https://github.com/tangyoha/telegram_media_downloader/releases/download/v3.0.4/telegram-media-downloader-3.0.4-linux-arm64.tar.gz) |
-| macOS | [macos-x64.tar.gz](https://github.com/tangyoha/telegram_media_downloader/releases/download/v3.0.4/telegram-media-downloader-3.0.4-macos-x64.tar.gz) | [macos-arm64.tar.gz](https://github.com/tangyoha/telegram_media_downloader/releases/download/v3.0.4/telegram-media-downloader-3.0.4-macos-arm64.tar.gz) (Apple Silicon) |
+| Linux, glibc 2.28+ | [linux-x64.tar.gz](https://github.com/tangyoha/telegram_media_downloader/releases/download/v3.0.5/telegram-media-downloader-3.0.5-linux-x64.tar.gz) | [linux-arm64.tar.gz](https://github.com/tangyoha/telegram_media_downloader/releases/download/v3.0.5/telegram-media-downloader-3.0.5-linux-arm64.tar.gz) |
+| macOS | [macos-x64.tar.gz](https://github.com/tangyoha/telegram_media_downloader/releases/download/v3.0.5/telegram-media-downloader-3.0.5-macos-x64.tar.gz) | [macos-arm64.tar.gz](https://github.com/tangyoha/telegram_media_downloader/releases/download/v3.0.5/telegram-media-downloader-3.0.5-macos-arm64.tar.gz) (Apple Silicon) |
 
 macOS archives have no Apple Developer ID signature or notarization. In a new writable directory, set `archive` to the actual filename.
 
 ```sh
-archive='telegram-media-downloader-3.0.4-linux-x64.tar.gz'
+archive='telegram-media-downloader-3.0.5-linux-x64.tar.gz'
 if command -v sha256sum >/dev/null; then
   sha256sum "$archive"
 else
@@ -101,7 +101,7 @@ Open the URL printed in the terminal. Find `web_login_secret` in `tdl/config.yam
 
 ### Docker
 
-For a new installation, save the [quick setup file](https://raw.githubusercontent.com/tangyoha/telegram_media_downloader/v3.0.4/docker/quick.yaml) as `docker-compose.yaml` in an **empty directory**. Use Docker Compose v2 to pull the 3.0.4 image. For an existing deployment, [follow the upgrade guide](https://github.com/tangyoha/telegram_media_downloader/wiki/Upgrade-3.0-EN#docker).
+For a new installation, save the [quick setup file](https://raw.githubusercontent.com/tangyoha/telegram_media_downloader/v3.0.5/docker/quick.yaml) as `docker-compose.yaml` in an **empty directory**. Use Docker Compose v2 to pull the 3.0.5 image. For an existing deployment, [follow the upgrade guide](https://github.com/tangyoha/telegram_media_downloader/wiki/Upgrade-3.0-EN#docker).
 
 ```sh
 docker compose pull
