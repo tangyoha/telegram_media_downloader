@@ -264,6 +264,11 @@ class Scan:
         """Wait for the workers that still download files of this round."""
         while self._open and not self.stopped():
             await asyncio.sleep(0.05)
+        if self._ahead:
+            # After a restart only the saved position tells that these are finished.
+            known = self._ahead | self.skip | {row.mid for row in self.progress.pending()}
+            end = max(self._ahead) + 1
+            self._list((), next((mid for mid in range(self.progress.next, end) if mid not in known), end))
         self._save()
 
     async def _end_round(self) -> None:

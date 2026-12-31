@@ -103,7 +103,7 @@ export function ProxyDialog({ value, save, close, full, busy, error, conflict, c
       kind="quick-proxy"
       actions={
         <>
-          <button className="btn link to-full" onClick={() => full(p)}>
+          <button className="btn link to-full" disabled={busy} onClick={() => full(p)}>
             <Settings size={16} />
             {t('proxy.all')}
             <ChevronRight size={15} />
@@ -117,14 +117,16 @@ export function ProxyDialog({ value, save, close, full, busy, error, conflict, c
         </>
       }
     >
-      <ProxyForm
-        value={p}
-        change={(v) => {
-          clearError();
-          set(v);
-        }}
-        attempted={attempted}
-      />
+      <fieldset className="proxy-fields" disabled={busy}>
+        <ProxyForm
+          value={p}
+          change={(v) => {
+            clearError();
+            set(v);
+          }}
+          attempted={attempted}
+        />
+      </fieldset>
       <ErrorLine>{error || (attempted && proxyIssue(p))}</ErrorLine>
       {conflict && (
         <button className="btn link small" disabled={busy} onClick={reload}>
