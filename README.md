@@ -194,6 +194,8 @@ An rclone dry run does not count as a successful upload. The app skips existing 
 
 Choose **Entire channel or group** in the new download dialog and enter a forum group. Search topics by name or ID and select across pages. Enter `2026` to match titles containing those digits as well as topic ID 2026. Enter `#2026` to look up the ID alone. All topics are included by default. Combine a selection with other download filters. If Telegram cannot list topics, enter IDs manually. Single messages use their source topic.
 
+When a task is limited to certain topics, only their messages are read, so the counts and `limit` leave out the rest of the group. The whole group is still read when the filter may match other topics, as with `topic_id != 42` or `topic_id == 42 or file_size > 1GB`, and when only a few messages are new.
+
 Each Web download keeps the directory order and topic naming mode confirmed at creation, even if you later change the defaults. Enable topic folders for one task, or change the default layout in settings. Topic folders are off by default. This example produces paths such as `Photography/Landscapes (42)/2026_12/`. Ordinary channels skip the topic level.
 
 ```yaml

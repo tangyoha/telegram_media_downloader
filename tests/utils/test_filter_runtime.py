@@ -30,6 +30,22 @@ class FilterRuntimeTests(unittest.TestCase):
                 self.assertEqual(self.rules.exec(rule), not failed_clause)
                 self.assertEqual(self.rules.filter.failed_clause, failed_clause)
 
+    def test_topics_are_only_narrowed_when_no_other_can_match(self) -> None:
+        for rule, topics in (
+            ("topic_id == 5", {5}),
+            ("(topic_id == 5 or message_thread_id == 7) and file_size > 1GB", {5, 7}),
+            ("topic_id == 5 and message_date >= 2024-01-02 03:04:05", {5}),
+            ("topic_id == 5 or file_size > 1GB", set()),
+            ("topic_id != 5", set()),
+            ("topic_id >= 5 and topic_id <= 7", set()),
+            ("topic_id == 3 or topic_id / 2 == 5", set()),
+            ("topic_id == 5 == file_size > 1", set()),
+            ("file_size > 1", set()),
+            ("", set()),
+        ):
+            with self.subTest(rule=rule):
+                self.assertEqual(self.rules.topics(rule), topics)
+
     def test_short_circuit_skips_nested_matches_and_resumes_at_next_operator(
         self,
     ) -> None:
