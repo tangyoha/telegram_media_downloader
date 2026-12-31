@@ -350,9 +350,13 @@ class Scan:
             if rows:
                 self.count += len(rows)
                 pages.append((rows, self._list(rows, following or rows[-1].id + 1), following is None))
+            elif following:
+                self._list((), following)
 
+        topic = node.source_topic_id
+        topics = {topic} if topic is not None else self.app.download_filter.topics(node.download_filter)
         async for _ in self.client.history(
-            self.source, cursor=self.progress.next, end=end, limit=left, ascending=True, observe=observe
+            self.source, cursor=self.progress.next, end=end, limit=left, ascending=True, observe=observe, topics=topics
         ):
             while pages:
                 await self._page(*pages.popleft(), held)

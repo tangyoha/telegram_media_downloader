@@ -152,7 +152,7 @@ Open **Filtered out** in task details to search by reason, filename or message I
 
 With web management enabled, `sessions/user-v2.db` stores download history per account. Results include the message ID, date, topic, filename, relative path, size, outcome and filter conditions. With `hide_file_name` enabled, new entries omit filenames and paths. The UI hides both fields in prior results. Original text is fetched from Telegram on demand and may become unavailable. History expires 30 days after the last update. Clearing an inactive task in download history leaves files and progress intact.
 
-With the v3.0.3 engine, keep the hidden `.tdl-meta/` directory at the download root when backing up files. It stores new `.sha256` receipts. Existing `.owner` files are left untouched. Leave older receipts and partial downloads beside the media. Older engines cannot read `.tdl-meta/`. Before downgrading, stop the app and copy each matching receipt back beside its media file under the original name.
+Since v3.0.5, the checksum of each new file is kept in `receipts.db` in the engine profile, and no more `.sha256` files are added to the download folder. The receipts already in `.tdl-meta/` at the download root or beside the media stay valid and are never changed. Leave them in place, together with partial downloads. Stop the app before a backup and keep both the engine profile and the download folder. After going back to v3.0.4, no file is lost, but the older engine does not know the new checksums. Downloading the same files again then fails instead of skipping them.
 
 Progress and unfinished messages are kept in `sessions/user-v2.db`. Each page of messages is recorded before any work on it, and a message is removed once it is finished. Whatever was interrupted, failed to download or was refused stays there while other messages continue. A failure is tried twice more in the same run and then left for the next one. Listeners keep trying on later polls. Filters are applied when a message is handled, so retries follow the current rule.
 
@@ -193,6 +193,8 @@ An rclone dry run does not count as a successful upload. The app skips existing 
 ### Forum topic selection and archiving
 
 Choose **Entire channel or group** in the new download dialog and enter a forum group. Search topics by name or ID and select across pages. Enter `2026` to match titles containing those digits as well as topic ID 2026. Enter `#2026` to look up the ID alone. All topics are included by default. Combine a selection with other download filters. If Telegram cannot list topics, enter IDs manually. Single messages use their source topic.
+
+When a task is limited to certain topics, only their messages are read, so the counts and `limit` leave out the rest of the group. The whole group is still read when the filter may match other topics, as with `topic_id != 42` or `topic_id == 42 or file_size > 1GB`, and when only a few messages are new.
 
 Each Web download keeps the directory order and topic naming mode confirmed at creation, even if you later change the defaults. Enable topic folders for one task, or change the default layout in settings. Topic folders are off by default. This example produces paths such as `Photography/Landscapes (42)/2026_12/`. Ordinary channels skip the topic level.
 

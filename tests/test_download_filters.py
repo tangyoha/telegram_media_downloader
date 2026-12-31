@@ -526,6 +526,7 @@ class WebFilterTests(IpcFixture):
         archive = dict(mode="both", order=["chat_title", "topic", "media_type"])
         job = await self.produce(
             range="channel",
+            msg=101,
             confirm=True,
             archive=archive,
             filter="(topic_id == 42 || topic_id == 19) && media_type == 'video'",

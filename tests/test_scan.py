@@ -23,6 +23,7 @@ from module.progress import Progress, configured_progress
 from module.web_listeners import WebListeners
 from module.web_tasks import TaskRegistry
 from tests.scan_world import DST, ROUTES, SRC, Killed, ScanWorld, photo, row, settings, single
+from tests.test_topics import forum_row
 
 
 def on(*names, rows=(), **options):
@@ -83,6 +84,38 @@ class SharedRules(ScanWorld):
             pass
         await finish(route)
         self.assertCountEqual(route.got(), [38, 39, 40])
+
+    @on("download", "upload", "bot", download_filter="(topic_id == 2 or topic_id == 3) and caption == 'allow'", rows=[
+        # The first page of topic 2 ends within an album of topic 3.
+        forum_row(319, 3, kind="photo", group_id="7", text="") if i == 319
+        else forum_row(321, 3, kind="photo", group_id="7", text="allow") if i == 321
+        else forum_row(i, 4 if i % 10 else 2, kind="photo", text="allow" if i in (10, 350) else "")
+        for i in range(8, 351)
+    ])
+    async def test_only_the_selected_topics_are_read(self, route):
+        self.world.fail_page = 4
+        try:
+            await route.turn()
+        except TimeoutError:
+            pass
+        await finish(route)
+        self.assertEqual(route.got(), [10, 319, 321, 350])
+        # The last few are read with the whole group.
+        self.assertEqual([mid for mid in self.world.read if mid < 280 and mid % 10], [])
+        if self.world.sent:
+            self.assertIn([319, 321], self.world.sent)
+
+    @on("upload", download_filter="(topic_id == 2 or topic_id == 3) and caption == 'allow'", rows=[
+        forum_row(8, 2, kind="photo", text="allow"), *(forum_row(i, 3, kind="photo") for i in range(9, 80))
+    ])
+    async def test_message_in_a_topic_that_was_already_read_is_found_next_time(self, route):
+        def arrive(ids):
+            self.world.before = lambda ids: None
+            self.world.rows += [forum_row(i, i - 78, kind="photo", text="allow") for i in (80, 81)]
+
+        self.world.before = arrive
+        await finish(route)
+        self.assertEqual(route.got(), [8, 80, 81])
 
     @on("download", *SAVED, rows=[photo(8), photo(9), single(10), single(11)])
     async def test_message_read_once_is_never_forgotten(self, route):

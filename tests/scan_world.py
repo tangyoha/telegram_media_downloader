@@ -39,6 +39,7 @@ class World:
 
     def __init__(self) -> None:
         self.rows: list[dict] = []
+        self.read: list[int] = []
         # Overrides of one kind of read. None means: answer from rows.
         self.album: Callable[[int], object] | None = None
         self.by_id: list[dict] | None = None
@@ -94,10 +95,19 @@ class PagedEngine(Engine):
         world.pages += 1
         if world.fail_page == world.pages:
             raise TimeoutError
-        rows = [m for m in world.rows if m["id"] >= page["cursor"] and (not page["end"] or m["id"] <= page["end"])]
+        rows = [
+            m for m in world.rows
+            if m["id"] >= page["cursor"]
+            and (not page["end"] or m["id"] <= page["end"])
+            and ("topic" not in page or m.get("topic_id") == page["topic"])
+        ]
+        if not page["ascending"]:
+            rows.reverse()
         items = rows[: page["limit"]]
         more = len(rows) > len(items)
-        return dict(items=items, next_cursor=items[-1]["id"] + 1 if more else None)
+        if page["ascending"]:
+            world.read += [m["id"] for m in items]
+        return dict(items=items, next_cursor=items[-1]["id"] + page["ascending"] if more else None)
 
     async def read_album(self, chat: int, mid: int) -> list[dict]:
         result = self.world.album(mid) if self.world.album else None

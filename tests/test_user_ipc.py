@@ -143,7 +143,7 @@ class Engine:
         self.status = AsyncMock(
             return_value=dict(
                 engine="desktop-download",
-                engine_version="0.7.4",
+                engine_version="0.7.5",
                 network_part_size=128 * 1024,
                 schedule=schedule,
             )
@@ -174,13 +174,14 @@ class Engine:
         item = self.lookup_ids(key, [mid])[0]
         return [msg for msg in self.content if msg.get("group_id") == item["group_id"]]
 
-    async def history(self, key, cursor, end, ascending, limit, observe=None):
+    async def history(self, key, cursor=0, end=0, ascending=True, limit=0, topic=None, observe=None):
         self.cursors.append((key, cursor, end, ascending, limit))
         rows = [
             m
             for m in self.content
             if (not cursor or (m["id"] >= cursor if ascending else m["id"] < cursor))
             and (not end or m["id"] <= end)
+            and topic in (None, m["topic_id"])
         ]
         page = (rows if ascending else rows[::-1])[: limit or None]
         if observe is not None:

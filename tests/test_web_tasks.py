@@ -13,6 +13,7 @@ import uuid
 import media_downloader as md
 from module.app import Application, TaskNode, DownloadStatus, TaskType
 from module.download_stat import DownloadProgress, update_download_status
+from module.filter import Filter
 from module.web_login import WebError
 from module.web_tasks import TaskRegistry
 from module.web_transfers import WebTransfers, wait_for_transfer
@@ -28,7 +29,9 @@ class TaskTests(unittest.IsolatedAsyncioTestCase):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.client = Client(root)
         self.addCleanup(self.client.journal.close)
-        self.app = self.client.app = NS(is_running=True, skipped_ids=lambda *peers: set())
+        self.app = self.client.app = NS(
+            is_running=True, skipped_ids=lambda *peers: set(), download_filter=Filter()
+        )
         self.registry = TaskRegistry(self.app, self.client, enqueue, None)
         self.addAsyncCleanup(self.registry.close)
 
