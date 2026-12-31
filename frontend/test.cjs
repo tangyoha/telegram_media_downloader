@@ -216,6 +216,8 @@ async function test() {
     );
     await btn('保存');
     await page.locator('.proxy-fields:disabled').waitFor();
+    // Browsers close a dialog by themselves when a second Escape follows a refused one.
+    await page.keyboard.press('Escape');
     await page.keyboard.press('Escape');
     for (const name of ['全部设置', '取消'])
       assert.ok(await page.getByRole('button', { name, exact: true }).isDisabled());
