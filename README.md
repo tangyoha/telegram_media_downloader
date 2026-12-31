@@ -207,7 +207,7 @@ topic_folder_format: title_id
 
 - Use `title_id` for title and ID, `title` for title alone with an ID on collision, or `id` for `Topic_42`. Missing titles fall back to the ID.
 - In YAML, use `date_format: "%Y/%m"` for separate year and month folders. A date path with a drive, a root or a `..` component falls back to `%Y_%m`, so files stay in their download folder.
-- Set `use_message_time: true` in YAML to use the time of the Telegram post as the modification time of new files, instead of the download time. Posts forwarded to the Bot use the original time. Existing files keep theirs.
+- Set `use_message_time: true` in YAML to use the time of the Telegram post as the modification time of new files, instead of the download time. Posts forwarded to the Bot use the original time. Existing files keep theirs. You can also switch this on in web settings under Downloads & filters.
 - Filtered messages do not reserve folders. The journal remembers the first assigned folder per account, group, topic and naming mode. Renamed topics reuse their folder. Changing mode or layout leaves existing files in place.
 - Folder names are checked across modes within each account and group, so two topics never share a folder.
 - Select a topic in task details to inspect its results. Paths for filtered or failed items are projections. Clearing history preserves files and folder assignments.
@@ -222,7 +222,7 @@ topic_folder_format: title_id
 | Configure a proxy, enable remote access or troubleshoot HTTP 403 | [Networking](https://github.com/tangyoha/telegram_media_downloader/wiki/Network-EN) |
 | Migrate or resume interrupted tasks | [Upgrade to 3.0](https://github.com/tangyoha/telegram_media_downloader/wiki/Upgrade-3.0-EN) · [Recovery](https://github.com/tangyoha/telegram_media_downloader/wiki/Recovery-EN) |
 
-**Bot download notifications.** Set `bot_download_notifications: final` at the top level of `config.yaml` and restart to receive one result reply after each attachment, link or `/download` request finishes. The default `progress` mode replies first and keeps updating that message. If the reply cannot be sent, the download still starts. Telegram rate limits can delay or prevent notifications. The results stay available on the Web page.
+**Bot download notifications.** Set `bot_download_notifications: final` at the top level of `config.yaml` and restart to receive one result reply after each attachment, link or `/download` request finishes. The default `progress` mode replies first and keeps updating that message. If the reply cannot be sent, the download still starts. Telegram rate limits can delay or prevent notifications. The results stay available on the Web page. You can also switch this on in web settings under Bot & forwarding.
 
 ## FAQ
 
