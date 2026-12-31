@@ -506,7 +506,6 @@ class TaskRegistry:
             if job.recovered and job.expression:
                 self._filter(job.expression)
             n.source_id = src.id
-            n.has_protected_content = src.has_protected_content
             job.channel = src.title or src.username or str(src.id)
             await n.wait_resume()
             if stopped():

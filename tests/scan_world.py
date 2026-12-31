@@ -44,6 +44,7 @@ class World:
         self.album: Callable[[int], object] | None = None
         self.by_id: list[dict] | None = None
         self.sent: list[list[int]] = []
+        self.modes: list[str] = []
         self.downloads: list[int] = []
         self.targets: set[int] = set()
         # The worker retains status across a client restart, never the send body.
@@ -174,6 +175,7 @@ class PagedEngine(Engine):
             raise
         status.update(state="armed", started=True)
         self.world.sent.append(ids)
+        self.world.modes.append(job["mode"])
         self.world.targets.add(int(job["target"]))
         try:
             self.world.after(ids)

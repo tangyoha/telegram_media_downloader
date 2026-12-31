@@ -283,20 +283,6 @@ class TopicCommands(IpcFixture):
         self.assertEqual(await self.queued(md.download_all_chat(self.client)), [78])
         self.e.deliver.assert_not_awaited()
 
-    async def test_protected_caption_never_selects_an_outbound_member(self):
-        self.e.content = [
-            forum_row(77, 41, text="other", group_id="928", protected=True),
-            forum_row(78, 41, text="", group_id="928"),
-        ]
-        await bot.forward_messages(
-            self.bot,
-            self.command(
-                "/forward https://t.me/source/41/78 https://t.me/target 78 78 caption == 'other'"
-            ),
-        )
-        self.e.album.assert_awaited_once_with(SRC, 78)
-        self.e.deliver.assert_not_awaited()
-
     async def test_lookup_failure_does_not_discard_an_album_retry(self):
         self.rule(last_read_message_id=12, download_filter="caption == 'hello'")
         self.app.assign_app_data({"chat": [{"chat_id": "source", "ids_to_retry": [11]}]})

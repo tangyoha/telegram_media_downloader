@@ -24,6 +24,7 @@ from module.web_listeners import WebListeners
 from module.web_tasks import TaskRegistry
 from tests.scan_world import DST, ROUTES, SRC, Killed, ScanWorld, photo, row, settings, single
 from tests.test_topics import forum_row
+from tests.test_user_ipc import Engine
 
 
 def on(*names, rows=(), **options):
@@ -36,6 +37,7 @@ def on(*names, rows=(), **options):
                     await self.asyncSetUp()
                     self.world.rows = list(rows)
                     route = ROUTES[name](self, **options)
+                    route.name = name
                     await route.begin()
                     await test(self, route)
 
@@ -212,15 +214,23 @@ class SharedRules(ScanWorld):
             await finish(route)
         self.assertEqual(route.got(), [*range(8, 116 if route.persistent else 100)])
 
-    @on("upload", rows=[photo(8, protected=True), photo(9), row(10, None, protected=True),
-        row(11, "document", protected=True)])
-    async def test_protected_messages_are_not_downloaded_for_an_upload(self, route):
-        self.app.enable_download_txt = True
-        self.app.media_types = ["photo"]
-        await route.turn()
-        self.assertEqual((self.world.downloads, self.world.sent), ([9], [[9]]))
-        self.assertEqual(list(self.root.rglob("10.txt")), [])
-        self.assertEqual(self.pending(), [8, 10])
+    @on(*SAVED, "manual", rows=[photo(8, protected=True), photo(9, protected=True), single(10),
+        row(11, None, protected=True), row(12, "document", protected=True)])
+    async def test_source_that_forbids_forwarding_is_downloaded_and_sent_as_new_messages(self, route):
+        resolve = Engine.resolve
+
+        def protected(engine, key, linked=False):
+            return {**resolve(engine, key, linked), "protected": key in ("source", SRC)}
+
+        with patch.object(Engine, "resolve", protected):
+            await route.restart()
+            self.app.media_types = ["photo"]
+            await finish(route)
+        own = route.name == "upload"
+        self.assertEqual(self.world.sent, [[8, 9], [10], [11]])
+        self.assertEqual(self.world.modes, ["upload", "upload" if own else "copy", "copy"])
+        self.assertEqual(self.world.downloads, [8, 9, 10] if own else [8, 9])
+        self.assertEqual(self.pending(), [])
 
     @on(*SAVED, "manual", rows=[single(8), photo(9), photo(10), single(11)])
     async def test_failures_do_not_block_later_messages(self, route):
