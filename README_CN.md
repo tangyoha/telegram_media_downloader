@@ -23,7 +23,7 @@
 
 **[Windows](#windows) · [Docker](#docker) · [Linux 和 macOS](#linux-和-macos) · [源码](#源码运行) · [第一次下载](#第一次下载) · [升级到 3.0](https://github.com/tangyoha/telegram_media_downloader/wiki/Upgrade-3.0) · [中文教程](https://github.com/tangyoha/telegram_media_downloader/wiki/Home)**
 
-> [下载 3.0.4](https://github.com/tangyoha/telegram_media_downloader/releases/tag/v3.0.4)（Windows、Linux、macOS）或[使用 Docker 部署](#docker)。全新安装首次启动会自动生成配置。
+> [下载 3.0.5](https://github.com/tangyoha/telegram_media_downloader/releases/tag/v3.0.5)（Windows、Linux、macOS）或[使用 Docker 部署](#docker)。全新安装首次启动会自动生成配置。
 
 <table>
   <tr>
@@ -49,7 +49,7 @@
 
 ### Windows
 
-下载 [Windows x64 ZIP](https://github.com/tangyoha/telegram_media_downloader/releases/download/v3.0.4/telegram-media-downloader-3.0.4-windows-x64.zip)，校验后完整解压到可写目录，双击 **`tdl.exe`**，保持终端窗口开启。
+下载 [Windows x64 ZIP](https://github.com/tangyoha/telegram_media_downloader/releases/download/v3.0.5/telegram-media-downloader-3.0.5-windows-x64.zip)，校验后完整解压到可写目录，双击 **`tdl.exe`**，保持终端窗口开启。
 
 - **全新安装**：在自动打开的页面输入两遍管理密码（至少 8 个字符），点击「保存并继续」进入 Telegram 配置。请单独设置管理密码，避免使用 Telegram 两步验证密码。
 - **中途关闭或链接失效**：首次设置链接有效期为 10 分钟。未完成设置时，关闭下载器并重新启动 `tdl.exe` 即可继续。若浏览器无法自动打开，可按终端显示的地址和配置文件路径，用临时密码解锁。解锁后可在设置中更改密码，重启生效。
@@ -60,10 +60,10 @@
 <details>
 <summary>用 PowerShell 和 SHA256SUMS 校验 ZIP</summary>
 
-将 [SHA256SUMS](https://github.com/tangyoha/telegram_media_downloader/releases/download/v3.0.4/SHA256SUMS) 与 ZIP 放在同一目录，运行以下命令。校验通过后再解压。
+将 [SHA256SUMS](https://github.com/tangyoha/telegram_media_downloader/releases/download/v3.0.5/SHA256SUMS) 与 ZIP 放在同一目录，运行以下命令。校验通过后再解压。
 
 ```powershell
-$zip = 'telegram-media-downloader-3.0.4-windows-x64.zip'
+$zip = 'telegram-media-downloader-3.0.5-windows-x64.zip'
 $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash
 $entry = @(Get-Content -LiteralPath .\SHA256SUMS | Where-Object { $_.EndsWith("  $zip") })
 if ($entry.Count -eq 1 -and $entry[0] -eq "$hash  $zip") { 'SHA-256 OK' } else { throw 'SHA-256 mismatch' }
@@ -73,17 +73,17 @@ if ($entry.Count -eq 1 -and $entry[0] -eq "$hash  $zip") { 'SHA-256 OK' } else {
 
 ### Linux 和 macOS
 
-独立包已内置 Python 和 Rust 引擎。选择下表中的安装包，同时下载 [SHA256SUMS](https://github.com/tangyoha/telegram_media_downloader/releases/download/v3.0.4/SHA256SUMS)。[查看架构和安装说明](https://github.com/tangyoha/telegram_media_downloader/wiki/Native-Packages)
+独立包已内置 Python 和 Rust 引擎。选择下表中的安装包，同时下载 [SHA256SUMS](https://github.com/tangyoha/telegram_media_downloader/releases/download/v3.0.5/SHA256SUMS)。[查看架构和安装说明](https://github.com/tangyoha/telegram_media_downloader/wiki/Native-Packages)
 
 | 系统 | x64（Intel 或 AMD） | ARM64 |
 | --- | --- | --- |
-| Linux，glibc 2.28 及以上 | [linux-x64.tar.gz](https://github.com/tangyoha/telegram_media_downloader/releases/download/v3.0.4/telegram-media-downloader-3.0.4-linux-x64.tar.gz) | [linux-arm64.tar.gz](https://github.com/tangyoha/telegram_media_downloader/releases/download/v3.0.4/telegram-media-downloader-3.0.4-linux-arm64.tar.gz) |
-| macOS | [macos-x64.tar.gz](https://github.com/tangyoha/telegram_media_downloader/releases/download/v3.0.4/telegram-media-downloader-3.0.4-macos-x64.tar.gz) | [macos-arm64.tar.gz](https://github.com/tangyoha/telegram_media_downloader/releases/download/v3.0.4/telegram-media-downloader-3.0.4-macos-arm64.tar.gz)（Apple Silicon） |
+| Linux，glibc 2.28 及以上 | [linux-x64.tar.gz](https://github.com/tangyoha/telegram_media_downloader/releases/download/v3.0.5/telegram-media-downloader-3.0.5-linux-x64.tar.gz) | [linux-arm64.tar.gz](https://github.com/tangyoha/telegram_media_downloader/releases/download/v3.0.5/telegram-media-downloader-3.0.5-linux-arm64.tar.gz) |
+| macOS | [macos-x64.tar.gz](https://github.com/tangyoha/telegram_media_downloader/releases/download/v3.0.5/telegram-media-downloader-3.0.5-macos-x64.tar.gz) | [macos-arm64.tar.gz](https://github.com/tangyoha/telegram_media_downloader/releases/download/v3.0.5/telegram-media-downloader-3.0.5-macos-arm64.tar.gz)（Apple Silicon） |
 
 macOS 包未经 Apple Developer ID 签名或公证。将两个文件放在新建的可写目录，把 `archive` 改成实际文件名。
 
 ```sh
-archive='telegram-media-downloader-3.0.4-linux-x64.tar.gz'
+archive='telegram-media-downloader-3.0.5-linux-x64.tar.gz'
 if command -v sha256sum >/dev/null; then
   sha256sum "$archive"
 else
@@ -101,7 +101,7 @@ tar -xzf "$archive" && cd tdl && ./tdl --check-runtime && ./tdl
 
 ### Docker
 
-新安装使用 Docker Compose v2。在**空目录**中将 [快速启动配置](https://raw.githubusercontent.com/tangyoha/telegram_media_downloader/v3.0.4/docker/quick.yaml) 另存为 `docker-compose.yaml`，再拉取 3.0.4 镜像。已有安装请先看[升级指南](https://github.com/tangyoha/telegram_media_downloader/wiki/Upgrade-3.0#docker)。
+新安装使用 Docker Compose v2。在**空目录**中将 [快速启动配置](https://raw.githubusercontent.com/tangyoha/telegram_media_downloader/v3.0.5/docker/quick.yaml) 另存为 `docker-compose.yaml`，再拉取 3.0.5 镜像。已有安装请先看[升级指南](https://github.com/tangyoha/telegram_media_downloader/wiki/Upgrade-3.0#docker)。
 
 ```sh
 docker compose pull
@@ -152,7 +152,7 @@ python3 -m venv .venv
 
 启用 Web 管理页后，下载历史按账号保存在 `sessions/user-v2.db`。明细包含消息 ID、时间、话题、文件名、相对路径、大小、结果和过滤条件。开启 `hide_file_name` 后，新记录不保存文件名和相对路径，旧记录也会隐藏这些字段。原文按需从 Telegram 读取，已删除或无权访问的消息可能无法查看。任务最后更新 30 天后自动清理，也可以在「下载历史」中手动清除已结束任务的明细。清除记录不影响文件和下载进度。
 
-v3.0.3 的引擎只把新的 `.sha256` 校验回执写入下载根目录的 `.tdl-meta/`，已有的 `.owner` 文件原样保留。备份时请保留这个隐藏目录，媒体旁的旧回执和未完成的下载也请保留在原处。旧引擎无法读取 `.tdl-meta/`。降级前请先停机，再把匹配的回执按原名复制回各自的媒体文件旁。
+从 v3.0.5 起，新文件的校验值保存在引擎授权目录的 `receipts.db` 中，下载目录里不再新增 `.sha256` 小文件。下载根目录的 `.tdl-meta/` 和媒体旁的旧回执继续有效，程序不会改动它们，请和未完成的下载一起保留在原处。备份时请先停机，并同时保留引擎授权目录和下载目录。登录失效后如果要换新的授权目录，请先把旧目录里的 `receipts.db` 复制过去，否则再次下载已有的文件会报错，不会自动跳过。退回 v3.0.4 后，旧引擎不认识新的校验值，文件不会丢，但重新下载同一批文件会报错，不会自动跳过。
 
 进度和没做完的消息保存在 `sessions/user-v2.db`。程序每读到一页消息，就先全部记下，处理完一条删掉一条。中途退出、下载失败或发送被拒的消息会留着，其他消息照常处理。失败的消息在本次运行中会再试两次，还不行就留到下次运行，监听则在后续轮询中继续重试。过滤条件在处理时才判断，重试也按当前的条件。
 
@@ -180,9 +180,11 @@ python -m tmd_grammers.reconcile sessions/user-v2.db
 
 每条配置按来源和目标分别记录进度。写上另一个目标就是一个新任务，从 `last_read_message_id` 开始，原任务没做完的消息不会发过去。停止监听会同时删除它的进度，重新添加后从最新消息开始。
 
-相册成员共用说明文字。下载时优先使用本条说明，其次是同一相册中最近的前一条，再往后找第一条。`caption` 和 `message_caption` 等效。为了在说明所在的消息读不到时仍能正确筛选，数据库会临时保存相册说明，处理完就删除，受保护内容的说明在转发时不保存。查询相册时看到的其他成员，只有在任务范围内才会处理。
+相册成员共用说明文字。下载时优先使用本条说明，其次是同一相册中最近的前一条，再往后找第一条。`caption` 和 `message_caption` 等效。为了在说明所在的消息读不到时仍能正确筛选，数据库会临时保存相册说明，处理完就删除。查询相册时看到的其他成员，只有在任务范围内才会处理。
 
-把 `chat_id` 从用户名改成同一聊天的数字 ID，会接着原来的进度。消息受保护，或目标不接受这类消息时，监听试三次后停下，重启后再试。
+来源禁止转发时，转发和监听会自动改为先下载，再作为新消息发送，不显示来源。这样比较慢，文件也会留在硬盘上。只发送下载设置里启用的媒体类型和格式，单个文件约 2 GB 以内，Telegram Premium 约 4 GB。阅后即焚的消息仍然不会转发。禁止转发是来源所有者的设置，请先确认你有权再次发布这些内容。
+
+把 `chat_id` 从用户名改成同一聊天的数字 ID，会接着原来的进度。目标不接受某类消息时，监听试三次后停下，重启后再试。
 
 从 v3.0.2 及更早版本升级时，每个聊天首次运行会从 `data.yaml` 导入一次 `ids_to_retry`，之后不再导入，也不再写入这个文件。想再次处理某些消息，可以随时在 `config.yaml` 对应聊天条目下写 `ids_to_retry: [消息ID]` 并重启。程序记下后会从文件中移除这一项，已经确认送达的消息不会重发。如果 `data.yaml` 损坏，还没运行过的聊天会停下，修复或删除它后即可继续。旧文件没有记录这些消息原本发往哪里，升级时请不要同时更换目标。升级和迁移前请备份 `config.yaml`、`data.yaml` 和 `sessions/user-v2.db`。
 
@@ -194,6 +196,8 @@ python -m tmd_grammers.reconcile sessions/user-v2.db
 
 在「新建任务」中选「整个频道或群组」，输入开启话题的群组。点击「下载话题」可搜索名称或 ID、跨页多选。输入 `2026` 会同时查找名称含有该数字的话题和 ID 为 2026 的话题，输入 `#2026` 只查 ID。默认下载全部话题，选择后还可以在「下载过滤器」中添加文件类型、大小等条件。话题列表暂时不可用时可以手填 ID。单条消息根据原消息识别所属话题。
 
+任务只限定了某些话题时，只读取这些话题的消息，计数和 `limit` 也不再包含群里的其他消息。过滤条件可能匹配其他话题时（例如 `topic_id != 42` 或 `topic_id == 42 or file_size > 1GB`），或者只有少量新消息时，仍会读取整个群组。
+
 「按话题归档」默认关闭。Web 新建下载使用提交时确认的目录顺序和话题命名方式，修改默认值不会改变已有任务。可以只为本次任务开启，或在设置里调整目录层级与命名。以下配置会生成类似 `自然影像馆/风光摄影 (42)/2026_12/` 的目录。普通频道自动跳过话题层。
 
 ```yaml
@@ -203,7 +207,7 @@ topic_folder_format: title_id
 
 - `title_id` 使用名称和 ID，`title` 仅使用名称，同名时追加 ID，`id` 使用 `Topic_42`。取不到名称时回退到 ID。
 - 在 YAML 中可用 `date_format: "%Y/%m"` 按年、月分层。如果日期路径含盘符、根路径或 `..` 目录，程序会改用 `%Y_%m`，让文件留在下载目录中。
-- 在 YAML 中设置 `use_message_time: true` 后，新下载的文件使用 Telegram 消息的时间作为修改时间，不再使用下载时间。转发给 Bot 的消息使用原帖时间。已有文件不变。
+- 在 YAML 中设置 `use_message_time: true` 后，新下载的文件使用 Telegram 消息的时间作为修改时间，不再使用下载时间。转发给 Bot 的消息使用原帖时间。已有文件不变。也可在网页设置的“下载与筛选”中开启。
 - 过滤掉的消息不占用目录名。首次下载确定的目录名按账号、群组、话题 ID 和命名方式保存在本地数据库。话题改名后复用原目录。切换命名方式或调整目录顺序不会搬动旧文件。
 - 同一账号、同一群内，不同命名方式也会检查重名，两个话题不会共用一个目录。
 - 在任务详情中点击话题可按结果查看消息。过滤和失败明细中的预计路径不代表文件存在。清除历史不删除文件或目录映射。
@@ -218,7 +222,7 @@ topic_folder_format: title_id
 | 配置代理、远程访问或排查 403 | [网络与代理](https://github.com/tangyoha/telegram_media_downloader/wiki/Network) |
 | 更新旧版、找回进度或恢复中断任务 | [升级到 3.0](https://github.com/tangyoha/telegram_media_downloader/wiki/Upgrade-3.0) · [恢复与排错](https://github.com/tangyoha/telegram_media_downloader/wiki/Recovery) |
 
-**Bot 下载通知**。在 `config.yaml` 顶层设置 `bot_download_notifications: final` 后重启，附件、消息链接和 `/download` 请求完成后各发送一次结果回复。默认的 `progress` 模式会先回复一条消息并持续更新进度，这条消息发不出去时文件照常下载。Telegram 限流可能导致通知延迟或无法送达，下载结果仍可在网页查看。
+**Bot 下载通知**。在 `config.yaml` 顶层设置 `bot_download_notifications: final` 后重启，附件、消息链接和 `/download` 请求完成后各发送一次结果回复。默认的 `progress` 模式会先回复一条消息并持续更新进度，这条消息发不出去时文件照常下载。Telegram 限流可能导致通知延迟或无法送达，下载结果仍可在网页查看。也可在网页设置的“Bot 与转发”中开启。
 
 ## 常见问题
 

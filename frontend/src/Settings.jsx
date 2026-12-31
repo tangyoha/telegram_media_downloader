@@ -334,6 +334,7 @@ export function SettingsBody({ page, s, update, hasError, signed, login, logout,
             </span>
           </div>
           <Toggle label={t('download.text')} description={t('download.textHint')} {...ctrl('txt')} />
+          <Toggle label={t('download.messageTime')} description={t('download.messageTimeHint')} {...ctrl('msgTime')} />
         </Section>
         <Section title={t('download.types')}>
           <div className="types-grid">
@@ -424,6 +425,7 @@ export function SettingsBody({ page, s, update, hasError, signed, login, logout,
                 {...bind('allow')}
               />
               <FilterField scope="bot" value={s.botFilter} onChange={(botFilter) => update({ botFilter })} />
+              <Toggle label={t('bot.final')} description={t('bot.finalHint')} {...ctrl('botFinal')} />
             </>
           )}
         </Section>

@@ -4,7 +4,7 @@ import os
 import re
 import sys
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Collection, Iterable
 from pathlib import Path
 
 from loguru import logger
@@ -306,9 +306,12 @@ class RustUserClient:
 
     async def history(
         self, chat_id, *, cursor=0, end=0, ascending=True, limit=0,
-        observe: PageObserver | None = None,
+        observe: PageObserver | None = None, topics: Collection[int] = (),
     ):
-        """Yield rows in order. observe gets each whole page before its first row."""
+        """Yield rows in order. observe gets each whole page before its first row.
+
+        With topics, the other messages of a forum are not read at all.
+        """
         # Resolve a mutable username once, and pin subsequent pages to its id.
         peer = await self._pin(chat_id)
 
@@ -327,11 +330,55 @@ class RustUserClient:
                 observe(list(page.values()), following)
 
             options["observe"] = received
+        if topics:
+            newest = [decode(row) async for row in self.engine.history(peer, ascending=False, limit=1)]
+            if not newest or newest[0].id < cursor:
+                return
+            last = min(newest[0].id, end or 2**31) if newest[0].chat.is_forum else 0
+            # The last few take fewer requests with the whole group than topic by topic.
+            if last - cursor > 32 * len(topics):
+                async for row in self._merged(topics, peer, cursor, last, limit, **options):
+                    yield page.get(row["id"]) or decode(row)
+                    if limit == 1:
+                        return
+                    limit -= bool(limit)
+                if last == end:
+                    return
+                cursor = last + 1
         async for row in self.engine.history(
             peer, cursor=cursor, end=end, ascending=ascending, limit=limit, **options
         ):
             # Reuse the observed object: later steps attach a caption and receipt.
             yield page.get(row["id"]) or decode(row)
+
+    async def _merged(self, topics, peer, cursor, end, limit, observe=lambda rows, following: None):
+        """Several topics up to a fixed message, in the order of the whole group."""
+        following = dict.fromkeys(topics, cursor)
+        waiting: list[dict] = []
+        while following:
+            # A message only counts as read when no other topic can still have an earlier one.
+            topic = min(following, key=following.__getitem__)
+            pages: list[int | None] = []
+            waiting += [row async for row in self.engine.history(
+                peer, cursor=following[topic], end=end, limit=32, topic=topic,
+                observe=lambda rows, position: pages.append(position),
+            )]
+            following[topic] = pages[-1]
+            if pages[-1] is None:
+                del following[topic]
+            reached = min(following.values(), default=end + 1)
+            waiting.sort(key=lambda row: row["id"])
+            rows = [row for row in waiting if row["id"] < reached]
+            if limit and len(rows) >= limit:
+                rows = rows[:limit]
+                reached = rows[-1]["id"] + 1
+                following.clear()
+            limit -= len(rows) if limit else 0
+            del waiting[:len(rows)]
+            if rows or not following:
+                observe(rows, reached)
+            for row in rows:
+                yield row
 
     async def get_media_group(self, chat_id, message_id):
         chat_id = await self._pin(chat_id)

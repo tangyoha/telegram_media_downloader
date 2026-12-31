@@ -39,10 +39,12 @@ class World:
 
     def __init__(self) -> None:
         self.rows: list[dict] = []
+        self.read: list[int] = []
         # Overrides of one kind of read. None means: answer from rows.
         self.album: Callable[[int], object] | None = None
         self.by_id: list[dict] | None = None
         self.sent: list[list[int]] = []
+        self.modes: list[str] = []
         self.downloads: list[int] = []
         self.targets: set[int] = set()
         # The worker retains status across a client restart, never the send body.
@@ -94,10 +96,19 @@ class PagedEngine(Engine):
         world.pages += 1
         if world.fail_page == world.pages:
             raise TimeoutError
-        rows = [m for m in world.rows if m["id"] >= page["cursor"] and (not page["end"] or m["id"] <= page["end"])]
+        rows = [
+            m for m in world.rows
+            if m["id"] >= page["cursor"]
+            and (not page["end"] or m["id"] <= page["end"])
+            and ("topic" not in page or m.get("topic_id") == page["topic"])
+        ]
+        if not page["ascending"]:
+            rows.reverse()
         items = rows[: page["limit"]]
         more = len(rows) > len(items)
-        return dict(items=items, next_cursor=items[-1]["id"] + 1 if more else None)
+        if page["ascending"]:
+            world.read += [m["id"] for m in items]
+        return dict(items=items, next_cursor=items[-1]["id"] + page["ascending"] if more else None)
 
     async def read_album(self, chat: int, mid: int) -> list[dict]:
         result = self.world.album(mid) if self.world.album else None
@@ -164,6 +175,7 @@ class PagedEngine(Engine):
             raise
         status.update(state="armed", started=True)
         self.world.sent.append(ids)
+        self.world.modes.append(job["mode"])
         self.world.targets.add(int(job["target"]))
         try:
             self.world.after(ids)
@@ -231,7 +243,7 @@ class Route:
 
 class ConfigRoute(Route):
     async def begin(self) -> None:
-        rule = {k: v for k, v in self.options.items() if k in ("download_filter", "skip_message_ids")}
+        rule = {k: v for k, v in self.options.items() if k in ("download_filter", "skip_message_ids", "limit")}
         self.test.rule(**{"end_message_id": 0, **self.target, **rule})
         self.test.app.update_config()
 

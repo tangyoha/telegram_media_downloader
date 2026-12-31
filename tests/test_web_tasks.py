@@ -13,6 +13,7 @@ import uuid
 import media_downloader as md
 from module.app import Application, TaskNode, DownloadStatus, TaskType
 from module.download_stat import DownloadProgress, update_download_status
+from module.filter import Filter
 from module.web_login import WebError
 from module.web_tasks import TaskRegistry
 from module.web_transfers import WebTransfers, wait_for_transfer
@@ -28,7 +29,9 @@ class TaskTests(unittest.IsolatedAsyncioTestCase):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.client = Client(root)
         self.addCleanup(self.client.journal.close)
-        self.app = self.client.app = NS(is_running=True, skipped_ids=lambda *peers: set())
+        self.app = self.client.app = NS(
+            is_running=True, skipped_ids=lambda *peers: set(), download_filter=Filter()
+        )
         self.registry = TaskRegistry(self.app, self.client, enqueue, None)
         self.addAsyncCleanup(self.registry.close)
 
@@ -237,7 +240,7 @@ class TaskTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaisesRegex(WebError, "invalid_link"):
                 TaskRegistry._spec(request(link=link))
 
-    async def test_explicit_forward_consent_and_protected_sources(self):
+    async def test_explicit_forward_consent(self):
         for kind in ["forward", "listen"]:
             with self.assertRaisesRegex(WebError, "confirmation_required"):
                 await self.create(
@@ -248,26 +251,6 @@ class TaskTests(unittest.IsolatedAsyncioTestCase):
         for source in [777000]:
             j = await self.create(request(peer=source, msg=1))
             self.assertEqual(j.error, "invalid_delivery_peer")
-        original = self.client.configured_chat
-
-        async def protected(peer, role):
-            chat = await original(peer, role)
-            chat.has_protected_content = role == "source"
-            return chat
-
-        with patch.object(self.client, "configured_chat", side_effect=protected):
-            j = await self.create(
-                request(
-                    "forward",
-                    peer="minios_news",
-                    dest="archive",
-                    msg=10,
-                    confirm=True,
-                    mode="copy",
-                )
-            )
-            self.assertEqual(j.error, "content_protected")
-            self.assertNotIn("retry", j.snapshot()["actions"])
 
     async def test_listener_pause_cycle_read_failure_and_stop(self):
         spec = dict(peer="minios_news", dest="archive", confirm=True, mode="forward")

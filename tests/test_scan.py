@@ -23,6 +23,8 @@ from module.progress import Progress, configured_progress
 from module.web_listeners import WebListeners
 from module.web_tasks import TaskRegistry
 from tests.scan_world import DST, ROUTES, SRC, Killed, ScanWorld, photo, row, settings, single
+from tests.test_topics import forum_row
+from tests.test_user_ipc import Engine
 
 
 def on(*names, rows=(), **options):
@@ -35,6 +37,7 @@ def on(*names, rows=(), **options):
                     await self.asyncSetUp()
                     self.world.rows = list(rows)
                     route = ROUTES[name](self, **options)
+                    route.name = name
                     await route.begin()
                     await test(self, route)
 
@@ -84,6 +87,38 @@ class SharedRules(ScanWorld):
         await finish(route)
         self.assertCountEqual(route.got(), [38, 39, 40])
 
+    @on("download", "upload", "bot", download_filter="(topic_id == 2 or topic_id == 3) and caption == 'allow'", rows=[
+        # The first page of topic 2 ends within an album of topic 3.
+        forum_row(319, 3, kind="photo", group_id="7", text="") if i == 319
+        else forum_row(321, 3, kind="photo", group_id="7", text="allow") if i == 321
+        else forum_row(i, 4 if i % 10 else 2, kind="photo", text="allow" if i in (10, 350) else "")
+        for i in range(8, 351)
+    ])
+    async def test_only_the_selected_topics_are_read(self, route):
+        self.world.fail_page = 4
+        try:
+            await route.turn()
+        except TimeoutError:
+            pass
+        await finish(route)
+        self.assertEqual(route.got(), [10, 319, 321, 350])
+        # The last few are read with the whole group.
+        self.assertEqual([mid for mid in self.world.read if mid < 280 and mid % 10], [])
+        if self.world.sent:
+            self.assertIn([319, 321], self.world.sent)
+
+    @on("upload", download_filter="(topic_id == 2 or topic_id == 3) and caption == 'allow'", rows=[
+        forum_row(8, 2, kind="photo", text="allow"), *(forum_row(i, 3, kind="photo") for i in range(9, 80))
+    ])
+    async def test_message_in_a_topic_that_was_already_read_is_found_next_time(self, route):
+        def arrive(ids):
+            self.world.before = lambda ids: None
+            self.world.rows += [forum_row(i, i - 78, kind="photo", text="allow") for i in (80, 81)]
+
+        self.world.before = arrive
+        await finish(route)
+        self.assertEqual(route.got(), [8, 80, 81])
+
     @on("download", *SAVED, rows=[photo(8), photo(9), single(10), single(11)])
     async def test_message_read_once_is_never_forgotten(self, route):
         """It vanishes right after the first read, and the program restarts."""
@@ -112,6 +147,22 @@ class SharedRules(ScanWorld):
         self.world.by_id = self.world.rows
         await finish(route, turns=1)
         self.assertCountEqual(self.world.sent, [[8, 9], [10]])
+
+    @on("download", rows=[*map(photo, range(8, 13)), single(13)], limit=2, skip_message_ids=[10],
+        download_filter="caption != 'no'")
+    async def test_limit_inside_an_album_does_not_repeat_the_rest_of_it_after_a_restart(self, route):
+        def fail(ids):
+            if ids == [11]:
+                raise ConnectionError
+
+        self.world.before = fail
+        with patch.object(Scan, "DELAYS", ()):
+            await route.turn()
+        self.assertEqual((route.got(), self.pending()), ([8, 9, 12], [11]))
+        self.world.before = lambda ids: None
+        await route.restart()
+        await route.turn()
+        self.assertCountEqual(route.got(), [8, 9, 11, 12, 13])
 
     @on(*SAVED, rows=[photo(8), photo(9), single(10), single(11)])
     async def test_unreadable_member_stops_holding_the_album_and_follows_later(self, route):
@@ -163,15 +214,23 @@ class SharedRules(ScanWorld):
             await finish(route)
         self.assertEqual(route.got(), [*range(8, 116 if route.persistent else 100)])
 
-    @on("upload", rows=[photo(8, protected=True), photo(9), row(10, None, protected=True),
-        row(11, "document", protected=True)])
-    async def test_protected_messages_are_not_downloaded_for_an_upload(self, route):
-        self.app.enable_download_txt = True
-        self.app.media_types = ["photo"]
-        await route.turn()
-        self.assertEqual((self.world.downloads, self.world.sent), ([9], [[9]]))
-        self.assertEqual(list(self.root.rglob("10.txt")), [])
-        self.assertEqual(self.pending(), [8, 10])
+    @on(*SAVED, "manual", rows=[photo(8, protected=True), photo(9, protected=True), single(10),
+        row(11, None, protected=True), row(12, "document", protected=True)])
+    async def test_source_that_forbids_forwarding_is_downloaded_and_sent_as_new_messages(self, route):
+        resolve = Engine.resolve
+
+        def protected(engine, key, linked=False):
+            return {**resolve(engine, key, linked), "protected": key in ("source", SRC)}
+
+        with patch.object(Engine, "resolve", protected):
+            await route.restart()
+            self.app.media_types = ["photo"]
+            await finish(route)
+        own = route.name == "upload"
+        self.assertEqual(self.world.sent, [[8, 9], [10], [11]])
+        self.assertEqual(self.world.modes, ["upload", "upload" if own else "copy", "copy"])
+        self.assertEqual(self.world.downloads, [8, 9, 10] if own else [8, 9])
+        self.assertEqual(self.pending(), [])
 
     @on(*SAVED, "manual", rows=[single(8), photo(9), photo(10), single(11)])
     async def test_failures_do_not_block_later_messages(self, route):
@@ -385,11 +444,11 @@ class ReviewProtection(ScanWorld):
         self.world.before = refuse
         self.world.after = self.lose_first
         await route.turn()
-        self.assertEqual(self.world.sent, [[8], [9], [10]])
-        self.assertEqual(self.pending(), [8])
+        self.assertEqual(self.world.sent, [[8], [10]])
+        self.assertEqual(self.pending(), [8, 9])
         await route.restart()
         await route.turn()
-        self.assertEqual(self.world.sent, [[8], [9], [10]])
+        self.assertEqual(self.world.sent, [[8], [10]])
 
 
 class Interruptions(ScanWorld):

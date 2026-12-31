@@ -1,5 +1,5 @@
 """Init namespace"""
 
-__version__ = "3.0.4"
+__version__ = "3.0.5"
 __license__ = "MIT License"
 __copyright__ = "Copyright (C) 2025 tangyoha <https://github.com/tangyoha>"

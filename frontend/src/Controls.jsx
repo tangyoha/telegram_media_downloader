@@ -411,6 +411,12 @@ export function Modal({ title, children, onClose, actions, kind = '', back = fal
       ref={ref}
       aria-labelledby={label}
       className={'modal ' + kind}
+      onKeyDown={(e) => {
+        // Handle the key itself. Browsers may ignore a second cancelled close request.
+        if (e.key !== 'Escape' || e.defaultPrevented || !e.currentTarget.contains(e.target)) return;
+        e.preventDefault();
+        onClose();
+      }}
       onCancel={(e) => {
         e.stopPropagation();
         e.preventDefault();

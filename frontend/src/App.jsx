@@ -566,6 +566,7 @@ function App() {
           busy={busy}
           error={feedback}
           close={() => {
+            if (working.current) return;
             openQuick(false);
             showError('');
           }}

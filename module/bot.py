@@ -1231,15 +1231,10 @@ async def get_forward_task_node(
             message.from_user.id, "This destination is unavailable for Bot commands."
         )
         return None
-    if (
-        src_chat.has_protected_content
-        or (not reply_comment and src_chat.id == dst_chat.id and not end_offset_id)
-    ):
+    if not reply_comment and src_chat.id == dst_chat.id and not end_offset_id:
         await client.send_message(
             message.from_user.id,
-            "Source content is protected."
-            if src_chat.has_protected_content
-            else "Cannot listen and send to the same chat.",
+            "Cannot listen and send to the same chat.",
             reply_to_message_id=message.id,
         )
         return None
@@ -1284,7 +1279,6 @@ async def get_forward_task_node(
         upload_telegram_chat_id=dst_chat.id,
         reply_message_id=last_reply_message.id,
         replay_message=last_reply_message.text,
-        has_protected_content=src_chat.has_protected_content,
         download_filter=download_filter,
         limit=limit,
         start_offset_id=offset_id,
@@ -1438,7 +1432,6 @@ async def check_new_messages(client: RustUserClient, node: TaskNode) -> None:
         # registration in this process confirms a whole forum.
         node.listener_blocked = (
             source.is_forum
-            or source.has_protected_content
             or (bool(node.topic_id) and not target.is_forum)
             or target.is_bot
             or target.id == _bot.bot_info.id

@@ -3,6 +3,7 @@
 import operator
 import re
 from datetime import datetime
+from itertools import pairwise
 from typing import Any, Optional, Tuple
 
 from ply import lex, yacc
@@ -20,6 +21,9 @@ _COMPARISONS = {
     "!=": operator.ne,
     "=": operator.eq,  # Legacy syntax, rejected during preflight.
 }
+# As token types.
+_LOGIC = {"AND", "OR", "LAND", "LOR"}
+_SIGNS = _LOGIC | {"GE", "LE", "EQ", "NE", "=", "<", ">"}
 
 
 # pylint: disable = R0904
@@ -358,6 +362,35 @@ class Filter:
         lexer = self.filter.lexer.clone()
         lexer.input(expression)
         return {token.value for token in lexer if token.type == "NAME"}
+
+    def topics(self, expression: Optional[str]) -> set[int]:
+        """The only forum topics a rule can accept. Empty when there may be others.
+
+        A rule has no "not". What fails while every other comparison holds always fails.
+        """
+        lexer = self.filter.lexer.clone()
+        lexer.input(expression or "")
+        try:
+            tokens = list(lexer)
+            kinds = [token.type for token in tokens]
+            signs = [kind for kind in kinds if kind in _SIGNS]
+            # Calculated topics are not in the rule, and "(a) == (b)" also holds when both fail.
+            if not {"+", "-", "*", "/"}.isdisjoint(kinds) or any(
+                a not in _LOGIC and b not in _LOGIC for a, b in pairwise(signs)
+            ):
+                return set()
+            written = {token.value for token in tokens if token.type == "NUMBER"}
+            trial = BaseFilter()
+            trial.names = {token.value: NoneObj() for token in tokens if token.type == "NAME"}
+            accepted = set()
+            # The numbers in between stand for every topic that the rule does not name.
+            for topic in {n + step for n in written for step in (-1, 0, 1)}:
+                trial.names |= {"topic_id": topic, "message_thread_id": topic}
+                if trial.exec(expression):
+                    accepted.add(topic)
+        except Exception:
+            return set()
+        return accepted if accepted <= written and all(0 < topic < 2**31 for topic in accepted) else set()
 
     def validate_rule(self, expression: str) -> Tuple[bool, Optional[str]]:
         """Check a task before admission, independently of the last Telegram row."""

@@ -23,7 +23,7 @@ Paste a Telegram message link into the web app to save photos, videos and files.
 
 **[Windows](#windows) · [Docker](#docker) · [Linux and macOS](#linux-and-macos) · [Source](#from-source) · [First download](#first-download) · [Upgrade to 3.0](https://github.com/tangyoha/telegram_media_downloader/wiki/Upgrade-3.0-EN) · [Guides](https://github.com/tangyoha/telegram_media_downloader/wiki/Home)**
 
-> [Download 3.0.4](https://github.com/tangyoha/telegram_media_downloader/releases/tag/v3.0.4) for Windows, Linux and macOS or [install with Docker](#docker). New installations create their own configuration on first launch.
+> [Download 3.0.5](https://github.com/tangyoha/telegram_media_downloader/releases/tag/v3.0.5) for Windows, Linux and macOS or [install with Docker](#docker). New installations create their own configuration on first launch.
 
 <table>
   <tr>
@@ -49,7 +49,7 @@ Pick one option for a fresh install. Access is local by default. The Windows des
 
 ### Windows
 
-Download the [Windows x64 ZIP](https://github.com/tangyoha/telegram_media_downloader/releases/download/v3.0.4/telegram-media-downloader-3.0.4-windows-x64.zip), verify it and extract the entire archive to a writable folder. Double-click **`tdl.exe`** and keep its console open.
+Download the [Windows x64 ZIP](https://github.com/tangyoha/telegram_media_downloader/releases/download/v3.0.5/telegram-media-downloader-3.0.5-windows-x64.zip), verify it and extract the entire archive to a writable folder. Double-click **`tdl.exe`** and keep its console open.
 
 - **Fresh installs** open a setup page in your browser. Enter a web password of at least 8 characters twice. Choose **Save and continue** to go straight to Telegram setup. Use a separate password for Telegram two-step verification.
 - **Interrupted setup** can be resumed by restarting `tdl.exe`. The setup link expires after 10 minutes. If the browser cannot open automatically, use the address and configuration path printed in the console to unlock with the temporary password. You can change it in Settings and restart to apply the change.
@@ -60,10 +60,10 @@ Download the [Windows x64 ZIP](https://github.com/tangyoha/telegram_media_downlo
 <details>
 <summary>Verify the ZIP with SHA256SUMS in PowerShell</summary>
 
-Save [SHA256SUMS](https://github.com/tangyoha/telegram_media_downloader/releases/download/v3.0.4/SHA256SUMS) beside the ZIP and run this before extracting.
+Save [SHA256SUMS](https://github.com/tangyoha/telegram_media_downloader/releases/download/v3.0.5/SHA256SUMS) beside the ZIP and run this before extracting.
 
 ```powershell
-$zip = 'telegram-media-downloader-3.0.4-windows-x64.zip'
+$zip = 'telegram-media-downloader-3.0.5-windows-x64.zip'
 $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash
 $entry = @(Get-Content -LiteralPath .\SHA256SUMS | Where-Object { $_.EndsWith("  $zip") })
 if ($entry.Count -eq 1 -and $entry[0] -eq "$hash  $zip") { 'SHA-256 OK' } else { throw 'SHA-256 mismatch' }
@@ -73,17 +73,17 @@ if ($entry.Count -eq 1 -and $entry[0] -eq "$hash  $zip") { 'SHA-256 OK' } else {
 
 ### Linux and macOS
 
-The archives include Python and the Rust worker. Choose your package below and download [SHA256SUMS](https://github.com/tangyoha/telegram_media_downloader/releases/download/v3.0.4/SHA256SUMS). [Check your architecture and installation steps](https://github.com/tangyoha/telegram_media_downloader/wiki/Native-Packages-EN)
+The archives include Python and the Rust worker. Choose your package below and download [SHA256SUMS](https://github.com/tangyoha/telegram_media_downloader/releases/download/v3.0.5/SHA256SUMS). [Check your architecture and installation steps](https://github.com/tangyoha/telegram_media_downloader/wiki/Native-Packages-EN)
 
 | System | x64 (Intel or AMD) | ARM64 |
 | --- | --- | --- |
-| Linux, glibc 2.28+ | [linux-x64.tar.gz](https://github.com/tangyoha/telegram_media_downloader/releases/download/v3.0.4/telegram-media-downloader-3.0.4-linux-x64.tar.gz) | [linux-arm64.tar.gz](https://github.com/tangyoha/telegram_media_downloader/releases/download/v3.0.4/telegram-media-downloader-3.0.4-linux-arm64.tar.gz) |
-| macOS | [macos-x64.tar.gz](https://github.com/tangyoha/telegram_media_downloader/releases/download/v3.0.4/telegram-media-downloader-3.0.4-macos-x64.tar.gz) | [macos-arm64.tar.gz](https://github.com/tangyoha/telegram_media_downloader/releases/download/v3.0.4/telegram-media-downloader-3.0.4-macos-arm64.tar.gz) (Apple Silicon) |
+| Linux, glibc 2.28+ | [linux-x64.tar.gz](https://github.com/tangyoha/telegram_media_downloader/releases/download/v3.0.5/telegram-media-downloader-3.0.5-linux-x64.tar.gz) | [linux-arm64.tar.gz](https://github.com/tangyoha/telegram_media_downloader/releases/download/v3.0.5/telegram-media-downloader-3.0.5-linux-arm64.tar.gz) |
+| macOS | [macos-x64.tar.gz](https://github.com/tangyoha/telegram_media_downloader/releases/download/v3.0.5/telegram-media-downloader-3.0.5-macos-x64.tar.gz) | [macos-arm64.tar.gz](https://github.com/tangyoha/telegram_media_downloader/releases/download/v3.0.5/telegram-media-downloader-3.0.5-macos-arm64.tar.gz) (Apple Silicon) |
 
 macOS archives have no Apple Developer ID signature or notarization. In a new writable directory, set `archive` to the actual filename.
 
 ```sh
-archive='telegram-media-downloader-3.0.4-linux-x64.tar.gz'
+archive='telegram-media-downloader-3.0.5-linux-x64.tar.gz'
 if command -v sha256sum >/dev/null; then
   sha256sum "$archive"
 else
@@ -101,7 +101,7 @@ Open the URL printed in the terminal. Find `web_login_secret` in `tdl/config.yam
 
 ### Docker
 
-For a new installation, save the [quick setup file](https://raw.githubusercontent.com/tangyoha/telegram_media_downloader/v3.0.4/docker/quick.yaml) as `docker-compose.yaml` in an **empty directory**. Use Docker Compose v2 to pull the 3.0.4 image. For an existing deployment, [follow the upgrade guide](https://github.com/tangyoha/telegram_media_downloader/wiki/Upgrade-3.0-EN#docker).
+For a new installation, save the [quick setup file](https://raw.githubusercontent.com/tangyoha/telegram_media_downloader/v3.0.5/docker/quick.yaml) as `docker-compose.yaml` in an **empty directory**. Use Docker Compose v2 to pull the 3.0.5 image. For an existing deployment, [follow the upgrade guide](https://github.com/tangyoha/telegram_media_downloader/wiki/Upgrade-3.0-EN#docker).
 
 ```sh
 docker compose pull
@@ -152,7 +152,7 @@ Open **Filtered out** in task details to search by reason, filename or message I
 
 With web management enabled, `sessions/user-v2.db` stores download history per account. Results include the message ID, date, topic, filename, relative path, size, outcome and filter conditions. With `hide_file_name` enabled, new entries omit filenames and paths. The UI hides both fields in prior results. Original text is fetched from Telegram on demand and may become unavailable. History expires 30 days after the last update. Clearing an inactive task in download history leaves files and progress intact.
 
-With the v3.0.3 engine, keep the hidden `.tdl-meta/` directory at the download root when backing up files. It stores new `.sha256` receipts. Existing `.owner` files are left untouched. Leave older receipts and partial downloads beside the media. Older engines cannot read `.tdl-meta/`. Before downgrading, stop the app and copy each matching receipt back beside its media file under the original name.
+Since v3.0.5, the checksum of each new file is kept in `receipts.db` in the engine profile, and no more `.sha256` files are added to the download folder. The receipts already in `.tdl-meta/` at the download root or beside the media stay valid and are never changed. Leave them in place, together with partial downloads. Stop the app before a backup and keep both the engine profile and the download folder. If a revoked login makes you start with a new profile, copy `receipts.db` from the old one first. Otherwise downloading existing files again fails instead of skipping them. After going back to v3.0.4, no file is lost, but the older engine does not know the new checksums. Downloading the same files again then fails instead of skipping them.
 
 Progress and unfinished messages are kept in `sessions/user-v2.db`. Each page of messages is recorded before any work on it, and a message is removed once it is finished. Whatever was interrupted, failed to download or was refused stays there while other messages continue. A failure is tried twice more in the same run and then left for the next one. Listeners keep trying on later polls. Filters are applied when a message is handled, so retries follow the current rule.
 
@@ -180,9 +180,11 @@ To give up messages, add `skip_message_ids: [message_id, message_id]` to the cha
 
 Each rule keeps its progress per source and destination. Another destination is a new task that starts at `last_read_message_id` and never receives what the former one left unfinished. Stopping a listener deletes its progress, and adding it again starts at the latest message.
 
-Album members share a caption. Downloads use the message's own caption, then the nearest earlier one in the album, then the first later one. Both `caption` and `message_caption` read that text. Album captions are stored temporarily so that filters still work if the captioned message becomes unreadable, and are deleted with the finished message. Captions of protected content are not stored when forwarding. Other members seen while reading an album are handled only if they are within the range of the task.
+Album members share a caption. Downloads use the message's own caption, then the nearest earlier one in the album, then the first later one. Both `caption` and `message_caption` read that text. Album captions are stored temporarily so that filters still work if the captioned message becomes unreadable, and are deleted with the finished message. Other members seen while reading an album are handled only if they are within the range of the task.
 
-Replacing the username in `chat_id` with the number of the same chat keeps the progress of that rule. A listener stops after three attempts if a message is protected or the destination does not accept its kind, and tries again after a restart.
+If a source forbids forwarding, forwards and listeners download its messages first and send them as new ones, without showing the source. This happens on its own, is slower, and leaves the files on disk. Only the media types and formats enabled in the download settings are sent, up to about 2 GB per file, or 4 GB with Telegram Premium. Self-destructing messages are still refused. The owner of the source chose this restriction, so make sure that you may republish the content.
+
+Replacing the username in `chat_id` with the number of the same chat keeps the progress of that rule. A listener stops after three attempts if the destination does not accept a kind of message, and tries again after a restart.
 
 When upgrading from v3.0.2 or earlier, the first run of each chat imports `ids_to_retry` from `data.yaml` once. The file is not imported again or written after that. To handle certain messages again at any time, add `ids_to_retry: [message_id]` to the chat entry in `config.yaml` and restart. The app records them, removes the entry from the file, and does not resend what is confirmed as delivered. If `data.yaml` is damaged, chats that have not run yet stop until you repair or remove it. The old file does not say where those messages were meant to go, so do not change the destination during the upgrade. Back up `config.yaml`, `data.yaml` and `sessions/user-v2.db` before upgrading or moving an instance.
 
@@ -194,6 +196,8 @@ An rclone dry run does not count as a successful upload. The app skips existing 
 
 Choose **Entire channel or group** in the new download dialog and enter a forum group. Search topics by name or ID and select across pages. Enter `2026` to match titles containing those digits as well as topic ID 2026. Enter `#2026` to look up the ID alone. All topics are included by default. Combine a selection with other download filters. If Telegram cannot list topics, enter IDs manually. Single messages use their source topic.
 
+When a task is limited to certain topics, only their messages are read, so the counts and `limit` leave out the rest of the group. The whole group is still read when the filter may match other topics, as with `topic_id != 42` or `topic_id == 42 or file_size > 1GB`, and when only a few messages are new.
+
 Each Web download keeps the directory order and topic naming mode confirmed at creation, even if you later change the defaults. Enable topic folders for one task, or change the default layout in settings. Topic folders are off by default. This example produces paths such as `Photography/Landscapes (42)/2026_12/`. Ordinary channels skip the topic level.
 
 ```yaml
@@ -203,7 +207,7 @@ topic_folder_format: title_id
 
 - Use `title_id` for title and ID, `title` for title alone with an ID on collision, or `id` for `Topic_42`. Missing titles fall back to the ID.
 - In YAML, use `date_format: "%Y/%m"` for separate year and month folders. A date path with a drive, a root or a `..` component falls back to `%Y_%m`, so files stay in their download folder.
-- Set `use_message_time: true` in YAML to use the time of the Telegram post as the modification time of new files, instead of the download time. Posts forwarded to the Bot use the original time. Existing files keep theirs.
+- Set `use_message_time: true` in YAML to use the time of the Telegram post as the modification time of new files, instead of the download time. Posts forwarded to the Bot use the original time. Existing files keep theirs. You can also switch this on in web settings under Downloads & filters.
 - Filtered messages do not reserve folders. The journal remembers the first assigned folder per account, group, topic and naming mode. Renamed topics reuse their folder. Changing mode or layout leaves existing files in place.
 - Folder names are checked across modes within each account and group, so two topics never share a folder.
 - Select a topic in task details to inspect its results. Paths for filtered or failed items are projections. Clearing history preserves files and folder assignments.
@@ -218,7 +222,7 @@ topic_folder_format: title_id
 | Configure a proxy, enable remote access or troubleshoot HTTP 403 | [Networking](https://github.com/tangyoha/telegram_media_downloader/wiki/Network-EN) |
 | Migrate or resume interrupted tasks | [Upgrade to 3.0](https://github.com/tangyoha/telegram_media_downloader/wiki/Upgrade-3.0-EN) · [Recovery](https://github.com/tangyoha/telegram_media_downloader/wiki/Recovery-EN) |
 
-**Bot download notifications.** Set `bot_download_notifications: final` at the top level of `config.yaml` and restart to receive one result reply after each attachment, link or `/download` request finishes. The default `progress` mode replies first and keeps updating that message. If the reply cannot be sent, the download still starts. Telegram rate limits can delay or prevent notifications. The results stay available on the Web page.
+**Bot download notifications.** Set `bot_download_notifications: final` at the top level of `config.yaml` and restart to receive one result reply after each attachment, link or `/download` request finishes. The default `progress` mode replies first and keeps updating that message. If the reply cannot be sent, the download still starts. Telegram rate limits can delay or prevent notifications. The results stay available on the Web page. You can also switch this on in web settings under Bot & forwarding.
 
 ## FAQ
 

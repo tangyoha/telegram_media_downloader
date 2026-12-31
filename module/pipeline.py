@@ -66,8 +66,7 @@ def album_caption(
     texts = {other: text for other, text in (saved or {}).items() if text and other not in album}
     texts |= {
         m.id: m.caption for m in album.values()
-        if m.caption and (row is None or album_key(m) == album_key(row))
-        and (not forwarding or not m.has_protected_content) and eligible(node, m)
+        if m.caption and (row is None or album_key(m) == album_key(row)) and eligible(node, m)
     }
     if not texts and saved and not any(m.edit_timestamp for m in album.values()):
         # Without an edit nobody removed a caption, so its source is gone and only lent it.
@@ -264,6 +263,11 @@ class Scan:
         """Wait for the workers that still download files of this round."""
         while self._open and not self.stopped():
             await asyncio.sleep(0.05)
+        if self._ahead:
+            # After a restart only the saved position tells that these are finished.
+            known = self._ahead | self.skip | {row.mid for row in self.progress.pending()}
+            end = max(self._ahead) + 1
+            self._list((), next((mid for mid in range(self.progress.next, end) if mid not in known), end))
         self._save()
 
     async def _end_round(self) -> None:
@@ -317,8 +321,8 @@ class Scan:
     def _entry(self, row: UserMessage) -> Pending:
         if not self.grouped or not row.media_group_id:
             return Pending(row.id)
-        usable = eligible(self.node, row) and not (self.forwarding and row.has_protected_content)
-        return Pending(row.id, "{}/{}".format(*album_key(row)), row.caption or "" if usable else "")
+        caption = row.caption or "" if eligible(self.node, row) else ""
+        return Pending(row.id, "{}/{}".format(*album_key(row)), caption)
 
     def _list(self, rows: Collection[UserMessage], following: int | None = None) -> set[int]:
         """Record rows before working on them. Return those that still need work."""
@@ -345,9 +349,13 @@ class Scan:
             if rows:
                 self.count += len(rows)
                 pages.append((rows, self._list(rows, following or rows[-1].id + 1), following is None))
+            elif following:
+                self._list((), following)
 
+        topic = node.source_topic_id
+        topics = {topic} if topic is not None else self.app.download_filter.topics(node.download_filter)
         async for _ in self.client.history(
-            self.source, cursor=self.progress.next, end=end, limit=left, ascending=True, observe=observe
+            self.source, cursor=self.progress.next, end=end, limit=left, ascending=True, observe=observe, topics=topics
         ):
             while pages:
                 await self._page(*pages.popleft(), held)

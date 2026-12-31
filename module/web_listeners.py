@@ -15,8 +15,6 @@ async def check_endpoints(client, source, target):
         or not all(operator_can_access(p, owner, owner) for p in (source.id, target.id))
     ):
         raise RouteRefused("invalid_delivery_peer")
-    if source.has_protected_content:
-        raise RouteRefused("content_protected")
     perms = await client.permissions(target.id)
     if not perms.get("present") or not (
         perms.get("post") or perms.get("text") or perms.get("media")
